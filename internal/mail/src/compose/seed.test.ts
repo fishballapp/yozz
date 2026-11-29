@@ -95,6 +95,25 @@ describe('seedFor — reply', () => {
     const subject = seed(`reply:${DAD_INBOUND}`).subject ?? '';
     expect(subject.match(/Re: /g)).toHaveLength(1);
   });
+
+  it('prefixes every line of a multiline quoted paragraph so it stays inside one blockquote', () => {
+    const multiline: Thread = {
+      ...DAD,
+      messages: [
+        {
+          ...DAD.messages[0]!,
+          body: ['12 Mill Lane\nLeeds', 'Thanks,\rDad'],
+        },
+      ],
+    };
+    const body = seedFor(
+      request(`reply:${DAD_INBOUND}`),
+      [multiline],
+      ADDRESSES,
+      ownedAddresses,
+    ).body;
+    expect(body).toContain('\n\n> 12 Mill Lane\n> Leeds\n>\n> Thanks,\n> Dad');
+  });
 });
 
 describe('seedFor — forward', () => {

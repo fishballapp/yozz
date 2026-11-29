@@ -116,8 +116,11 @@ export const quoteForReply = (message: Message) =>
     '',
     `On ${fullTime(message.at)}, ${message.fromName} <${message.fromAddress}> wrote:`,
     '',
-    // `>` separates paragraphs, so it belongs between them, or every draft ends in a bare `>`.
-    ...message.body.flatMap((paragraph, index) =>
-      index === 0 ? [`> ${paragraph}`] : ['>', `> ${paragraph}`],
-    ),
+    // Every line needs `>` because the markdown parser does not lazy-continue blockquotes.
+    ...message.body.flatMap((paragraph, index) => {
+      const lines = paragraph
+        .split(/\r\n?|\n/)
+        .map(line => (line.trim() === '' ? '>' : `> ${line}`));
+      return index === 0 ? lines : ['>', ...lines];
+    }),
   ].join('\n');

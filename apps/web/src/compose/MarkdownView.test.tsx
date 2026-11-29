@@ -33,12 +33,14 @@ describe('MarkdownView', () => {
 
   it('previews the same elements, in the same order, that are sent', () => {
     const source = [
+      '---\nFramed note\n---',
       '# Invoice\nfor *March*',
       '| item | cost |\n|---|---|\n| desk | 120 |',
       'Thanks, **paid**.\nJason',
       '> 12 Mill Lane\n> Leeds',
       '- [ ] book\n- [x] pay',
-      'Paid[^a] at https://example.com.',
+      '```ts title="Example"\nline 1\nline 2\n```',
+      'Paid[^a] at https://example.com（收據）.',
       '[^a]: On 3 May.',
     ].join('\n\n');
     // The preview wraps its body in one styled div, which the message has none of.

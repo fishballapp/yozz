@@ -1,5 +1,78 @@
 import type { BlockNode, InlineNode, MarkdownExtension, ParseOptions } from '@tanstack/markdown';
-import { autolinksExtension } from '@tanstack/markdown/extensions/autolinks';
+
+const URL_PROTOCOL = /https?:\/\//iy;
+// Keeps Latin/numeric tokens (`foohttps://`) from linking while allowing CJK prose with no spaces.
+const URL_BOUNDARY = /(?<=[\p{L}\p{N}\p{M}_/@<\\])/uy;
+const CJK_BEFORE_URL =
+  /(?<=[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}])/uy;
+const ANGLE_URL_STOP = /[\s\p{Cc}\p{Cf}<>"'`\\]/uy;
+// CJK text has no spaces around links, so bare URLs stop at CJK scripts, fullwidth marks, smart quotes and emoji (avoiding IDN host-hijack like `https://example.com查看`).
+const BARE_URL_STOP =
+  /[\s\p{Cc}\p{Cf}<>"'`\\\u2018-\u201f\u3000-\u303f\uff00-\uffef\p{Extended_Pictographic}\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]/uy;
+const TRAILING_PUNCT = /[.,!?;:\u2026]/;
+
+/** Forked from `@tanstack/markdown/extensions/autolinks` so bare links work in CJK mail without spaces. */
+const autolinks: MarkdownExtension = {
+  name: 'autolinks',
+  inlineParser: {
+    markers: 'hH<',
+    parse: ({ source, index, options, inLink }) => {
+      if (inLink) return undefined;
+      const isAngle = source[index] === '<';
+      URL_BOUNDARY.lastIndex = index;
+      CJK_BEFORE_URL.lastIndex = index;
+      if (!isAngle && URL_BOUNDARY.test(source) && !CJK_BEFORE_URL.test(source)) return undefined;
+      const start = index + (isAngle ? 1 : 0);
+      URL_PROTOCOL.lastIndex = start;
+      if (!URL_PROTOCOL.test(source)) return undefined;
+      const protocolEnd = URL_PROTOCOL.lastIndex;
+      const stop = isAngle ? ANGLE_URL_STOP : BARE_URL_STOP;
+      const depth = [0, 0, 0];
+      let end = protocolEnd;
+      while (end < source.length) {
+        stop.lastIndex = end;
+        if (stop.test(source)) break;
+        if (!isAngle) {
+          const char = source[end] ?? '';
+          const open = '([{'.indexOf(char);
+          const close = ')]}'.indexOf(char);
+          if (open !== -1) depth[open] = (depth[open] ?? 0) + 1;
+          if (close !== -1) {
+            const current = depth[close] ?? 0;
+            if (current === 0) break;
+            depth[close] = current - 1;
+          }
+        }
+        end += (source.codePointAt(end) ?? 0) > 0xffff ? 2 : 1;
+      }
+      if (!isAngle) {
+        while (end > protocolEnd && TRAILING_PUNCT.test(source[end - 1] ?? '')) end -= 1;
+      }
+      const url = source.slice(start, end);
+      const isClosed = !isAngle || source[end] === '>';
+      const length = end + (isAngle && isClosed ? 1 : 0) - index;
+      const isValid =
+        isClosed &&
+        (() => {
+          try {
+            new URL(url);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+      const href = (() => {
+        if (!isValid) return null;
+        return options.urlTransform ? options.urlTransform(url, 'link', url) : url;
+      })();
+      const label: InlineNode = {
+        type: 'text',
+        value: isValid ? url : source.slice(index, index + length),
+      };
+      return { length, node: href ? { type: 'link', href, children: [label] } : label };
+    },
+  },
+};
 
 /** Nobody hard-wraps a message, so a newline in a draft is always a line the writer meant. */
 const lineBreaks: MarkdownExtension = {
@@ -132,14 +205,60 @@ const ruledQuotes: MarkdownExtension = {
   },
 };
 
+const HTML_ESCAPE: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, ch => HTML_ESCAPE[ch] ?? ch);
+
+const withoutCodeTitles = (blocks: BlockNode[]): BlockNode[] =>
+  blocks.map(block => {
+    if (block.type === 'code') {
+      const { title: _title, ...plain } = block;
+      return plain;
+    }
+    if (block.type === 'blockquote') {
+      return { ...block, children: withoutCodeTitles(block.children) };
+    }
+    if (block.type === 'list') {
+      return {
+        ...block,
+        items: block.items.map(item => ({ ...item, children: withoutCodeTitles(item.children) })),
+      };
+    }
+    return block;
+  });
+
+/** Keeps a wide code fence from forcing mobile mail clients to zoom out the whole message. */
+const CODE_BLOCK_STYLE = 'white-space:pre-wrap;overflow-wrap:break-word';
+
+const wrappedCodeBlocks: MarkdownExtension = {
+  name: 'wrapped-code-blocks',
+  // Drop fence `title=` metadata so preview and sent HTML both render plain `<pre><code>`, never `<figure>`.
+  transformDocument: document => ({
+    ...document,
+    children: withoutCodeTitles(document.children),
+  }),
+  renderHtml: node => {
+    if (node.type !== 'code') return undefined;
+    return `<pre style="${CODE_BLOCK_STYLE}"><code>${escapeHtml(node.value)}</code></pre>`;
+  },
+};
+
 /**
  * How a draft's markdown is read, by the preview and by the HTML part that is sent: the same
  * options in both. Mail is plain text with a few marks, so what is not one of them stays as typed,
  * and nothing is in the output that a mail client would drop.
  */
 export const MAIL_MARKDOWN = {
+  // Mail has no YAML frontmatter: a leading `---` followed by another rule must not eat the body.
+  frontmatter: false,
   extensions: [
-    autolinksExtension(),
+    autolinks,
     lineBreaks,
     boldOnly,
     plainHeadingsAndTables,
@@ -147,5 +266,6 @@ export const MAIL_MARKDOWN = {
     plainFootnotes,
     writtenTaskMarks,
     ruledQuotes,
+    wrappedCodeBlocks,
   ],
 } satisfies ParseOptions;

@@ -27,7 +27,9 @@ const COMPONENTS: MarkdownComponents = {
     <code className="bg-ink px-1 py-0.5 font-mono text-2xs text-paper">{children}</code>
   ),
   pre: ({ children }) => (
-    <pre className="my-3 overflow-x-auto bg-ink p-3 font-mono text-2xs text-paper">{children}</pre>
+    <pre className="my-3 whitespace-pre-wrap break-words bg-ink p-3 font-mono text-2xs text-paper">
+      {children}
+    </pre>
   ),
   hr: () => <hr className="my-4 border-rule-soft" />,
 };
