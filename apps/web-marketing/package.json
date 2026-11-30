@@ -12,7 +12,6 @@
     "dev": "astro dev --port 4177",
     "build": "astro build",
     "check": "astro check",
-    "test": "vitest run",
     "typegen:routes": "astro sync",
     "astro": "astro"
   },
@@ -30,7 +29,6 @@
   },
   "devDependencies": {
     "@astrojs/check": "catalog:",
-    "typescript": "catalog:ts6",
-    "vitest": "catalog:"
+    "typescript": "catalog:ts6"
   }
 }

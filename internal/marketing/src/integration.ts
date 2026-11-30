@@ -133,6 +133,12 @@ export const readSitemapUrls = async (dir: URL): Promise<string[]> => {
   return urls.flat();
 };
 
+/** Default `@astrojs/sitemap` filter: excludes XML feeds (e.g. `/blog/rss.xml`) and `/404`. */
+export const isSitemapPage = (page: string): boolean => {
+  const { pathname } = new URL(page);
+  return !pathname.endsWith('.xml') && pathname !== '/404';
+};
+
 /**
  * The marketing stack's Astro integration: requires the one URL shape the Layout's canonical
  * assumes (`site`, `build.format: 'file'`, `trailingSlash: 'never'`), and fails the build when a

@@ -10,6 +10,8 @@
     "./PostHogBundled.astro": "./src/PostHogBundled.astro",
     "./posthog-bundled": "./src/posthog-bundled.ts",
     "./CookieConsent.astro": "./src/CookieConsent.astro",
+    "./blog": "./src/blog/index.ts",
+    "./blog-schema": "./src/blog/schema.ts",
     "./icons": "./src/icons.ts",
     "./integration": "./src/integration.ts",
     "./posthog": "./src/posthog.ts"

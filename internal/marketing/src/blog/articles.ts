@@ -1,4 +1,4 @@
-/** Where the blog lives. Its route file is `src/pages/blog/[slug].astro`, so they move together. */
+/** Where a site's blog lives. Its route file is `src/pages/blog/[slug].astro`, so they move together. */
 export const BLOG_PATH = '/blog';
 
 type Dated = { id: string; data: { publishedOn: string } };
@@ -26,3 +26,11 @@ export const nextArticle = <Article extends { id: string }>(
   if (next === undefined) throw new Error(`No article follows "${id}"`);
   return next;
 };
+
+/** Formats an ISO calendar day as a reader reads it ("27 November 2026"). */
+export const formatPublishedDate = (isoDate: string): string =>
+  Temporal.PlainDate.from(isoDate).toLocaleString('en-GB', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });

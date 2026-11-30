@@ -1,3 +1,5 @@
+import { BLOG_PATH } from './articles.ts';
+
 const XML_ESCAPES: Readonly<Record<string, string>> = {
   '&': '&amp;',
   '<': '&lt;',
@@ -32,24 +34,26 @@ export type FeedItem = {
   publishedOn: string;
 };
 
+export type RssFeedOptions = {
+  title: string;
+  description: string;
+  siteUrl: string | URL;
+  /** Where the feed itself is served, for its `atom:link rel="self"`. Defaults to `/blog/rss.xml`. */
+  feedPath?: string;
+  /** The page the feed is the feed of. Defaults to `/blog`. */
+  homePath?: string;
+  items: readonly FeedItem[];
+};
+
 /** An RSS 2.0 feed of `items`, in the order given, with absolute links resolved from `siteUrl`. */
 export const renderRss = ({
   title,
   description,
   siteUrl,
-  feedPath,
-  homePath,
+  feedPath = `${BLOG_PATH}/rss.xml`,
+  homePath = BLOG_PATH,
   items,
-}: {
-  title: string;
-  description: string;
-  siteUrl: string | URL;
-  /** Where the feed itself is served, for its `atom:link rel="self"`. */
-  feedPath: string;
-  /** The page the feed is the feed of. */
-  homePath: string;
-  items: readonly FeedItem[];
-}): string => {
+}: RssFeedOptions): string => {
   const url = (path: string) => escapeXml(new URL(path, siteUrl).href);
   const entries = items.map(item =>
     [
@@ -77,3 +81,9 @@ export const renderRss = ({
     '',
   ].join('\n');
 };
+
+/** An HTTP response carrying `renderRss` with the RSS MIME type. */
+export const rssResponse = (options: RssFeedOptions): Response =>
+  new Response(renderRss(options), {
+    headers: { 'Content-Type': 'application/rss+xml; charset=utf-8' },
+  });

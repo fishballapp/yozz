@@ -1,8 +1,11 @@
 import { z } from 'astro/zod';
 
-/** The frontmatter every article has (`src/content.config.ts`). */
+/**
+ * The frontmatter every blog article has (`src/content.config.ts`). A site spreads it into its own
+ * collection schema beside any site-specific fields (`guideFields`, `footerLabel`, etc.).
+ */
 export const blogFields = {
-  /** The `<title>`, verbatim: the site's name is on the end unless the title already names it. */
+  /** The `<title>`, verbatim, with the site's name on the end. */
   title: z.string(),
   description: z.string(),
   /** The question or claim the article answers, as its one `<h1>`. */
@@ -16,6 +19,10 @@ export const blogFields = {
   targetQuery: z.string().optional(),
   /** The day it went up. YAML reads an unquoted `2026-11-27` as a date, so both forms pass. */
   publishedOn: z.union([z.date().transform(date => date.toISOString().slice(0, 10)), z.iso.date()]),
+};
+
+/** Optional guide-style fields for blogs that mix updates and search-answering guides. */
+export const guideFields = {
   /** An `update` is dated news; a `guide` answers one search and says so beside its date. */
   kind: z.enum(['update', 'guide']).default('update'),
   /** A guide's short answer, one paragraph per item, shown above the article with its action. */

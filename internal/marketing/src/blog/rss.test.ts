@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { escapeXml, renderRss, rfc822Date } from './rss';
+import { escapeXml, renderRss, rfc822Date, rssResponse } from './rss.ts';
 
 describe('escapeXml', () => {
   it('escapes the five characters XML reserves, and leaves the rest', () => {
@@ -31,8 +31,6 @@ describe('renderRss', () => {
     title: 'YOZZ Blog',
     description: 'Updates & guides',
     siteUrl: 'https://yozz.app',
-    feedPath: '/blog/rss.xml',
-    homePath: '/blog',
     items: [
       {
         title: 'Introducing <YOZZ>',
@@ -72,11 +70,22 @@ describe('renderRss', () => {
       title: 'YOZZ Blog',
       description: 'Updates',
       siteUrl: 'https://yozz.app',
-      feedPath: '/blog/rss.xml',
-      homePath: '/blog',
       items: [],
     });
     expect(empty).not.toContain('<item>');
     expect(empty).toContain('</channel>');
+  });
+});
+
+describe('rssResponse', () => {
+  it('sets the RSS content type and renders the feed body', async () => {
+    const response = rssResponse({
+      title: 'Site Blog',
+      description: 'Guides',
+      siteUrl: 'https://example.com',
+      items: [],
+    });
+    expect(response.headers.get('Content-Type')).toBe('application/rss+xml; charset=utf-8');
+    expect(await response.text()).toContain('<title>Site Blog</title>');
   });
 });

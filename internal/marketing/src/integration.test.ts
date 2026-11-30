@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findHeadProblems } from './integration';
+import { findHeadProblems, isSitemapPage } from './integration';
 
 const SITE = 'https://example.com';
 
@@ -106,5 +106,15 @@ describe('findHeadProblems', () => {
       'b.html, c.html share the title "Same"',
       'b.html, c.html share the description "About the page."',
     ]);
+  });
+});
+
+describe('isSitemapPage', () => {
+  it('excludes XML feeds and /404, and keeps regular pages', () => {
+    expect(isSitemapPage('https://example.com/')).toBe(true);
+    expect(isSitemapPage('https://example.com/blog')).toBe(true);
+    expect(isSitemapPage('https://example.com/blog/post')).toBe(true);
+    expect(isSitemapPage('https://example.com/blog/rss.xml')).toBe(false);
+    expect(isSitemapPage('https://example.com/404')).toBe(false);
   });
 });

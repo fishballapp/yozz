@@ -1,4 +1,4 @@
-import { articleHref } from './articles';
+import { articleHref } from './articles.ts';
 
 /** The article's `BlogPosting` for Google, as the `structuredData` of its page. */
 export const blogPosting = ({

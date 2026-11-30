@@ -1,5 +1,5 @@
 import { getCollection } from 'astro:content';
-import { nextArticle, sortArticles } from './articles';
+import { nextArticle, sortArticles } from '@internal/marketing/blog';
 
 /** Every article in the site's `blog` collection (`src/content.config.ts`), newest first. */
 export const getArticles = async () => sortArticles(await getCollection('blog'));
