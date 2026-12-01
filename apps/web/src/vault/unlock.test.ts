@@ -258,6 +258,7 @@ describe('Vault unlock and session orchestration', () => {
     expect(session.userId).toBe('user-123');
     expect(session.email).toBe('alice@example.com');
     expect(session.mode).toBe('password');
+    expect(session.isNewVault).toBe(true);
     expect(session.wrappedDek).toBeTypeOf('string');
     // Credential and mode are finalised in one call carrying `authValue`; `/api/auth/set-password` is not mounted.
     expect(alice.finalizePasswordUnlock).toHaveBeenCalledTimes(1);
@@ -277,6 +278,7 @@ describe('Vault unlock and session orchestration', () => {
 
     expect(loginSession.userId).toBe('user-123');
     expect(loginSession.mode).toBe('password');
+    expect(loginSession.isNewVault).toBeUndefined();
 
     session.store.close();
     loginSession.store.close();
@@ -302,6 +304,7 @@ describe('Vault unlock and session orchestration', () => {
     });
 
     expect(session.mode).toBe('passkey');
+    expect(session.isNewVault).toBe(true);
     expect(prfGet).toHaveBeenCalledTimes(1);
     // The first passkey is named too, by the row id (not the credential id), once it can sign in.
     expect(mocks.renamePasskey).toHaveBeenCalledWith({
@@ -334,6 +337,7 @@ describe('Vault unlock and session orchestration', () => {
 
     expect(loginSession.mode).toBe('passkey');
     expect(loginSession.userId).toBe('user-123');
+    expect(loginSession.isNewVault).toBeUndefined();
 
     session.store.close();
     loginSession.store.close();

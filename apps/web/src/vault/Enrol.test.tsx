@@ -12,7 +12,11 @@ const mocks = vi.hoisted(() => ({
   prf: 'supported' as PrfCapability,
   // One function across renders: the page's probe re-runs whenever `navigate` changes.
   navigate: vi.fn(),
-  createPasskeyVault: vi.fn(async (): Promise<never> => {
+  setSession: vi.fn(),
+  createPasskeyVault: vi.fn(async (): Promise<unknown> => {
+    throw new Error('not reached');
+  }),
+  createPasswordVault: vi.fn(async (): Promise<unknown> => {
     throw new Error('not reached');
   }),
 }));
@@ -32,7 +36,7 @@ vi.mock('./auth-client', () => ({
 vi.mock('./api', () => ({
   vaultApi: { forAccount: () => ({ getUnlockStatus: async () => ({ mode: null }) }) },
 }));
-vi.mock('./session', () => ({ useVault: () => ({ setSession: vi.fn(), lock: vi.fn() }) }));
+vi.mock('./session', () => ({ useVault: () => ({ setSession: mocks.setSession, lock: vi.fn() }) }));
 vi.mock('./passkey-prf', async importOriginal => ({
   ...(await importOriginal<typeof import('./passkey-prf')>()),
   checkPasskeyPrfCapability: async () => mocks.prf,
@@ -40,7 +44,7 @@ vi.mock('./passkey-prf', async importOriginal => ({
 vi.mock('./unlock', async importOriginal => ({
   ...(await importOriginal<typeof import('./unlock')>()),
   createPasskeyVault: mocks.createPasskeyVault,
-  createPasswordVault: vi.fn(),
+  createPasswordVault: mocks.createPasswordVault,
 }));
 
 const unmounts: (() => Promise<void>)[] = [];
@@ -63,6 +67,12 @@ const mount = async () => {
 const buttonNamed = (page: HTMLElement, label: string) =>
   [...page.querySelectorAll('button')].find(candidate => candidate.textContent === label);
 
+const setInputValue = (input: HTMLInputElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
 afterEach(async () => {
   for (const unmount of unmounts.splice(0)) await unmount();
   mocks.prf = 'supported';
@@ -70,6 +80,59 @@ afterEach(async () => {
 });
 
 describe('Enrol', () => {
+  it('sends a new passkey account straight to the first-address step', async () => {
+    const session = { userId: 'u1', email: 'alice@example.com', mode: 'passkey', isNewVault: true };
+    mocks.createPasskeyVault.mockResolvedValueOnce(session);
+    const page = await mount();
+    const create = buttonNamed(page, 'Create passkey');
+    if (create === undefined) throw new Error('no "Create passkey"');
+
+    await act(async () => create.click());
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
+    expect(mocks.setSession).toHaveBeenCalledWith(session);
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: '/settings/new',
+      search: expect.any(Function),
+      replace: true,
+    });
+    const nav = mocks.navigate.mock.calls[0]?.[0] as {
+      search: (previous: Record<string, unknown>) => Record<string, unknown>;
+    };
+    expect(nav.search({ compose: 'new', reset: true })).toEqual({ compose: 'new' });
+  });
+
+  it('sends a new password account straight to the first-address step', async () => {
+    const session = {
+      userId: 'u1',
+      email: 'alice@example.com',
+      mode: 'password',
+      isNewVault: true,
+    };
+    mocks.createPasswordVault.mockResolvedValueOnce(session);
+    mocks.prf = 'unsupported';
+    const page = await mount();
+    const password = page.querySelector<HTMLInputElement>('#enrol-password');
+    const confirm = page.querySelector<HTMLInputElement>('#enrol-confirm');
+    if (password === null || confirm === null) throw new Error('missing password inputs');
+
+    await act(async () => {
+      setInputValue(password, 'correct horse battery');
+      setInputValue(confirm, 'correct horse battery');
+    });
+    await act(async () => page.querySelector('form')?.requestSubmit());
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
+    expect(mocks.setSession).toHaveBeenCalledWith(session);
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: '/settings/new',
+      search: expect.any(Function),
+      replace: true,
+    });
+    const nav = mocks.navigate.mock.calls[0]?.[0] as {
+      search: (previous: Record<string, unknown>) => Record<string, unknown>;
+    };
+    expect(nav.search({ compose: 'new', reset: true })).toEqual({ compose: 'new' });
+  });
+
   it('keeps the password form behind a link while a passkey is on offer, and opens it in place', async () => {
     const page = await mount();
     expect(page.querySelector('#enrol-password')).toBeNull();

@@ -1,6 +1,7 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { useEffect, useState } from 'react';
+import { keepCompose } from '../compose/intent';
 import { Button, LinkButton, linkClass } from '../ui/Button';
 import { FieldHint } from '../ui/Field';
 import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from './AuthColumn';
@@ -223,9 +224,9 @@ export const Enrol = () => {
                 const session = await createPasskeyVault({ account });
                 setSession(session);
                 void navigate({
-                  to: '/m/$view',
-                  params: { view: 'unified' },
-                  search: previous => previous,
+                  to: '/settings/new',
+                  search: keepCompose,
+                  replace: true,
                 });
               } catch (err) {
                 handleEnrolError(err, 'passkey');
@@ -272,9 +273,9 @@ export const Enrol = () => {
               const session = await createPasswordVault({ account, password });
               setSession(session);
               void navigate({
-                to: '/m/$view',
-                params: { view: 'unified' },
-                search: previous => previous,
+                to: '/settings/new',
+                search: keepCompose,
+                replace: true,
               });
             } catch (err) {
               handleEnrolError(err, 'password');

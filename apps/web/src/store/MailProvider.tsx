@@ -66,6 +66,7 @@ import {
   mailboxesShown,
   type ViewId,
 } from '@yozz.app/mail/threads/views';
+import type { RecordStore } from '@yozz.app/mail/vault/record-store';
 import {
   createContext,
   type ReactNode,
@@ -270,6 +271,10 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
   const [records, setRecords] = useState<readonly AddressRecord[]>([]);
   const [recordsError, setRecordsError] = useState<string | null>(null);
   const [areAddressesLoaded, setAreAddressesLoaded] = useState(false);
+  const [hasLiveManager, setHasLiveManager] = useState(false);
+  /** A store whose session effect already ran and tore down; any re-run lists the vault normally. */
+  const [tornDownStore, setTornDownStore] = useState<RecordStore | null>(null);
+  const tornDownStoreRef = useRef<RecordStore | null>(null);
   const [demoThreads, setDemoThreads] = useState<readonly ThreadState[]>([]);
   const [demoWindows, setDemoWindows] = useState<readonly FolderWindow[]>([]);
   /** What the server last said, per mailbox. Never patched: `ops` is laid over it at render (`lib/reconcile.ts`). */
@@ -943,6 +948,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
   const store = session?.store ?? null;
   const files = session?.files ?? null;
   const userId = session?.userId ?? null;
+  const isNewVault = session?.isNewVault === true;
   useEffect(() => {
     if (import.meta.env.DEV && isDemo()) {
       // Dynamic so the fixture module stays out of the production bundle; the `DEV` guard is what
@@ -959,14 +965,19 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
     if (store === null || files === null || userId === null) return;
     let cancelled = false;
     setRecordsError(null);
+    // Only on the first startup of a newly created vault: if the effect ever re-runs after teardown,
+    // list normally so any records written earlier in the session come back.
+    const isFreshEmptyVault = isNewVault && tornDownStoreRef.current !== store;
     // Not awaited with the addresses: a slow answer holds up only the restores, and those at most
     // `SNAPSHOT_WAIT_MS`.
-    snapshotRecordsRef.current = listSnapshotRecords(store);
+    snapshotRecordsRef.current = isFreshEmptyVault
+      ? Promise.resolve(new Map())
+      : listSnapshotRecords(store);
     void (async () => {
       try {
         const [live, listed] = await Promise.allSettled([
           import('../relay/live'),
-          store.list(ADDRESS_RECORD_TYPE),
+          isFreshEmptyVault ? Promise.resolve([]) : store.list(ADDRESS_RECORD_TYPE),
         ]);
         if (cancelled) return;
         if (live.status === 'rejected') throw live.reason;
@@ -997,6 +1008,11 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
           },
           activity,
         });
+        setHasLiveManager(true);
+        if (isFreshEmptyVault) {
+          setAreAddressesLoaded(true);
+          return;
+        }
         if (listed.status === 'rejected') throw listed.reason;
         const parsed = listed.value.flatMap(row => {
           const record = parseAddressRecord(row.plaintext);
@@ -1035,6 +1051,11 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       clearCachedFrames();
       const manager = liveManagerRef.current;
       liveManagerRef.current = null;
+      setHasLiveManager(false);
+      if (manager !== null) {
+        tornDownStoreRef.current = store;
+        setTornDownStore(store);
+      }
       void (async () => {
         // The running task finishes before the clear, or a late write lands in the emptied cache.
         if (manager !== null) await manager.closeAll();
@@ -1059,7 +1080,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       // whoever unlocks next.
       toast.close();
     };
-  }, [store, files, userId, load, reset, activity, search.stop, forgetFound]);
+  }, [store, files, userId, isNewVault, load, reset, activity, search.stop, forgetFound]);
 
   /** One mailbox's next window of a folder. A refused page reports like a refused flag write. */
   const loadOlderOn = useCallback(
@@ -1212,10 +1233,10 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
     [mailboxes],
   );
   useEffect(() => {
-    if (isDemo() || inboundKey === '') return;
+    if (isDemo() || inboundKey === '' || !hasLiveManager) return;
     void sync();
     // `sync` reads mailboxes through a ref, so the key is the only real dependency.
-  }, [inboundKey, sync]);
+  }, [inboundKey, hasLiveManager, sync]);
 
   useEffect(() => {
     if (isDemo()) return;
@@ -1767,11 +1788,12 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
     [moveThreadsWithUndo],
   );
 
+  const isAddressesLoaded = areAddressesLoaded || (isNewVault && tornDownStore !== store);
   const value = useMemo<MailContextValue>(
     () => ({
       mailboxes,
       identities,
-      areAddressesLoaded,
+      areAddressesLoaded: isAddressesLoaded,
       ownedAddresses,
       threads,
       ...shared,
@@ -1809,7 +1831,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
     [
       mailboxes,
       identities,
-      areAddressesLoaded,
+      isAddressesLoaded,
       ownedAddresses,
       threads,
       demo,

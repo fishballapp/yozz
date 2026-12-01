@@ -76,6 +76,8 @@ export type UnlockedVaultSession = VaultAccount & {
   readonly vault: Vault;
   readonly store: DeviceRecordStore;
   readonly files: FileStore;
+  /** True when this session created the vault, so it started with no records. */
+  readonly isNewVault?: boolean;
 };
 
 /** A vault answer that arrived after its session ended; it belongs to that user, so nobody hears it. */
@@ -104,6 +106,7 @@ const openSession = async ({
   vault,
   api,
   idbFactory,
+  isNewVault = false,
 }: {
   readonly account: VaultAccount;
   readonly mode: 'password' | 'passkey';
@@ -112,6 +115,7 @@ const openSession = async ({
   readonly vault: Vault;
   readonly api: VaultApiClient;
   readonly idbFactory?: IDBFactory;
+  readonly isNewVault?: boolean;
 }): Promise<UnlockedVaultSession> => {
   const accountApi = api.forAccount(account.userId);
   const store = await openDeviceRecordStore({
@@ -121,7 +125,16 @@ const openSession = async ({
     idbFactory,
   });
   const files = createFileStore({ vault, api: accountApi });
-  return { ...account, mode, encKey, wrappedDek, vault, store, files };
+  return {
+    ...account,
+    mode,
+    encKey,
+    wrappedDek,
+    vault,
+    store,
+    files,
+    ...(isNewVault ? { isNewVault: true } : {}),
+  };
 };
 
 /** `account` is the one the screen showed; the vault is created for it or not at all. */
@@ -154,6 +167,7 @@ export const createPasswordVault = async ({
     vault,
     api,
     idbFactory,
+    isNewVault: true,
   });
 };
 
@@ -333,7 +347,16 @@ export const createPasskeyVault = async ({
   }
 
   await nameNewPasskey(account.userId, passkey.rowId);
-  return openSession({ account, mode: 'passkey', encKey, wrappedDek, vault, api, idbFactory });
+  return openSession({
+    account,
+    mode: 'passkey',
+    encKey,
+    wrappedDek,
+    vault,
+    api,
+    idbFactory,
+    isNewVault: true,
+  });
 };
 
 export const PASSKEY_DERIVES_ANOTHER_KEY =

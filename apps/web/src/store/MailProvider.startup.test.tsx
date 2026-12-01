@@ -50,7 +50,14 @@ const store: RecordStore = {
   remove: async () => {},
 };
 
-const vault = { session: { userId: 'u1', files: noFiles, store } };
+const vault: {
+  session: {
+    userId: string;
+    files: typeof noFiles;
+    store: RecordStore;
+    isNewVault?: boolean;
+  };
+} = { session: { userId: 'u1', files: noFiles, store } };
 
 vi.mock('../vault/session', () => ({ useVault: () => vault }));
 
@@ -244,6 +251,122 @@ describe('MailProvider startup', () => {
       await renderProvider(<Mail />);
       await vi.waitFor(() => expect(mail?.recordsError).not.toBeNull());
       expect(mail?.areAddressesLoaded).toBe(false);
+    });
+
+    it('is already true for a newly created vault without listing it, and still syncs an added address', async () => {
+      const list = vi.fn(async () => []);
+      vault.session = {
+        userId: 'u5',
+        files: noFiles,
+        store: { ...store, list },
+        isNewVault: true,
+      };
+
+      await renderProvider(<Mail />);
+      expect(mail?.areAddressesLoaded).toBe(true);
+      expect(mail?.identities).toEqual([]);
+      expect(list).not.toHaveBeenCalled();
+
+      await act(async () => mail?.putAddress(ADDRESS));
+      await vi.waitFor(() =>
+        expect(mail?.syncStates[ADDRESS.address]).toEqual({ status: 'syncing' }),
+      );
+    });
+
+    it('waits for the live manager before running the first sync of an address added on a new vault', async () => {
+      vi.resetModules();
+      const gate = Promise.withResolvers<void>();
+      const runs: string[] = [];
+      vi.doMock('../relay/live', async () => {
+        await gate.promise;
+        return {
+          createLiveManager: () => ({
+            run: async (mailbox: AddressRecord) => {
+              runs.push(mailbox.address);
+              return new Promise(() => {});
+            },
+            close: async () => {},
+            closeAll: async () => {},
+            state: () => ({ status: 'closed' }),
+          }),
+        };
+      });
+      const { MailProvider: FreshMailProvider, useMail: useFreshMail } = await import(
+        './MailProvider'
+      );
+      const freshMail: { current: ReturnType<typeof useFreshMail> | null } = { current: null };
+      const FreshMail = () => {
+        freshMail.current = useFreshMail();
+        return null;
+      };
+      vault.session = {
+        userId: 'u6',
+        files: noFiles,
+        store: { ...store, list: vi.fn(async () => []) },
+        isNewVault: true,
+      };
+
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      await act(async () =>
+        root.render(
+          <FreshMailProvider>
+            <FreshMail />
+          </FreshMailProvider>,
+        ),
+      );
+      unmounts.push(() => act(async () => root.unmount()));
+
+      await act(async () => freshMail.current?.putAddress(ADDRESS));
+      // The live manager has not arrived yet, so nothing fails with "You're logged out".
+      expect(freshMail.current?.syncStates[ADDRESS.address]).toBeUndefined();
+      expect(transport.syncMailbox).not.toHaveBeenCalled();
+
+      gate.resolve();
+      await vi.waitFor(() => expect(runs).toEqual([ADDRESS.address]));
+      expect(freshMail.current?.syncStates[ADDRESS.address]).toEqual({ status: 'syncing' });
+      vi.doUnmock('../relay/live');
+    });
+
+    it('lists the vault normally if the session effect restarts after teardown on a new vault', async () => {
+      const list = vi.fn(async (type: string) =>
+        type === ADDRESS_RECORD_TYPE
+          ? [{ naturalKey: ADDRESS.address, revision: 1, plaintext: JSON.stringify(ADDRESS) }]
+          : [],
+      );
+      const sharedStore: RecordStore = { ...store, list };
+      vault.session = {
+        userId: 'u7',
+        files: noFiles,
+        store: sharedStore,
+        isNewVault: true,
+      };
+
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      const render = () =>
+        act(async () =>
+          root.render(
+            <MailProvider>
+              <Mail />
+            </MailProvider>,
+          ),
+        );
+      unmounts.push(() => act(async () => root.unmount()));
+      await render();
+      await vi.waitFor(() => expect(mail?.areAddressesLoaded).toBe(true));
+      expect(list).not.toHaveBeenCalled();
+
+      // Re-run the session effect for the same store (e.g. Fast Refresh).
+      vault.session = {
+        userId: 'u7',
+        files: fakeFileStore().store,
+        store: sharedStore,
+        isNewVault: true,
+      };
+      await render();
+      await vi.waitFor(() => expect(mail?.identities).toEqual([ADDRESS]));
+      expect(list).toHaveBeenCalledWith(ADDRESS_RECORD_TYPE);
     });
   });
 });
