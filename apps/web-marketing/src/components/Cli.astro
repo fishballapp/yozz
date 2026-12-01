@@ -6,7 +6,7 @@ import SplitSection from './SplitSection.astro';
 const lines: readonly { text: string; isComment?: boolean }[] = [
   { text: 'npm i -g @yozz.app/cli' },
   { text: 'yozz login' },
-  { text: '# approve the pairing code at yozz.app, then:', isComment: true },
+  { text: '# approve the pairing code at mail.yozz.app, then:', isComment: true },
   { text: "yozz list --query 'is:unread invoice'" },
   { text: "yozz read 'mid/<0412@harbourprint.example>' --save-attachments ./invoices" },
   { text: "yozz draft --reply 'mid/<0412@harbourprint.example>' --text @reply.md" },
@@ -19,8 +19,8 @@ const argumentsOf = (text: string) => text.match(/'[^']*'|\S+/g) ?? [];
 <SplitSection id="cli" label="CLI and source" title="The same mailbox, from a terminal.">
   <p>
     <span class="code">yozz</span> is a mail client for your shell and for the coding agent beside
-    you. It opens your vault with a key you approve at yozz.app, then speaks IMAP and SMTP to your
-    own servers itself. Every command prints one JSON document.
+    you. It opens your vault with a key you approve at mail.yozz.app, then speaks IMAP and SMTP to
+    your own servers itself. Every command prints one JSON document.
   </p>
 
   <div slot="aside">

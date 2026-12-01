@@ -12,7 +12,7 @@
     { "path": "./apps/worker-api/scripts" },
     { "path": "./apps/web" },
     { "path": "./apps/web-marketing" },
-    { "path": "./apps/worker-web" },
+    { "path": "./apps/worker-web-marketing/scripts" },
     { "path": "./apps/worker-web/scripts" },
     { "path": "./apps/cli" },
     { "path": "./internal/cli-login" },

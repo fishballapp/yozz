@@ -1,4 +1,4 @@
-import { PRF_INPUT_LABEL, WEBAUTHN_TIMEOUT_MS } from '@yozz.app/vault-contract';
+import { PRF_INPUT_LABEL, passkeyRpIdOf, WEBAUTHN_TIMEOUT_MS } from '@yozz.app/vault-contract';
 
 export class PasskeyPrfError extends Error {
   constructor(message: string) {
@@ -94,14 +94,26 @@ export const extractPrfOutput = (clientExtensionResults: unknown): Uint8Array =>
   return bytes;
 };
 
+const defaultRpId = (): string | undefined => {
+  const hostname = globalThis.location?.hostname;
+  return hostname ? passkeyRpIdOf(hostname) : undefined;
+};
+
 /**
  * A local assertion, never sent anywhere. Better Auth's `signIn.passkey` cannot serve: it cannot
  * scope `allowCredentials` to the credential just created, and it verifies to the server,
  * replacing the session. The challenge is random only so the ceremony is well-formed.
+ *
+ * `rpId` must match what the server registered the passkey under (`yozz.app` on `mail.yozz.app`):
+ * omitting it makes the browser default to the page's own host, which cannot see the credential.
  */
-export const evaluatePrfForCredential = async (credentialId: string): Promise<Uint8Array> => {
+export const evaluatePrfForCredential = async (
+  credentialId: string,
+  rpId: string | undefined = defaultRpId(),
+): Promise<Uint8Array> => {
   const credential = await navigator.credentials.get({
     publicKey: {
+      ...(rpId !== undefined ? { rpId } : {}),
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       allowCredentials: [
         { id: Uint8Array.fromBase64(credentialId, { alphabet: 'base64url' }), type: 'public-key' },

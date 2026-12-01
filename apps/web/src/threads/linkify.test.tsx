@@ -19,5 +19,7 @@ describe('linkify', () => {
     expect(anchors('https://yozz.app/settings')).toBe(0);
     expect(anchors('https://api.yozz.app/api/v1/vault/delete')).toBe(0);
     expect(anchors('https://yozz.app./settings')).toBe(0);
+    expect(anchors('https://mail.yozz.app/settings')).toBe(0);
+    expect(anchors('https://mail.yozz.app./settings')).toBe(0);
   });
 });

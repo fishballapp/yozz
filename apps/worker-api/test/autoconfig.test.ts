@@ -192,7 +192,7 @@ describe('GET /api/v1/autoconfig', () => {
   it('needs a session', async () => {
     const res = await createApp().request(
       'http://localhost/api/v1/autoconfig?domain=fastmail.com',
-      { headers: { Origin: 'https://yozz.app' } },
+      { headers: { Origin: 'https://mail.yozz.app' } },
       env,
     );
     expect(res.status).toBe(401);

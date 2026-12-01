@@ -6,8 +6,8 @@ import { isSitemapPage, marketing } from '@internal/marketing/integration';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'astro/config';
 
-// The landing page at yozz.app/, the blog at /blog and the policies, served by the yozz-web Worker
-// beside the app (../worker-web/scripts/assemble-assets.ts puts this build beside the app's).
+// yozz.app: the landing page, the blog at /blog and the policies, served as assets by the
+// yozz-marketing Worker (../worker-web-marketing). The app is its own origin, mail.yozz.app.
 export default defineConfig({
   site: 'https://yozz.app',
   trailingSlash: 'never',
@@ -17,7 +17,7 @@ export default defineConfig({
   integrations: [mdx(), sitemap({ filter: isSitemapPage }), marketing()],
   vite: {
     plugins: [tailwindcss()],
-    // Nothing inlined: the origin's CSP (apps/web/public/_headers) runs no inline script, and
+    // Nothing inlined: the site's CSP (public/_headers) runs no inline script, and
     // Astro inlines a small one unless this is 0.
     build: { assetsInlineLimit: 0 },
   },

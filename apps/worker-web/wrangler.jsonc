@@ -1,28 +1,22 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "yozz-web",
-  "main": "src/index.ts",
   "compatibility_date": "2026-06-21",
   "account_id": "ef1db00eff7bafcb12e7acb5754d1377",
   "dev": { "port": 8182, "inspector_port": 9242 },
-  // The app's only hostname, the apex. A deploy makes the Worker's custom domains match this list,
-  // and Cloudflare keeps the DNS record and the certificate.
-  "routes": [{ "pattern": "yozz.app", "custom_domain": true }],
+  // The app's only hostname. A deploy makes the Worker's custom domains match this list, and
+  // Cloudflare keeps the DNS record and the certificate. yozz.app is the site's (yozz-marketing).
+  "routes": [{ "pattern": "mail.yozz.app", "custom_domain": true }],
   // Served on its own domain only: not on workers.dev, and with no preview URLs.
   "workers_dev": false,
   "preview_urls": false,
-  // dist/ is the app (@yozz.app/web) with the landing build (@yozz.app/web-marketing) beside it,
-  // its index.html as _landing.html, put together by scripts/assemble-assets.ts. `/` runs the
-  // Worker, which picks between the two by the signed-in cookie, and so does the blog, so an
-  // unknown /blog/* address is a 404 rather than the app's shell; every other path is the assets
-  // layer's, with index.html for the app's client-side routes, so static hits stay unbilled.
-  // The deploy builds the app with VITE_API_URL=https://api.yozz.app: apps/web/src/vault/api-base-url.ts
-  // reads it, and the vault screens refuse to work without it (isApiConfigured).
+  // Assets-only: no Worker code, so no request is billed as an invocation. Every path that is not a
+  // file is the app's index.html, for its client-side routes. The deploy builds the app with
+  // VITE_API_URL=https://api.yozz.app: apps/web/src/vault/api-base-url.ts reads it, and the vault
+  // screens refuse to work without it (isApiConfigured).
   "assets": {
-    "directory": "./dist",
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/", "/blog", "/blog/*"]
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application"
   },
   "observability": {
     "enabled": true

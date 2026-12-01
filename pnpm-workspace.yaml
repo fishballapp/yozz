@@ -4,6 +4,7 @@ packages:
   - apps/web-marketing
   - apps/worker-api
   - apps/worker-web
+  - apps/worker-web-marketing
   - internal/cli-login
   - internal/cookie-consent
   - internal/email

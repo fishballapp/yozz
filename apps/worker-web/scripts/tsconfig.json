@@ -1,4 +1,4 @@
-// The Node assembly script: node types, not the Worker's workers-types.
+// The Node build check: node types.
 {
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {

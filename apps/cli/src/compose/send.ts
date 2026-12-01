@@ -29,7 +29,7 @@ import { Vault } from '../vault/vault.ts';
 import { claimFor, goneDraft, readDraft, refusedSave } from './drafts.ts';
 
 const UNCONFIRMED =
-  "nobody saw whether the mail server took it. Check Sent, and settle it in yozz.app: it won't be sent again from here";
+  "nobody saw whether the mail server took it. Check Sent, and settle it in mail.yozz.app: it won't be sent again from here";
 
 export const sendCommand = Command.make(
   'send',
@@ -130,7 +130,7 @@ export const sendCommand = Command.make(
         if (!copied.ok) return copied;
         return { ok: true, value: copied.value === null ? null : { ...target, ...copied.value } };
       },
-      // Phase (4), best effort: only a copy yozz.app mirrored has a locator to erase.
+      // Phase (4), best effort: only a copy mail.yozz.app mirrored has a locator to erase.
       expungeMirror: async ({ draftKey }) => {
         const mirror = await readMirror(store, draftKey).catch(() => null);
         const mailbox = mail.mailboxes.find(
@@ -234,12 +234,12 @@ naming its newest version (currentDraftId): read it, then send that.
 Repeating it never sends twice. A send that went through answers "replayed": true, and one that
 went out but did not finish (its Sent copy, say) is finished, never sent again. When nobody saw the
 mail server's answer, it fails with SendUnconfirmed: the person checks Sent and settles it in
-yozz.app. SendRefused means the server said no, or an attached file could not be read: nothing went
+mail.yozz.app. SendRefused means the server said no, or an attached file could not be read: nothing went
 out, and the draft can be sent again.
 
 "sentCopy": "pending" means it went out but the copy in Sent is not stored yet; sending the same
 draftId again stores it. "none" means it went out and no copy was kept: the address's mailbox has no
-Sent folder, or the person finished it without one in yozz.app, and sending again changes nothing.
+Sent folder, or the person finished it without one in mail.yozz.app, and sending again changes nothing.
 
 Output:
   {
@@ -248,7 +248,7 @@ Output:
     "messageId": "mid/<0b7a3c1e-…@fishball.ltd>",
     "threadId": "mid/<01J9XYZ@stripe.com>",
     "sentCopy": "stored",
-    "url": "https://yozz.app/m/sent/t/mid%2F%3C01J9XYZ%40stripe.com%3E"
+    "url": "https://mail.yozz.app/m/sent/t/mid%2F%3C01J9XYZ%40stripe.com%3E"
   }`),
   Command.withExamples([
     {

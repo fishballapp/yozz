@@ -1,4 +1,5 @@
 ---
+import { APP_ORIGIN } from '../app-origin';
 import Logo from './Logo.astro';
 import StartButton from './StartButton.astro';
 
@@ -15,7 +16,7 @@ const isOnBlog = Astro.url.pathname.replace(/\.html$/, '') === '/blog';
     <a class="link" href="/#cli">CLI</a>
     <a class="link" href="/blog" aria-current={isOnBlog ? 'page' : undefined}>Blog</a>
     <a class="link" href="https://github.com/fishballapp/yozz">Source</a>
-    <a class="link login" href="/login" data-cta="login-header">Log in</a>
+    <a class="link login" href={`${APP_ORIGIN}/login`} data-cta="login-header">Log in</a>
     <StartButton size="small" class="start" data-cta="start-header" />
   </nav>
 </header>

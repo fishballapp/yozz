@@ -209,7 +209,7 @@ layer(NodeServices.layer)(it => {
           const fromStuck = yield* run(['send', stuck]);
           expect(failureOf(fromStuck.stderr)).toMatchObject({ code: 'SendUnconfirmed' });
 
-          // Back to editing in yozz.app: the send is set aside, and the draft can be edited.
+          // Back to editing in mail.yozz.app: the send is set aside, and the draft can be edited.
           const setAside = yield* rewriteDraft(key, ({ send: _send, ...record }) => ({
             ...record,
             unconfirmedSend: unconfirmed,

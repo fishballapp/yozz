@@ -37,11 +37,11 @@ const settingsUnder = (homes: Homes, env: Record<string, string> = {}) =>
 
 layer(NodeServices.layer)(it => {
   describe('Settings', () => {
-    it.effect('defaults to yozz.app with no login', () =>
+    it.effect('defaults to mail.yozz.app with no login', () =>
       Effect.gen(function* () {
         const settings = yield* settingsUnder(yield* makeHomes);
         assert.strictEqual(settings.apiUrl, 'https://api.yozz.app');
-        assert.strictEqual(settings.webUrl, 'https://yozz.app');
+        assert.strictEqual(settings.webUrl, 'https://mail.yozz.app');
         assert.isTrue(Option.isNone(settings.login));
       }),
     );

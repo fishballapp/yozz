@@ -1,0 +1,37 @@
+# yozz.app: the landing page, the blog and the policies. The app is mail.yozz.app, under its own
+# headers (apps/web/public/_headers), so nothing here guards unlock keys.
+#
+# Every page gets the strict policy. The counted pages alone, the landing page and the blog, swap
+# it for one that also reaches PostHog's ingest host (src/analytics.ts), and the feed under /blog
+# swaps back: a later rule's `!` drops what an earlier one set, so each response has one policy.
+/*
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; upgrade-insecure-requests
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  X-DNS-Prefetch-Control: off
+  X-Frame-Options: DENY
+
+/
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; upgrade-insecure-requests
+
+/blog
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; upgrade-insecure-requests
+
+/blog/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; upgrade-insecure-requests
+
+/blog/rss.xml
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; upgrade-insecure-requests
+  Content-Type: application/rss+xml; charset=utf-8
+
+# Named by their content, so a year's cache is safe. HTML keeps the default, so a deploy shows at once.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable

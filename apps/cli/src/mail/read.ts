@@ -479,8 +479,8 @@ its HTML part as text (links as "text (url)"), to read beside the text.
 untrusted.unsubscribe is ${UNSUBSCRIBE_DESCRIPTION}
 
 --serve-html also shows each message that has an HTML part as it looks, at the htmlUrl on its row:
-just that mail, sandboxed as yozz.app sandboxes it, for a browser or a screenshot. A link opens
-in a new tab as it does in yozz.app, and attachments aren't served. A text-only message, a draft or
+just that mail, sandboxed as mail.yozz.app sandboxes it, for a browser or a screenshot. A link opens
+in a new tab as it does in mail.yozz.app, and attachments aren't served. A text-only message, a draft or
 sent mail the vault holds has no htmlUrl. The JSON prints at once and THE COMMAND STAYS RUNNING, so
 an agent should run it in the background. SIGTERM or Ctrl-C ends it; so does 10 minutes with no request to one of those URLs,
 when it exits 0 and prints nothing more. When nothing printed has an htmlUrl, it exits at once.
@@ -506,7 +506,7 @@ Output:
     "threads": [
       {
         "id": "mid/<01J9XYZ@stripe.com>",
-        "url": "https://yozz.app/m/unified/t/mid%2F%3C01J9XYZ%40stripe.com%3E",
+        "url": "https://mail.yozz.app/m/unified/t/mid%2F%3C01J9XYZ%40stripe.com%3E",
         "messages": [
           {
             "id": "mid/<01J9XYZ@stripe.com>",

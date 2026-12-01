@@ -96,12 +96,12 @@ describe('Welcome', () => {
     ]);
     expect(links).toEqual(
       expect.arrayContaining([
-        ['Terms', '/terms'],
-        ['Privacy policy', '/privacy'],
+        ['Terms', 'https://yozz.app/terms'],
+        ['Privacy policy', 'https://yozz.app/privacy'],
       ]),
     );
     // Right under the button that makes the account.
-    const terms = page.querySelector('a[href="/terms"]');
+    const terms = page.querySelector('a[href="https://yozz.app/terms"]');
     expect(terms?.compareDocumentPosition(buttonStartingWith(page, 'Continue with email'))).toBe(
       Node.DOCUMENT_POSITION_PRECEDING,
     );

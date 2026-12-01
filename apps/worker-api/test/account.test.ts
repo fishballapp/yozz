@@ -19,7 +19,7 @@ const signIn = async (email: string): Promise<{ userId: string; cookie: string }
     'http://localhost/api/auth/sign-in/magic-link',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
       body: JSON.stringify({ email, name: email }),
     },
     env,
@@ -196,7 +196,7 @@ describe('An account-scoped request', () => {
       headers: {
         'Content-Type': 'application/json',
         Cookie: cookie,
-        Origin: 'https://yozz.app',
+        Origin: 'https://mail.yozz.app',
         ...(account === undefined ? {} : { [ACCOUNT_HEADER]: account }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -245,7 +245,7 @@ describe('An account-scoped request', () => {
       {
         method: 'OPTIONS',
         headers: {
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           'Access-Control-Request-Method': 'PUT',
           'Access-Control-Request-Headers': `content-type, ${ACCOUNT_HEADER.toLowerCase()}`,
         },

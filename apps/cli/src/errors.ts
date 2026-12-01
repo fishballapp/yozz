@@ -77,7 +77,7 @@ export class SendRefused extends Schema.TaggedError<SendRefused>()('SendRefused'
   currentDraftId: Schema.String,
 }) {}
 
-/** Nobody saw whether the mail server took the message; the person settles it in yozz.app. */
+/** Nobody saw whether the mail server took the message; the person settles it in mail.yozz.app. */
 export class SendUnconfirmed extends Schema.TaggedError<SendUnconfirmed>()('SendUnconfirmed', {
   message: Schema.String,
 }) {}

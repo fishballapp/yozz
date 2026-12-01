@@ -8,6 +8,7 @@ import {
   MAX_CIPHERTEXT_BYTES,
   PRF_INPUT_LABEL,
   PutRecordRequestSchema,
+  passkeyRpIdOf,
   RecordTypeSchema,
   UnlockStatusResponseSchema,
   VaultRecordEnvelopeSchema,
@@ -16,6 +17,15 @@ import {
 describe('vault-contract invariants', () => {
   it('defines the versioned PRF input label', () => {
     expect(PRF_INPUT_LABEL).toBe('yozz-vault-prf-v1');
+  });
+
+  it('pins the WebAuthn relying party to yozz.app for its subdomains and leaves other hosts alone', () => {
+    expect(passkeyRpIdOf('yozz.app')).toBe('yozz.app');
+    expect(passkeyRpIdOf('mail.yozz.app')).toBe('yozz.app');
+    expect(passkeyRpIdOf('MAIL.YOZZ.APP')).toBe('yozz.app');
+    expect(passkeyRpIdOf('localhost')).toBe('localhost');
+    expect(passkeyRpIdOf('notyozz.app')).toBe('notyozz.app');
+    expect(passkeyRpIdOf('yozz.example')).toBe('yozz.example');
   });
 
   describe('PutRecordRequestSchema', () => {

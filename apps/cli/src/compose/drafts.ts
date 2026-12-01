@@ -63,7 +63,7 @@ export const refusedSave = (
 ) => {
   if (outcome.reason === 'sending') {
     return new DraftSending({
-      message: `The draft ${draftId} is being sent, or waits for you to settle a send in yozz.app`,
+      message: `The draft ${draftId} is being sent, or waits for you to settle a send in mail.yozz.app`,
     });
   }
   if (outcome.reason === 'offline') {

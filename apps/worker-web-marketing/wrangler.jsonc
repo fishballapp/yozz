@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yozz-marketing",
+  "compatibility_date": "2026-06-21",
+  "account_id": "ef1db00eff7bafcb12e7acb5754d1377",
+  "dev": { "port": 8183, "inspector_port": 9244 },
+  // The site's only hostname, the apex. A deploy makes the Worker's custom domains match this list,
+  // and Cloudflare keeps the DNS record and the certificate. The app is mail.yozz.app (yozz-web).
+  "routes": [{ "pattern": "yozz.app", "custom_domain": true }],
+  // Served on its own domain only: not on workers.dev, and with no preview URLs.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Assets-only: no Worker code, so no request is billed as an invocation. The build's _headers
+  // gives every page its CSP and _redirects sends the app's old paths to mail.yozz.app. An unknown
+  // path is 404.html under status 404. Build the site first: `pnpm -F @yozz.app/web-marketing build`.
+  "assets": {
+    "directory": "../web-marketing/dist",
+    "not_found_handling": "404-page"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

@@ -195,10 +195,12 @@ describe('buildMailFrame', () => {
     ['https:settings/delete', 'slashless https'],
     ['https:\\evil.example/delete', 'backslash https'],
     ['https://visible.example@evil.example/delete', 'credentials'],
-    ['https://yozz.app/settings/delete', 'app origin'],
+    ['https://yozz.app/settings/delete', 'site origin'],
+    ['https://mail.yozz.app/settings/delete', 'app origin'],
+    ['https://mail.yozz.app./settings/delete', 'app origin with DNS root dot'],
     ['https://api.yozz.app/api/v1/delete', 'API origin'],
     ['https://sub.yozz.app/delete', 'app subdomain'],
-    ['https://yozz.app./settings/delete', 'app origin with DNS root dot'],
+    ['https://yozz.app./settings/delete', 'site origin with DNS root dot'],
     ['https://ev%22il.example/delete', 'CSP-unsafe hostname'],
     ['https://exa\u000bmple.com/delete', 'non-normalizable control'],
     ['javascript:alert(1)', 'script URL'],
@@ -215,6 +217,8 @@ describe('buildMailFrame', () => {
       <img src="https://visible.example@evil.example/x.gif">
       <img src="https://yozz.app/session.gif">
       <img src="https://yozz.app./session.gif">
+      <img src="https://mail.yozz.app/session.gif">
+      <img src="https://mail.yozz.app./session.gif">
       <img src="https://ev%22il.example/injected.gif">
       <img src="https://a;b.example/injected.gif">
       <img srcset="https://tracker.example/a 1x" src="//tracker.example/b.gif">`;

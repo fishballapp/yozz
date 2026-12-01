@@ -7,7 +7,7 @@ import { withCloudflare } from 'better-auth-cloudflare';
 import { ENDPOINT_POLICIES } from './auth-policy.ts';
 import { consoleEmailSender, createProductionEmailSender, type EmailSender } from './email.ts';
 
-import { getBaseUrl, getWebOrigin, type RuntimeEnv } from './env.ts';
+import { getBaseUrl, getPasskeyRpId, getWebOrigin, type RuntimeEnv } from './env.ts';
 
 /**
  * Changing how a vault opens needs a session this young: Better Auth's passkey registration, our
@@ -32,7 +32,6 @@ export const createAuth = (
   // biome-ignore lint/suspicious/noExplicitAny: without it the inferred type is not portable (TS2883), and `ReturnType<typeof betterAuth>` instantiates a generic whose `appName` is required
 ): ReturnType<typeof betterAuth<any>> => {
   const webOrigin = getWebOrigin(env);
-  const rpID = new URL(webOrigin).hostname;
   const emailSender =
     overrides?.emailSender ??
     (env.MODE === 'production' ? createProductionEmailSender(env) : consoleEmailSender);
@@ -94,7 +93,7 @@ export const createAuth = (
             },
           }),
           passkey({
-            rpID,
+            rpID: getPasskeyRpId(env),
             rpName: 'YOZZ',
             origin: webOrigin,
             // PRF is requested by the client: the plugin's `extensions` type has no `prf` member.

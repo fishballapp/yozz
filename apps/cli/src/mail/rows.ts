@@ -52,7 +52,7 @@ export const addressesOf = (recipients: readonly Recipient[]) =>
     LIST_CHARS,
   );
 
-/** The yozz.app page that shows the conversation, or the composer on a conversation of drafts alone. */
+/** The mail.yozz.app page that shows the conversation, or the composer on a conversation of drafts alone. */
 export const urlOf = (webUrl: string, view: ViewId, thread: ThreadState) => {
   const draft = thread.messages.find(message => message.isDraft === true);
   if (thread.id === draft?.id && draft.draftKey !== undefined) {

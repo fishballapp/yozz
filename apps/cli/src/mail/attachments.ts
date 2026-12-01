@@ -16,7 +16,7 @@ const variant = (name: string, n: number) => {
 
 /**
  * Writes `content` into `dir` under the attachment's saved name (`savedName`, the name its notes
- * read and yozz.app shows), owner-only, never over a file that
+ * read and mail.yozz.app shows), owner-only, never over a file that
  * is there (created exclusively, so not through a link either): a taken name gets ` (2)`, ` (3)`….
  * Answers the path written.
  */

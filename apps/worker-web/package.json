@@ -4,23 +4,20 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "The yozz.app Worker: the app (../web) and the landing page (../web-marketing) as static assets, and a few lines that serve / to a signed-in browser as the app, and give the landing page the one CSP addition its analytics need. VITE_API_URL is baked at build so apps/web/src/vault/api-base-url.ts sees a configured API.",
+  "description": "The mail.yozz.app Worker: the app (../web) as static assets, nothing else. VITE_API_URL is baked at build so apps/web/src/vault/api-base-url.ts sees a configured API.",
   "scripts": {
-    "build": "node scripts/assemble-assets.ts",
-    "deploy": "VITE_API_URL=https://api.yozz.app pnpm -F @yozz.app/web build && pnpm -F @yozz.app/web-marketing build && node scripts/assemble-assets.ts && varlock run -- wrangler deploy",
-    "dev": "node scripts/assemble-assets.ts --allow-missing && wrangler dev",
-    "test": "vitest run"
+    "build": "node scripts/verify-assets.ts",
+    "deploy": "VITE_API_URL=https://api.yozz.app pnpm -F @yozz.app/web build && pnpm run deploy:built",
+    "deploy:built": "node scripts/verify-assets.ts && varlock run -- wrangler deploy",
+    "dev": "wrangler dev"
   },
   "dependencies": {
-    "@yozz.app/web": "workspace:*",
-    "@yozz.app/web-marketing": "workspace:*"
+    "@yozz.app/web": "workspace:*"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@varlock/1password-plugin": "catalog:",
     "varlock": "catalog:",
-    "vitest": "catalog:",
     "wrangler": "catalog:"
   }
 }

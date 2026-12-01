@@ -171,7 +171,7 @@ layer(NodeServices.layer)(it => {
           const { server, run } = yield* makeComposeWorld();
           needleOutsideTheWindow(server);
           yield* run(['list', '--query', 'needle']);
-          // yozz.app archives it.
+          // mail.yozz.app archives it.
           const inbox = server.folders.get('INBOX');
           const [moved] = inbox?.messages.splice(0, 1) ?? [];
           if (moved === undefined) throw new Error('nothing to move');
@@ -261,7 +261,7 @@ layer(NodeServices.layer)(it => {
           const run = (...args: string[]) => runCli(args, { fetch: world.fetch, homes, servers });
           yield* run('list');
           yield* TestClock.adjust('3 minutes');
-          // It lands in the second mailbox, and the agent has its id from yozz.app.
+          // It lands in the second mailbox, and the agent has its id from mail.yozz.app.
           second.deliver('INBOX', mail(2));
 
           const { result, counts } = yield* tally(second, run('read', 'mid/<m2@stripe.com>'));
@@ -479,7 +479,7 @@ layer(NodeServices.layer)(it => {
                   yield* run('list', '--query', 'in:archive');
                 }),
             });
-            // yozz.app unarchives it, then the mail being waited for lands.
+            // mail.yozz.app unarchives it, then the mail being waited for lands.
             const archive = server.folders.get('Archive');
             if (archive === undefined) throw new Error('no archive');
             archive.messages = [];

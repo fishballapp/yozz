@@ -14,7 +14,7 @@ import { reportFailure, UsageError } from './errors.ts';
 import { writePrivateFile } from './files.ts';
 
 const DEFAULT_API_URL = 'https://api.yozz.app';
-const DEFAULT_WEB_URL = 'https://yozz.app';
+const DEFAULT_WEB_URL = 'https://mail.yozz.app';
 
 /** What `yozz login` writes and `YOZZ_CLI_KEY` holds. The token alone cannot open the vault; with the private key it can. */
 export const CredentialsSchema = Schema.Struct({
@@ -43,7 +43,7 @@ export class Settings extends Context.Service<
     readonly apiUrl: string;
     /** `YOZZ_API_URL`, else api.yozz.app: where a new key is made, paired with `webUrl`. */
     readonly loginApiUrl: string;
-    /** `YOZZ_WEB_URL`, else yozz.app: where `login` sends the browser. */
+    /** `YOZZ_WEB_URL`, else mail.yozz.app: where `login` sends the browser. */
     readonly webUrl: string;
     /** `YOZZ_CLI_KEY` over the credentials file. */
     readonly login: Option.Option<Login>;

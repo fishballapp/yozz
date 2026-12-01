@@ -305,7 +305,7 @@ export const draftCommand = Command.make(
       // Whatever its age: a claim left behind may have reached SMTP, and an edit would clear it.
       if (record.send !== undefined || record.unconfirmedSend !== undefined) {
         return yield* new DraftSending({
-          message: `The draft ${draftId} holds a send that is in flight or unsettled; settle it in yozz.app before editing`,
+          message: `The draft ${draftId} holds a send that is in flight or unsettled; settle it in mail.yozz.app before editing`,
         });
       }
       if (version !== record.contentVersion) {
@@ -389,22 +389,22 @@ export const draftCommand = Command.make(
   Command.withShortDescription('Write or change a draft; prints exactly what send will send'),
   Command.withDescription(`Write a draft, or change one, and print it whole: exactly what \`yozz send\` will send. Every write makes a new version, so send the draftId the last draft printed.
 
---reply, --reply-all and --forward seed it as yozz.app's buttons do: the recipients (Reply-To
+--reply, --reply-all and --forward seed it as mail.yozz.app's buttons do: the recipients (Reply-To
 first), the address the mail came to as From (--from is required when that is none of yours),
 "Re:" or "Fwd:", the quote, the reply headers, and a forward's attachments. --text is what you
 write above the quote. --from, --to, --cc, --bcc and --subject override the seed. Without any of
 them it is a new message, and --from is required. --edit on a draft that has no From address yet
-(one yozz.app started blank) needs --from too.
+(one mail.yozz.app started blank) needs --from too.
 
 --edit changes only the fields given; --text replaces what is written above the quote, and
---attach adds files. A draft changed since that draftId (in yozz.app, say) is a Conflict naming
+--attach adds files. A draft changed since that draftId (in mail.yozz.app, say) is a Conflict naming
 its newest version (currentDraftId). A draft whose send is in flight, or waits for you to settle
-it in yozz.app, is DraftSending.
+it in mail.yozz.app, is DraftSending.
 
-The draft is saved in your vault, so yozz.app shows it on every device. Attached files are encrypted
+The draft is saved in your vault, so mail.yozz.app shows it on every device. Attached files are encrypted
 here and uploaded, so they are on every device too, and stay until the message is sent or discarded;
 draft fails with StorageFull when your storage (1 GB) has no room. yozz does not copy drafts into
-your mail server's Drafts folder; yozz.app does, while a tab is open.
+your mail server's Drafts folder; mail.yozz.app does, while a tab is open.
 
 Text too long to send (a very long quoted thread, say) is refused before anything is saved.
 
@@ -419,7 +419,7 @@ Output:
     "draft": {
       "id": "draft/9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
       "draftId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d@1",
-      "url": "https://yozz.app/m/drafts?compose=draft%3A9b1deb4d-…",
+      "url": "https://mail.yozz.app/m/drafts?compose=draft%3A9b1deb4d-…",
       "from": "jason@fishball.ltd",
       "to": ["billing@stripe.com"],
       "cc": [],

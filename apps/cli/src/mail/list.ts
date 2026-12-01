@@ -285,7 +285,7 @@ text. Several terms must all match in the same message:
 With no in:, a query, even an empty one, looks in the inbox, Sent, Archive and drafts. Only in:trash, in:junk or
 in:anywhere reach Trash and Junk (the provider's spam folder). A query that only says where (in:archive, mailbox:you@example.com) lists from this machine's
 cache, which it first syncs when it is over two minutes old (--sync always does), so it can take as
-long as a sync; --cursor pages back with the nextCursor before, reaching for older mail as yozz.app's Older
+long as a sync; --cursor pages back with the nextCursor before, reaching for older mail as mail.yozz.app's Older
 mail does. A query with anything to look for searches each folder on the server, with vault drafts
 when they are in scope, its newest ${SEARCH_HITS} matches a folder; "moreMatches": true says some
 folder had more, so narrow the query rather than paging. A plain word asks each folder 6–7 commands
@@ -318,7 +318,7 @@ Output:
     "threads": [
       {
         "id": "mid/<01J9XYZ@stripe.com>",
-        "url": "https://yozz.app/m/unified/t/mid%2F%3C01J9XYZ%40stripe.com%3E",
+        "url": "https://mail.yozz.app/m/unified/t/mid%2F%3C01J9XYZ%40stripe.com%3E",
         "at": "2026-10-30T08:14:00.000Z",
         "mailboxes": ["jason@fishball.ltd"],
         "folders": ["inbox"],

@@ -6,7 +6,7 @@ import '../styles/global.css';
 
 // A page of this site with no analytics: the policies and the 404 page. Counted.astro is this plus
 // PostHog and the cookie banner, and only the landing and blog responses' CSP lets PostHog through
-// (DECISIONS.md, "The policies at /privacy and /terms carry no analytics").
+// (public/_headers; DECISIONS.md, "The policies at /privacy and /terms carry no analytics").
 type Props = {
   title: string;
   description: string;
@@ -16,7 +16,7 @@ type Props = {
 
 const { title, description, structuredData, isIndexable } = Astro.props;
 
-// The app's own files, served beside this page from the same origin (apps/web/public).
+// Copies of the app's icons (apps/web/public), with og.png, in this site's public/.
 const icons: readonly IconLink[] = [
   { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
   { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },

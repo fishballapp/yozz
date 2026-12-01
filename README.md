@@ -73,21 +73,21 @@ vault, so it is waiting in Drafts on every device you use, and you press Send. T
 
 ## Status
 
-Early. The hosted app at [yozz.app](https://yozz.app) is the one we use ourselves and it is not
+Early. The hosted app at [mail.yozz.app](https://mail.yozz.app) is the one we use ourselves and it is not
 finished: no mobile app, no notifications while the tab is closed, one live connection per
 address while the tab is open. The protocol libraries are the mature part; the numbers they
 must print are in [docs/gates.md](docs/gates.md).
 
 This repository is an exported copy of a private monorepo, so it has no pull requests and its
 history is one commit per snapshot. Production deploys from here: every push to `main` runs every
-gate, then deploys [yozz.app](https://yozz.app) through [`cd.yml`](.github/workflows/cd.yml).
+gate, then deploys [yozz.app](https://yozz.app) and the app through [`cd.yml`](.github/workflows/cd.yml).
 Self-hosting is possible (`apps/worker-api/wrangler.jsonc` and `.dev.vars.example` list what the
 worker needs; replace our account and database ids) but not something we document or support.
 
 ## What is in this repository
 
 `packages/` is what you can install from npm, MIT. `internal/` is workspace-only code the apps
-share, and `apps/` is what runs at yozz.app; both AGPL-3.0.
+share, and `apps/` is what runs at yozz.app, mail.yozz.app and api.yozz.app; both AGPL-3.0.
 
 | Package | What it is | Licence |
 | --- | --- | --- |
@@ -99,9 +99,10 @@ share, and `apps/` is what runs at yozz.app; both AGPL-3.0.
 | [`internal/vault-contract`](internal/vault-contract/) | Wire schemas for the vault HTTP API. | AGPL-3.0 |
 | [`internal/mail`](internal/mail/) | The mail logic every client runs: threading, sync, MIME bodies, the vault's draft and sent records, reply seeding and the send state machine, behind ports for the IMAP session, the mail cache and the vault API. | AGPL-3.0 |
 | [`apps/worker-api`](apps/worker-api/) | Hono + Better Auth on Cloudflare Workers: the vault routes, the D1 migrations and the relay, a session-gated WebSocket-to-TCP pipe to ports 993 and 465 only. | AGPL-3.0 |
-| [`apps/web`](apps/web/) | The Vite/React app. | AGPL-3.0 |
+| [`apps/web`](apps/web/) | The Vite/React app, at mail.yozz.app. | AGPL-3.0 |
 | [`apps/web-marketing`](apps/web-marketing/) | The landing page at yozz.app/, the blog at `/blog` (with RSS at `/blog/rss.xml`), and the policy pages, in Astro. | AGPL-3.0 |
-| [`apps/worker-web`](apps/worker-web/) | Serves the app, the landing page and the blog at yozz.app, serving the app at `/` to a signed-in browser and 404 for unknown `/blog/*` paths. | AGPL-3.0 |
+| [`apps/worker-web`](apps/worker-web/) | Serves the app at mail.yozz.app, as static assets. | AGPL-3.0 |
+| [`apps/worker-web-marketing`](apps/worker-web-marketing/) | Serves the landing page, the blog and the policies at yozz.app, as static assets, and redirects the app's old paths there to mail.yozz.app. | AGPL-3.0 |
 
 The TLS and X.509 packages run in Node and in all three browser engines, with no native code.
 They are the parts most likely to be useful outside YOZZ, which is why they are MIT and on npm:

@@ -1,9 +1,10 @@
 ---
 import type { HTMLAttributes } from 'astro/types';
+import { APP_ORIGIN } from '../app-origin';
 import Icon from './Icon.astro';
 
-// The page's one action, an ink block in the logo's two colours. Sign-up is /welcome, which
-// links on to /login for someone who already has an account. The rest of the props carry the
+// The page's one action, an ink block in the logo's two colours. Sign-up is the app's /welcome,
+// which links on to /login for someone who already has an account. The rest of the props carry the
 // parent's style scope, for the class it passes. `label` is for a guide whose answer has a narrower
 // verb than starting.
 type Props = Omit<HTMLAttributes<'a'>, 'href'> & { size?: 'small' | 'large'; label?: string };
@@ -11,7 +12,7 @@ type Props = Omit<HTMLAttributes<'a'>, 'href'> & { size?: 'small' | 'large'; lab
 const { size = 'large', label = 'Start using YOZZ', class: className, ...rest } = Astro.props;
 ---
 
-<a class:list={['start', size, className]} href="/welcome" {...rest}>
+<a class:list={['start', size, className]} href={`${APP_ORIGIN}/welcome`} {...rest}>
   {label} <Icon name="arrow" class="arrow" />
 </a>
 

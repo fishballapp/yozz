@@ -2,11 +2,11 @@
 layout: ../layouts/Policy.astro
 title: Terms of use
 description: The terms for using YOZZ, a zero-knowledge webmail client over the mail accounts you already have.
-updated: 13 November 2026
+updated: 1 December 2026
 ---
 
 These terms are between you and Fishball Ltd ("we", "us"), which makes YOZZ. They cover the app at
-yozz.app, its server at api.yozz.app and the `yozz` command-line tool. By creating an account or
+mail.yozz.app, its server at api.yozz.app, the `yozz` command-line tool and this site, yozz.app. By creating an account or
 using YOZZ, you agree to them. How we handle your data is in the [privacy policy](/privacy).
 
 Fishball Ltd is registered in England and Wales (company number 16287336), with its registered
@@ -61,7 +61,7 @@ The app, its server and the command-line tool are licensed under the
 [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html). The
 `@yozz.app/tls`, `@yozz.app/x509`, `@yozz.app/imap` and `@yozz.app/smtp` libraries are licensed under
 the MIT License. Those licences govern the code, and nothing in these terms limits what they allow
-you to do with it. These terms cover the service we run at yozz.app. The YOZZ name and logo are
+you to do with it. These terms cover the service we run at mail.yozz.app and api.yozz.app. The YOZZ name and logo are
 ours.
 
 ## Our responsibility for loss

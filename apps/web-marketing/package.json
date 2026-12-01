@@ -4,10 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "YOZZ's landing page at yozz.app/, its blog at /blog and its policies. Astro 7 + Tailwind v4 on the app's own colour tokens; the yozz-web Worker serves it beside the app.",
-  "exports": {
-    "./analytics": "./src/analytics.ts"
-  },
+  "description": "YOZZ's site at yozz.app: the landing page, the blog at /blog and the policies. Astro 7 + Tailwind v4 on the app's own colour tokens; the yozz-marketing Worker serves it.",
   "scripts": {
     "dev": "astro dev --port 4177",
     "build": "astro build",

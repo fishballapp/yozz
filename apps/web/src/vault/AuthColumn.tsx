@@ -33,7 +33,9 @@ export const AuthColumn = ({
   return (
     <div className="flex min-h-dvh flex-col bg-ink px-5 py-8 sm:px-8">
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col">
-        <Wordmark className="h-5 w-auto text-paper" />
+        <a href="https://yozz.app" className="inline-flex w-fit text-paper">
+          <Wordmark className="h-5 w-auto text-paper" />
+        </a>
         {progress !== undefined && <div className="mt-10">{progress}</div>}
         <h1
           className={cn(

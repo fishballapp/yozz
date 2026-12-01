@@ -1,4 +1,5 @@
 ---
+import { APP_ORIGIN } from '../app-origin';
 import Logo from './Logo.astro';
 
 // `hasCookieSettings` only where the cookie banner is: the landing page and the blog, the pages with
@@ -15,7 +16,7 @@ const { note, hasCookieSettings = false } = Astro.props;
     <a href="https://github.com/fishballapp/yozz">GitHub</a>
     <a href="https://www.npmjs.com/package/@yozz.app/cli">npm</a>
     <a href="https://github.com/fishballapp/yozz/issues">Issues</a>
-    <a href="/login" data-cta="login-footer">Log in</a>
+    <a href={`${APP_ORIGIN}/login`} data-cta="login-footer">Log in</a>
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>
     <a href="https://fishball.ltd">Fishball Ltd</a>

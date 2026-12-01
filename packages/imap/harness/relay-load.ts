@@ -28,7 +28,7 @@ const FULL_SEND_SIZES_MIB = [35, 25, 10];
 const API = 'https://api.yozz.app';
 // The header that names the account a destructive request acts on.
 const ACCOUNT_HEADER = 'Yozz-Account';
-const WEB = 'https://yozz.app';
+const WEB = 'https://mail.yozz.app';
 const SMTP_HOST = 'smtp.forwardemail.net';
 const IMAP_HOST = 'imap.forwardemail.net';
 const SETTLE_MS = 20_000;

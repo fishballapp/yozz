@@ -41,7 +41,7 @@ export const discardCommand = Command.make(
         return yield* new NotFound({ message: `There is no draft ${draftId} to discard` });
       case 'sending':
         return yield* new DraftSending({
-          message: `The draft ${draftId} is being sent, or waits for you to settle a send in yozz.app, so it can't be discarded`,
+          message: `The draft ${draftId} is being sent, or waits for you to settle a send in mail.yozz.app, so it can't be discarded`,
         });
       case 'conflict':
         return yield* conflictOf(draftId, outcome.currentDraftId);
@@ -58,7 +58,7 @@ export const discardCommand = Command.make(
   Command.withDescription(`Throw a draft away, as the composer's Discard does: it leaves every list at once, and is kept for 30 days (restorableUntil) before it is erased, its files with it.
 
 A draft changed since that draftId is a Conflict naming its newest version (currentDraftId); one
-whose send is in flight, or waits for you to settle it in yozz.app, is DraftSending.
+whose send is in flight, or waits for you to settle it in mail.yozz.app, is DraftSending.
 
 Output:
   {

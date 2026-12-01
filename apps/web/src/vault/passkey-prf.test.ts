@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checkPasskeyPrfCapability,
+  evaluatePrfForCredential,
   extractPrfOutput,
   getPrfEnableInput,
   getPrfEvalInput,
@@ -85,5 +86,37 @@ describe('Web passkey PRF extension and derivation', () => {
         },
       }),
     ).toThrow(PasskeyPrfError);
+  });
+
+  describe('evaluatePrfForCredential', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('asserts under yozz.app when running on mail.yozz.app so the browser finds the registered passkey', async () => {
+      const prfBytes = new Uint8Array(32).fill(9);
+      const get = vi.fn(async (_options: CredentialRequestOptions) => ({
+        getClientExtensionResults: () => ({ prf: { results: { first: prfBytes.buffer } } }),
+      }));
+      vi.stubGlobal('location', { hostname: 'mail.yozz.app' });
+      vi.stubGlobal('navigator', { credentials: { get } });
+
+      const result = await evaluatePrfForCredential('AQID');
+      expect(result).toEqual(prfBytes);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get.mock.calls[0]?.[0]?.publicKey?.rpId).toBe('yozz.app');
+    });
+
+    it('uses the current host as rpId outside yozz.app', async () => {
+      const prfBytes = new Uint8Array(32).fill(4);
+      const get = vi.fn(async (_options: CredentialRequestOptions) => ({
+        getClientExtensionResults: () => ({ prf: { results: { first: prfBytes.buffer } } }),
+      }));
+      vi.stubGlobal('location', { hostname: 'localhost' });
+      vi.stubGlobal('navigator', { credentials: { get } });
+
+      await evaluatePrfForCredential('AQID');
+      expect(get.mock.calls[0]?.[0]?.publicKey?.rpId).toBe('localhost');
+    });
   });
 });

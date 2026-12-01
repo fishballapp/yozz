@@ -236,7 +236,7 @@ layer(NodeServices.layer)(it => {
           server.deliver('INBOX', mail(1));
           yield* run('list');
 
-          // yozz.app archives it a moment later; this machine's cache is still fresh.
+          // mail.yozz.app archives it a moment later; this machine's cache is still fresh.
           const inbox = server.folders.get('INBOX');
           const archive = server.folders.get('Archive');
           if (inbox === undefined || archive === undefined) throw new Error('no mailboxes');
@@ -402,7 +402,7 @@ layer(NodeServices.layer)(it => {
         const run = (...args: string[]) => runCli(args, { fetch: world.fetch, homes, servers });
         server.deliver('INBOX', mail(1));
         yield* run('list');
-        // It arrives a moment later, and the agent already has its id from yozz.app.
+        // It arrives a moment later, and the agent already has its id from mail.yozz.app.
         server.deliver('INBOX', mail(2));
 
         const { exit, stdout, stderr } = yield* run('update', 'mid/<m2@stripe.com>', '--read');

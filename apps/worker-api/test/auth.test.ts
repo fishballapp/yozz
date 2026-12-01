@@ -22,7 +22,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/magic-link',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({ email, name: email }),
       },
       env,
@@ -47,7 +47,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/magic-link',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           email: 'alice@example.com',
           name: 'Alice',
@@ -87,13 +87,13 @@ describe('Worker auth policies and magic link', () => {
         'http://localhost/api/auth/sign-in/magic-link',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+          headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
           body: JSON.stringify({ email: 'nobody@example.com', callbackURL }),
         },
         env,
       );
 
-    const recovery = await request('https://yozz.app/enrol?reset=true');
+    const recovery = await request('https://mail.yozz.app/enrol?reset=true');
     expect(recovery.status).toBe(404);
     expect(sent).toBe(0);
     const user = await env.DB.prepare('SELECT id FROM user WHERE email = ?')
@@ -101,7 +101,7 @@ describe('Worker auth policies and magic link', () => {
       .first();
     expect(user).toBeNull();
 
-    const signup = await request('https://yozz.app/enrol');
+    const signup = await request('https://mail.yozz.app/enrol');
     expect(signup.status).toBe(200);
     expect(sent).toBe(1);
   });
@@ -119,7 +119,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/email',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           email: 'nomode@example.com',
           password: 'auth-value-123',
@@ -147,7 +147,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/email',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           email: 'passkey@example.com',
           password: 'auth-value-123',
@@ -184,7 +184,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/passkey/verify-authentication',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           response: { id: 'cred-123' },
         }),
@@ -202,19 +202,31 @@ describe('Worker auth policies and magic link', () => {
 
     const register = await app.request(
       'http://localhost/api/auth/passkey/generate-register-options',
-      { headers: { Cookie: cookieHeader, Origin: 'https://yozz.app', [ACCOUNT_HEADER]: userId } },
+      {
+        headers: {
+          Cookie: cookieHeader,
+          Origin: 'https://mail.yozz.app',
+          [ACCOUNT_HEADER]: userId,
+        },
+      },
       env,
     );
     expect(register.status).toBe(200);
-    const registerOptions = await register.json<{ challenge: string; timeout: number }>();
+    const registerOptions = await register.json<{
+      challenge: string;
+      timeout: number;
+      rp: { id: string };
+    }>();
     expect(registerOptions.challenge).toBeTruthy();
     expect(registerOptions.timeout).toBe(WEBAUTHN_TIMEOUT_MS);
+    // The registrable domain, not mail.yozz.app: every existing passkey's PRF is bound to it.
+    expect(registerOptions.rp.id).toBe('yozz.app');
     // The hook replaces the body; the plugin's challenge cookie must survive it.
     expect(register.headers.get('set-cookie')).toContain('better-auth-passkey');
 
     const authenticate = await app.request(
       'http://localhost/api/auth/passkey/generate-authenticate-options',
-      { headers: { Origin: 'https://yozz.app' } },
+      { headers: { Origin: 'https://mail.yozz.app' } },
       env,
     );
     expect(authenticate.status).toBe(200);
@@ -230,7 +242,7 @@ describe('Worker auth policies and magic link', () => {
         headers: {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           [ACCOUNT_HEADER]: userId,
         },
         body: JSON.stringify({ response: {}, createSession: true }),
@@ -253,7 +265,7 @@ describe('Worker auth policies and magic link', () => {
     const headers = {
       'Content-Type': 'application/json',
       Cookie: cookieHeader,
-      Origin: 'https://yozz.app',
+      Origin: 'https://mail.yozz.app',
       [ACCOUNT_HEADER]: userId,
     };
 
@@ -303,7 +315,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/magic-link',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           email: 'deltest@example.com',
           name: 'Del Test',
@@ -360,7 +372,7 @@ describe('Worker auth policies and magic link', () => {
         headers: {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           [ACCOUNT_HEADER]: user.id,
         },
         body: JSON.stringify({ id: 'pk-wrapped' }),
@@ -379,7 +391,7 @@ describe('Worker auth policies and magic link', () => {
         headers: {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           [ACCOUNT_HEADER]: user.id,
         },
         body: JSON.stringify({ id: 'pk-unwrapped' }),
@@ -436,7 +448,7 @@ describe('Worker auth policies and magic link', () => {
         headers: {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           [ACCOUNT_HEADER]: userId,
         },
         ...(method === 'POST'
@@ -463,7 +475,7 @@ describe('Worker auth policies and magic link', () => {
       'http://localhost/api/auth/sign-in/email',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({
           email: 'unknown@example.com',
           password: secretPassword,

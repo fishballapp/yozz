@@ -15,7 +15,7 @@ import * as Queue from 'effect/Queue';
 import { HtmlServerError } from '../errors.ts';
 
 // `yozz read --serve-html`: a loopback server holding each message's HTML as a page, so an agent can
-// see a mail as it looks. The page sanitises the mail in the browser, as yozz.app does
+// see a mail as it looks. The page sanitises the mail in the browser, as mail.yozz.app does
 // (`@yozz.app/mail/threads/served-mail`), because DOMPurify needs a browser's CSS parser. Why it is
 // this shape: DECISIONS.md.
 //
@@ -28,7 +28,7 @@ export const IDLE_LIMIT = '10 minutes';
 
 const SECRET_BYTES = 32;
 
-/** The reader's ground in yozz.app (`--ink-sunken`): a frame with no colours of its own sits on it. */
+/** The reader's ground in mail.yozz.app (`--ink-sunken`): a frame with no colours of its own sits on it. */
 const GROUND = 'oklch(0.128 0.006 75)';
 
 const sha256 = (script: string) =>

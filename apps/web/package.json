@@ -6,7 +6,6 @@
   "type": "module",
   "description": "YOZZ zero-knowledge webmail SPA \u2014 a multi-account client for addresses users already own. YOZZ's servers cannot read mail or credentials; existing mail providers remain unchanged.",
   "exports": {
-    "./signed-in": "./src/vault/signed-in.ts",
     "./tokens.css": "./src/styles/tokens.css"
   },
   "scripts": {

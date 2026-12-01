@@ -131,14 +131,14 @@ export const Welcome = () => {
           {isBusy ? 'Sending…' : 'Continue with email'}
         </Button>
       </form>
-      {/* Plain links: the policies are pages of the landing site, not app routes. */}
+      {/* The policies are pages of the site at yozz.app, not app routes. */}
       <p className="mt-4 text-2xs text-paper-faint">
         By creating an account, you agree to the{' '}
-        <a href="/terms" className="text-paper-dim underline">
+        <a href="https://yozz.app/terms" className="text-paper-dim underline">
           Terms
         </a>
         . The{' '}
-        <a href="/privacy" className="text-paper-dim underline">
+        <a href="https://yozz.app/privacy" className="text-paper-dim underline">
           Privacy policy
         </a>{' '}
         says how your data is handled.

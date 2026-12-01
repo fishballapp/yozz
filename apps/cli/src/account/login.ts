@@ -57,7 +57,7 @@ export const loginCommand = Command.make(
   {
     name: Flag.String('name').pipe(
       Flag.withDescription(
-        `What yozz.app's Settings calls this key; defaults to this machine's hostname`,
+        `What mail.yozz.app's Settings calls this key; defaults to this machine's hostname`,
       ),
       Flag.filter(
         name => CliKeyNameSchema.safeParse(name).success,
@@ -71,7 +71,9 @@ export const loginCommand = Command.make(
     const name = Option.getOrElse(nameFlag, () => defaultKeyName(hostname())).trim();
     const pair = yield* Effect.promise(() => generateCliKeyPair());
     const code = yield* Effect.promise(() => pairingCode(pair.publicKey));
-    yield* Console.error(`Pairing code: ${code}\nApprove only if yozz.app shows this same code.`);
+    yield* Console.error(
+      `Pairing code: ${code}\nApprove only if mail.yozz.app shows this same code.`,
+    );
 
     const login = yield* approveInBrowser({
       product: 'yozz',
@@ -95,7 +97,7 @@ export const loginCommand = Command.make(
       yield* revokeKey({ apiUrl: previous.apiUrl, credentials: previous }).pipe(
         Effect.catch(({ message }) =>
           Console.error(
-            `Logged in, but the previous key (${previous.keyId}) was not revoked: ${message}. Revoke it in yozz.app's Settings.`,
+            `Logged in, but the previous key (${previous.keyId}) was not revoked: ${message}. Revoke it in mail.yozz.app's Settings.`,
           ),
         ),
       );
@@ -103,8 +105,8 @@ export const loginCommand = Command.make(
     yield* printJson({ email: login.email, keyId: login.keyId, name });
   }, reportFailure),
 ).pipe(
-  Command.withShortDescription('Approve this CLI from an unlocked yozz.app tab'),
-  Command.withDescription(`Approve this CLI from an unlocked yozz.app tab, and keep its key on this machine.
+  Command.withShortDescription('Approve this CLI from an unlocked mail.yozz.app tab'),
+  Command.withDescription(`Approve this CLI from an unlocked mail.yozz.app tab, and keep its key on this machine.
 
 Prints a pairing code and a URL on stderr, and opens the URL in the browser. Approve there only if
 the page shows the same code. Waits up to three minutes, then writes the key to

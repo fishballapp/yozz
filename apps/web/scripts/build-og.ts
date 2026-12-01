@@ -1,4 +1,5 @@
-// Builds apps/web/public/og.png from assets/og-card.html: `pnpm -F @yozz.app/web og`.
+// Builds apps/web-marketing/public/og.png from assets/og-card.html: `pnpm -F @yozz.app/web og`.
+// Served at yozz.app/og.png, which the app's index.html names too.
 //
 // Two passes, because the card's layers want opposite treatment.
 //
@@ -23,7 +24,7 @@ import { screenshotHtml } from '@internal/html-screenshot';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const assets = path.resolve(here, '../../../assets');
 const card = pathToFileURL(path.join(assets, 'og-card.html')).href;
-const out = path.resolve(here, '../public/og.png');
+const out = path.resolve(here, '../../web-marketing/public/og.png');
 const size = { width: 1200, height: 630 };
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'yozz-og-'));

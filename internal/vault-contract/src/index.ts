@@ -3,6 +3,17 @@ import { z } from 'zod';
 export const PRF_INPUT_LABEL = 'yozz-vault-prf-v1';
 
 /**
+ * The WebAuthn relying party for an app host: the registrable domain `yozz.app` for the app on any
+ * of its subdomains, since every passkey was enrolled under it and its PRF output (the vault's key)
+ * is bound to the rpID. Shared by the API Worker and the web app's local PRF assertion so the two
+ * cannot disagree.
+ */
+export const passkeyRpIdOf = (hostname: string): string => {
+  const lower = hostname.toLowerCase();
+  return lower === 'yozz.app' || lower.endsWith('.yozz.app') ? 'yozz.app' : lower;
+};
+
+/**
  * WebAuthn Level 3's recommended timeout when user verification is required or preferred (§15.1). A
  * passkey in a phone's password manager means an app switch and Face ID, which outlasts
  * SimpleWebAuthn's 60 s default. It is also the passkey plugin's challenge lifetime, so a longer

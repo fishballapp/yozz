@@ -22,7 +22,7 @@ const signIn = async (email: string): Promise<Person> => {
     'http://localhost/api/auth/sign-in/magic-link',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
       body: JSON.stringify({ email, name: email }),
     },
     env,
@@ -155,7 +155,7 @@ describe('DELETE /api/v1/account', () => {
       method: 'DELETE',
       headers: {
         Cookie: cookie,
-        Origin: 'https://yozz.app',
+        Origin: 'https://mail.yozz.app',
         ...(account === undefined ? {} : { [ACCOUNT_HEADER]: account }),
       },
     });
@@ -225,7 +225,7 @@ describe('DELETE /api/v1/account', () => {
         method: 'DELETE',
         headers: {
           Cookie: alice.cookie,
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           [ACCOUNT_HEADER]: alice.userId,
         },
       },
@@ -420,7 +420,7 @@ describe('DELETE /api/v1/account', () => {
           headers: {
             'Content-Type': 'application/json',
             Cookie: alice.cookie,
-            Origin: 'https://yozz.app',
+            Origin: 'https://mail.yozz.app',
             [ACCOUNT_HEADER]: alice.userId,
           },
           body: JSON.stringify({ ciphertext: 'Y2lwaGVy', revision: 1 }),

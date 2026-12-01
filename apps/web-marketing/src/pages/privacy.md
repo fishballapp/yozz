@@ -2,13 +2,14 @@
 layout: ../layouts/Policy.astro
 title: Privacy policy
 description: What YOZZ's servers hold and can read, what they cannot, what your browser keeps, who else handles your data, why, for how long, and how to delete it.
-updated: 27 November 2026
+updated: 1 December 2026
 ---
 
 YOZZ is a zero-knowledge webmail client: a client over mail accounts you already have. Our servers
 cannot read your mail passwords, the encrypted records YOZZ keeps for you, or mail crossing our
-relay. They can see some things, and this page lists them. It covers the app at yozz.app, its
-server at api.yozz.app, the `yozz` command-line tool and these pages.
+relay. They can see some things, and this page lists them. It covers the app at mail.yozz.app, its
+server at api.yozz.app, the `yozz` command-line tool, and this site at yozz.app with its blog and
+these pages.
 
 Zero-knowledge describes the servers we run. It is not end-to-end encrypted email: your mail
 provider keeps whatever access it already has. And because we serve the code that encrypts, this
@@ -84,8 +85,6 @@ heatmaps, no automatic click tracking, no scroll depth.
   had accepted before, PostHog's cookie and its stored ID are removed; an ID for the browser tab
   stays in session storage until you close the tab. PostHog keeps a note in your browser that you
   declined.
-- **If you already use YOZZ** in this browser, the home page sends you on to the app without
-  counting you. Visits to the blog are still counted as above.
 
 Each count carries the full address of the page, including any campaign tags in it (such as
 `utm_source`), with advertising click IDs masked; the page's title; the page you came from; your
@@ -98,10 +97,12 @@ PostHog receives your IP address with each count, as any server does. Our projec
 it, so PostHog does not store it.
 
 Change your mind any time with "Cookie settings" at the foot of the home page or the blog, or at
-[yozz.app/?cookie-settings](/?cookie-settings), which opens the choice even when you are signed in.
-A visit to that page is counted only if you accept.
+[yozz.app/?cookie-settings](/?cookie-settings), which opens the choice. A visit to that page is
+counted only if you accept.
 
-The app, these policy pages, error pages and the command-line tool send nothing to PostHog.
+The app at mail.yozz.app, these policy pages, error pages and the command-line tool send nothing to
+PostHog. The app runs at its own address, apart from yozz.app, so PostHog's code never runs on the
+app's address or beside what mail.yozz.app stores.
 
 ## Cookies and what your browser keeps
 
@@ -112,20 +113,21 @@ On **api.yozz.app**:
 - `__Secure-better-auth-passkey` lasts 5 minutes, while you sign in with a passkey or add one. It
   matches your browser to that sign-in.
 
-On **yozz.app**, cookies:
+On **yozz.app**, the site, only for its cookie choice and analytics:
 
-- `yozz-signed-in` says this browser is signed in, so yozz.app/ opens the app instead of the home
-  page. It holds no identity. It lasts 400 days and is written again each time you unlock; logging
-  out and deleting your account clear it.
-- `ph_<project key>_posthog`, only if you accept analytics: PostHog's random ID. It lasts 1 year,
-  belongs to yozz.app alone, and is never sent to api.yozz.app.
+- `ph_<project key>_posthog`, a cookie, only if you accept analytics: PostHog's random ID. It lasts
+  1 year, belongs to yozz.app alone, and is never sent to mail.yozz.app or api.yozz.app.
+- `fishball.cookie-consent`, in local storage: your cookie banner choice. It has no expiry: it stays
+  until you clear this site's data in your browser.
+- PostHog's `__ph_opt_in_out_<project key>`, in local storage: a note of whether you accepted or
+  declined, once you choose; and, if you accept, `ph_<project key>_posthog`, the same random ID as
+  the cookie.
+- PostHog's `ph_<project key>_posthog` and `ph_<project key>_window_id`, in session storage, which
+  goes when you close the tab, only if you accept.
 
-On **yozz.app**, the browser's local storage:
+On **mail.yozz.app**, the app, with no analytics and no cookies of its own. In the browser's local
+storage:
 
-- `fishball.cookie-consent`, your cookie banner choice. It has no expiry: it stays until you clear
-  this site's data in your browser.
-- PostHog's `__ph_opt_in_out_<project key>`, a note of whether you accepted or declined, once you
-  choose; and, if you accept, `ph_<project key>_posthog`, the same random ID as the cookie.
 - The app's layout: pane widths (`yozz:rail-width`, `yozz:list-width`), how messages are shown
   (`yozz:reading-mode`) and whether to ask before loading remote images
   (`yozz:ask-before-remote-images`).
@@ -133,12 +135,11 @@ On **yozz.app**, the browser's local storage:
   lose it. It goes when you send or discard the message. Logging out and deleting your account
   leave it.
 
-On **yozz.app**, the browser's session storage, which goes when you close the tab:
+In its session storage, which goes when you close the tab:
 
-- PostHog's `ph_<project key>_posthog` and `ph_<project key>_window_id`, only if you accept.
 - `yozz:reloaded-for-preload`, the time the app last reloaded itself after an update.
 
-On **yozz.app**, in the browser's IndexedDB database `yozz-device-state`:
+In its IndexedDB database `yozz-device-state`:
 
 - Your unlock keys, in a form the page cannot export.
 - A cache of your mailbox lists and of the messages the app has fetched, kept readable on the
@@ -147,6 +148,10 @@ On **yozz.app**, in the browser's IndexedDB database `yozz-device-state`:
 - TLS session tickets, one for each mail server (host and port) you have connected to, so
   reconnecting is faster. Each is used once.
 
+Until 1 December 2026 the app was served from yozz.app itself. A browser that used it before then
+keeps what the app stored there (including its old `yozz-signed-in` cookie), under yozz.app, until
+you clear that site's data; the site never reads it.
+
 The **`yozz` command-line tool** keeps, on the computer it runs on: its sign-in key, in
 `credentials.json` under your config folder (usually `~/.config/yozz/`); its revision marks, under
 `~/.local/state/yozz/`; and its mail cache, encrypted, under `~/.cache/yozz/`.
@@ -154,20 +159,20 @@ The **`yozz` command-line tool** keeps, on the computer it runs on: its sign-in 
 ### What logging out and deleting remove from your devices
 
 - **Logging out** in the app ends the session, and in this browser deletes your unlock keys and
-  the mail cache and clears `yozz-signed-in`. It leaves the revision marks, the TLS session
-  tickets, the layout settings, any copy of a message you were writing, and your cookie choice and
-  PostHog's storage. Your other devices are not touched.
+  the mail cache. It leaves the revision marks, the TLS session tickets, the layout settings, any
+  copy of a message you were writing, and, on yozz.app, your cookie choice and PostHog's storage.
+  Your other devices are not touched.
 - **Deleting your account** in the app does the same in this browser, and also deletes the
   revision marks. On your other devices it ends every session, but what each browser keeps stays
-  there until you clear yozz.app's data in it.
+  there until you clear mail.yozz.app's data in it.
 - **`yozz logout`** revokes the tool's key and deletes its files on that computer (the sign-in key,
   unless it came from the `YOZZ_CLI_KEY` environment variable, the revision marks and the cache). Deleting your account revokes every tool's key, but leaves their files until you
   run `yozz logout` on each computer or delete the folders above.
 
 ## Who else handles your data
 
-- **Cloudflare** hosts yozz.app and api.yozz.app: the app, our database, the encrypted files, the
-  relay and the logs above. Everything listed under "What our servers can see" is held there.
+- **Cloudflare** hosts yozz.app, mail.yozz.app and api.yozz.app: the site, the app, our database,
+  the encrypted files, the relay and the logs above. Everything listed under "What our servers can see" is held there.
   [Privacy policy](https://www.cloudflare.com/privacypolicy/)
 - **Cloudflare's DNS resolver** (cloudflare-dns.com) answers lookups. Our servers ask it for your
   mail servers' addresses and for an added domain's mail records. In the app, your browser asks it
@@ -204,8 +209,8 @@ We do not sell your data or use it for advertising.
 - **With your consent:** PostHog's cookie and storage, and what they allow: recognising a returning
   visitor and working out your country and city. Withdraw it at any time with "Cookie settings".
 
-The cookies and storage the app needs to work (the session, `yozz-signed-in`, your unlock keys and
-the cache) and the note of your cookie choice are strictly necessary, so they need no consent.
+The cookies and storage the app needs to work (the session, your unlock keys and the cache) and the
+note of your cookie choice are strictly necessary, so they need no consent.
 
 ## How long we keep it
 

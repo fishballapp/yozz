@@ -50,7 +50,7 @@ const signUp = async (email: string): Promise<Person> => {
     'http://localhost/api/auth/sign-in/magic-link',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
       body: JSON.stringify({ email, name: email }),
     },
     env,
@@ -87,7 +87,7 @@ const request = (
 ) =>
   settledRequest(`http://localhost${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app', ...headers },
+    headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app', ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
@@ -503,7 +503,7 @@ describe('CLI keys', () => {
       {
         method: 'OPTIONS',
         headers: {
-          Origin: 'https://yozz.app',
+          Origin: 'https://mail.yozz.app',
           'Access-Control-Request-Method': 'GET',
           'Access-Control-Request-Headers': 'authorization',
         },

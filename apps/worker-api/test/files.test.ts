@@ -28,7 +28,7 @@ const signIn = async (email: string): Promise<Person> => {
     'http://localhost/api/auth/sign-in/magic-link',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
       body: JSON.stringify({ email, name: email }),
     },
     env,
@@ -42,7 +42,7 @@ const signIn = async (email: string): Promise<Person> => {
     userId: user.id,
     auth: {
       Cookie: verified.headers.get('set-cookie') ?? '',
-      Origin: 'https://yozz.app',
+      Origin: 'https://mail.yozz.app',
       [ACCOUNT_HEADER]: user.id,
     },
   };
@@ -475,7 +475,7 @@ describe('the file routes', () => {
       const forged = `yozzcli_${crypto.randomUUID()}_${'A'.repeat(43)}`;
 
       const refusedCallers: readonly Record<string, string>[] = [
-        { Origin: 'https://yozz.app', [ACCOUNT_HEADER]: alice.userId },
+        { Origin: 'https://mail.yozz.app', [ACCOUNT_HEADER]: alice.userId },
         { Authorization: `Bearer ${forged}`, [ACCOUNT_HEADER]: alice.userId },
         // A bad bearer is not rescued by the cookie beside it.
         { ...alice.auth, Authorization: `Bearer ${forged}` },

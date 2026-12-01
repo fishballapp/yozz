@@ -29,7 +29,7 @@ describe('Worker unlock and finalisation routes', () => {
       'http://localhost/api/auth/sign-in/magic-link',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
         body: JSON.stringify({ email, name }),
       },
       env,
@@ -49,7 +49,7 @@ describe('Worker unlock and finalisation routes', () => {
       headers: {
         'Content-Type': 'application/json',
         Cookie: cookieHeader,
-        Origin: 'https://yozz.app',
+        Origin: 'https://mail.yozz.app',
         [ACCOUNT_HEADER]: user.id,
       },
     };
@@ -149,7 +149,7 @@ describe('Worker unlock and finalisation routes', () => {
         'http://localhost/api/auth/sign-in/email',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Origin: 'https://yozz.app' },
+          headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
           body: JSON.stringify({ email, password: authValue }),
         },
         env,

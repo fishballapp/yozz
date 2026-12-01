@@ -1,0 +1,16 @@
+# The app's paths, from when it shared this origin, to the app at mail.yozz.app: bookmarks, links in
+# sent mail and the `yozz` CLI 0.1.0, which opens yozz.app/cli/approve. The query string goes along.
+/login https://mail.yozz.app/login 308
+/login/ https://mail.yozz.app/login 308
+/welcome https://mail.yozz.app/welcome 308
+/welcome/ https://mail.yozz.app/welcome 308
+/enrol https://mail.yozz.app/enrol 308
+/enrol/ https://mail.yozz.app/enrol 308
+/cli/approve https://mail.yozz.app/cli/approve 308
+/cli/approve/ https://mail.yozz.app/cli/approve 308
+/m https://mail.yozz.app/m/unified 308
+/m/ https://mail.yozz.app/m/unified 308
+/m/* https://mail.yozz.app/m/:splat 308
+/settings https://mail.yozz.app/settings 308
+/settings/ https://mail.yozz.app/settings 308
+/settings/* https://mail.yozz.app/settings/:splat 308

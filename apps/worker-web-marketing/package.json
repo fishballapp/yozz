@@ -1,0 +1,23 @@
+{
+  "name": "@yozz.app/worker-web-marketing",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "The yozz.app Worker: the site (../web-marketing: the landing page, the blog, the policies) as static assets, with the app's old paths redirected to mail.yozz.app.",
+  "scripts": {
+    "build": "node scripts/verify-assets.ts",
+    "deploy": "pnpm -F @yozz.app/web-marketing build && pnpm run deploy:built",
+    "deploy:built": "node scripts/verify-assets.ts && varlock run -- wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "@yozz.app/web-marketing": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@varlock/1password-plugin": "catalog:",
+    "varlock": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

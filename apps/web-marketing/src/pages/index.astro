@@ -47,11 +47,10 @@ const softwareApplication = {
   // Defines <cookie-consent> before the banner below is opened.
   import '@internal/cookie-consent/element';
   import { startBundledPostHog } from '@internal/marketing/posthog-bundled';
-  import { hasAnyUnlockKeys } from '@yozz.app/web/signed-in';
   import { COOKIE_SETTINGS_PARAM } from '../analytics';
 
-  // `?cookie-settings` is where anyone, signed in or not, changes their cookie choice. Whoever comes
-  // to it, often from inside the app, is counted only once they have accepted.
+  // `?cookie-settings` opens the banner, for a link that means to change the choice (the privacy
+  // policy's). Whoever comes to it is counted only once they have accepted.
   if (new URLSearchParams(location.search).has(COOKIE_SETTINGS_PARAM)) {
     const banner = document.querySelector('cookie-consent');
     banner?.show();
@@ -65,10 +64,6 @@ const softwareApplication = {
         startBundledPostHog();
       });
     }
-  } else if (await hasAnyUnlockKeys().catch(() => false)) {
-    // A signed-in browser carries a cookie, and the Worker serves it the app instead of this page.
-    // One that unlocked before the cookie existed has only its saved keys: send it on, uncounted.
-    location.replace('/m/unified');
   } else {
     startBundledPostHog();
   }

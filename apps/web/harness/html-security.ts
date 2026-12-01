@@ -151,6 +151,7 @@ const runEngine = async (
     for (const pattern of [
       'https://unlisted.invalid/**',
       'https://yozz.app./**',
+      'https://mail.yozz.app./**',
       'https://ev%22il.invalid/**',
     ])
       await context.route(pattern, async route => {
@@ -168,7 +169,8 @@ const runEngine = async (
     const hostile = `
       <script>parent.postMessage({type:'attacker-script-ran'},'*')</script>
       <img src="https://tracker.invalid/image.gif" onerror="parent.postMessage('x','*')">
-      <img id="app-dot-image" src="https://yozz.app./image.gif">
+      <img id="site-dot-image" src="https://yozz.app./image.gif">
+      <img id="app-dot-image" src="https://mail.yozz.app./image.gif">
       <img id="csp-delimiter-image" src="https://ev%22il.invalid/image.gif">
       <div id="background" style="background-image:url(//tracker.invalid/background.gif)">remote</div>
       <div id="background-shorthand" style="background:url(https://tracker.invalid/background-shorthand.gif)">background</div>
@@ -180,8 +182,10 @@ const runEngine = async (
       <a id="valid" href="https://example.invalid/path">valid</a>
       <a id="slashless" href="https:settings/delete">slashless</a>
       <a id="credentials" href="https://visible.invalid@evil.invalid/path">credentials</a>
-      <a id="app" href="https://yozz.app/settings/delete">app</a>
-      <a id="app-dot" href="https://yozz.app./settings/delete">app dot</a>
+      <a id="site" href="https://yozz.app/settings/delete">site</a>
+      <a id="site-dot" href="https://yozz.app./settings/delete">site dot</a>
+      <a id="app" href="https://mail.yozz.app/settings/delete">app</a>
+      <a id="app-dot" href="https://mail.yozz.app./settings/delete">app dot</a>
       <svg><script>parent.postMessage('svg','*')</script></svg>
       <style>@import url(https://tracker.invalid/import.css); [x="<\\2f style><a id=pwn href=https://yozz.app/settings/delete>pwn<\\2f a><style>"]{color:red} .kept{max-width:600px}</style>
       <div class="kept" id="kept">kept</div>
@@ -246,7 +250,7 @@ const runEngine = async (
       (await child.locator('#valid').getAttribute('href')) === 'https://example.invalid/path',
       `${label}: valid outward link was not retained`,
     );
-    for (const id of ['slashless', 'credentials', 'app', 'app-dot'])
+    for (const id of ['slashless', 'credentials', 'site', 'site-dot', 'app', 'app-dot'])
       assert(
         (await child.locator(`#${id}`).getAttribute('href')) === null,
         `${label}: unsafe #${id} link survived`,
@@ -259,7 +263,7 @@ const runEngine = async (
       (await child.locator('#kept').evaluate(node => getComputedStyle(node).maxWidth)) === '600px',
       `${label}: sender stylesheet layout rule was not kept`,
     );
-    for (const id of ['app-dot-image', 'csp-delimiter-image'])
+    for (const id of ['site-dot-image', 'app-dot-image', 'csp-delimiter-image'])
       assert(
         (await child.locator(`#${id}`).getAttribute('src')) === null,
         `${label}: unsafe #${id} image survived`,

@@ -126,7 +126,7 @@ export const updateCommand = Command.make(
     const cache = yield* Cache;
 
     // Every mailbox holding them syncs first, however fresh, so no write acts on a location
-    // yozz.app changed a minute ago; the rest only when an id is cached nowhere. A search hit
+    // mail.yozz.app changed a minute ago; the rest only when an id is cached nowhere. A search hit
     // outside the cached window is read from where the search found it.
     const located = yield* locate({ ids, force: true });
     const { entries } = located;
@@ -177,7 +177,7 @@ export const updateCommand = Command.make(
               { address: mailbox.address, host: mailbox.imap.host },
               res.error,
             );
-            // A mailbox with no Junk folder keeps its copies, as yozz.app's move leaves them; the
+            // A mailbox with no Junk folder keeps its copies, as mail.yozz.app's move leaves them; the
             // conversation fails only when no mailbox could move any.
             const isNoJunk = res.error.kind === 'error' && res.error.detail === NO_JUNK_FOLDER;
             for (const { thread } of work) {

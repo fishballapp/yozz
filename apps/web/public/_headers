@@ -1,7 +1,5 @@
-# The origin's policy, for the app, the landing page and the blog alike. apps/worker-web/src/csp.ts
-# adds PostHog's ingest host to connect-src on the landing page's and the blog's responses, and
-# only there (DECISIONS.md, "Analytics on the landing page only", "The blog at /blog"); every other
-# byte here reaches every page unchanged.
+# mail.yozz.app: the app alone. The site, the blog and the policies are yozz.app's
+# (apps/web-marketing, served by apps/worker-web-marketing under its own headers).
 /*
   Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'sha256-jnsQ/4yNPZwpQxe2qiUGfkcdILJ36ll/d0hNonxPDtI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https://api.yozz.app wss://api.yozz.app https://cloudflare-dns.com; frame-src 'self'; manifest-src 'self'; upgrade-insecure-requests
   Cross-Origin-Opener-Policy: same-origin
@@ -12,8 +10,3 @@
   X-Content-Type-Options: nosniff
   X-DNS-Prefetch-Control: off
   X-Frame-Options: DENY
-
-# The landing page's files (apps/web-marketing, which apps/worker-web serves beside the app), named
-# by their content, so a year's cache is safe. HTML keeps the default, so a deploy shows at once.
-/_astro/*
-  Cache-Control: public, max-age=31536000, immutable
