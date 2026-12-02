@@ -1,0 +1,19 @@
+{
+  "name": "@internal/cf-deploy",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Shared Cloudflare Worker deploy and D1 migration CLI under varlock: reads runtime secrets from __VARLOCK_ENV, dry-runs the bundle, optionally migrates D1, deploys with CLOUDFLARE_DEPLOY_TOKEN, and prunes stale Worker secrets.",
+  "bin": {
+    "cf-deploy": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "account_id": "ef1db00eff7bafcb12e7acb5754d1377",
   // Its domain, api.yozz.app, is not declared here: a route would make `wrangler dev` answer every
-  // local request as that host. `scripts/deploy-worker.ts` passes it at deploy (`--domains`).
+  // local request as that host. The `deploy` script (package.json) passes it (`--domains`).
   // Served on that domain only: not on workers.dev, and with no preview URLs.
   "workers_dev": false,
   "preview_urls": false,
@@ -23,8 +23,8 @@
   // so `"production"` would silently give local dev the production origin, CORS allowlist,
   // Better Auth baseURL, passkey rpID and Secure cookies — against an SPA on
   // http://localhost:5177, where credentialed fetches fail CORS and WebAuthn cannot match the
-  // rpID. Absent, `env.ts` falls back to localhost. Production deploys set MODE via
-  // `scripts/deploy-worker.ts` (`wrangler deploy --var MODE:production`). A named wrangler
+  // rpID. Absent, `env.ts` falls back to localhost. Production deploys set MODE in the `deploy`
+  // script (package.json: `--var MODE:production`). A named wrangler
   // `env.production` block is not used: named environments do not inherit `d1_databases`.
   "d1_databases": [
     {

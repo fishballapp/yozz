@@ -15,6 +15,7 @@
     { "path": "./apps/worker-web-marketing/scripts" },
     { "path": "./apps/worker-web/scripts" },
     { "path": "./apps/cli" },
+    { "path": "./internal/cf-deploy" },
     { "path": "./internal/cli-login" },
     { "path": "./internal/cookie-consent" },
     { "path": "./internal/email" },

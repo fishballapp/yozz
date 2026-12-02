@@ -1,4 +1,4 @@
-// MODE is absent from wrangler.jsonc vars on purpose; `scripts/deploy-worker.ts` sets it (`--var MODE:production`).
+// MODE is absent from wrangler.jsonc vars on purpose; the `deploy` script in package.json sets it (`--var MODE:production`).
 
 interface Env {
   DB: D1Database;

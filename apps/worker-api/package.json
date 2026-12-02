@@ -6,10 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "varlock run -- node scripts/deploy-worker.ts",
+    "deploy": "varlock run --include-internal -- cf-deploy --domains api.yozz.app -- --var MODE:production",
     "typegen": "wrangler types",
     "db:migrate:local": "wrangler d1 migrations apply yozz --local",
-    "db:migrate:remote": "varlock run -- wrangler d1 migrations apply yozz --remote",
+    "db:migrate:remote": "varlock run --include-internal -- cf-deploy migrate",
     "db:generate-auth": "node scripts/generate-auth-schema.ts",
     "db:check-auth": "node scripts/generate-auth-schema.ts --check",
     "test": "vitest run",
@@ -28,6 +28,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@internal/cf-deploy": "workspace:*",
     "@types/node": "catalog:",
     "@varlock/1password-plugin": "catalog:",
     "@yozz.app/vault": "workspace:*",

@@ -222,8 +222,8 @@ catalogs:
       specifier: ^1.168.38
       version: 1.168.38
     '@varlock/1password-plugin':
-      specifier: ^2.0.6
-      version: 2.0.6
+      specifier: ^2.0.7
+      version: 2.0.7
     '@vitejs/plugin-react':
       specifier: ^6.1.1
       version: 6.1.1
@@ -297,8 +297,8 @@ catalogs:
       specifier: ~7.0.2
       version: 7.0.2
     varlock:
-      specifier: ^1.24.0
-      version: 1.24.0
+      specifier: ^1.25.0
+      version: 1.25.0
     vite:
       specifier: ^8.3.0
       version: 8.3.0
@@ -593,12 +593,15 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20260926.1
+      '@internal/cf-deploy':
+        specifier: workspace:*
+        version: link:../../internal/cf-deploy
       '@types/node':
         specifier: ^24.13.4
         version: 24.13.4
       '@varlock/1password-plugin':
         specifier: 'catalog:'
-        version: 2.0.6(varlock@1.24.0)
+        version: 2.0.7(varlock@1.25.0)
       '@yozz.app/vault':
         specifier: workspace:*
         version: link:../../internal/vault
@@ -607,7 +610,7 @@ importers:
         version: 0.29.5
       varlock:
         specifier: 'catalog:'
-        version: 1.24.0
+        version: 1.25.0
       vitest:
         specifier: 'catalog:'
         version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@24.13.4)(happy-dom@20.11.2)(jsdom@30.0.1(@noble/hashes@2.4.0))(vite@8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.13)(yaml@2.9.1))
@@ -626,10 +629,10 @@ importers:
         version: 24.13.4
       '@varlock/1password-plugin':
         specifier: 'catalog:'
-        version: 2.0.6(varlock@1.24.0)
+        version: 2.0.7(varlock@1.25.0)
       varlock:
         specifier: 'catalog:'
-        version: 1.24.0
+        version: 1.25.0
       wrangler:
         specifier: 'catalog:'
         version: 4.158.0(@cloudflare/workers-types@5.20260926.1)(@types/node@24.13.4)
@@ -645,13 +648,22 @@ importers:
         version: 24.13.4
       '@varlock/1password-plugin':
         specifier: 'catalog:'
-        version: 2.0.6(varlock@1.24.0)
+        version: 2.0.7(varlock@1.25.0)
       varlock:
         specifier: 'catalog:'
-        version: 1.24.0
+        version: 1.25.0
       wrangler:
         specifier: 'catalog:'
         version: 4.158.0(@cloudflare/workers-types@5.20260926.1)(@types/node@24.13.4)
+
+  internal/cf-deploy:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.13.4
+        version: 24.13.4
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.1(@opentelemetry/api@1.9.1)(@types/node@24.13.4)(happy-dom@20.11.2)(jsdom@30.0.1(@noble/hashes@2.4.0))(vite@8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.13)(yaml@2.9.1))
 
   internal/cli-login:
     dependencies:
@@ -3437,11 +3449,11 @@ packages:
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
 
-  '@varlock/1password-plugin@2.0.6':
-    resolution: {integrity: sha512-MFW0sWdRy13dvqRZa2Ta8/1my/BhpEAKKd5+8a7yO/HN/XaJVdTb9yJW6Nk7DiCvweKxPsWgooIpK+jFsIOukw==}
+  '@varlock/1password-plugin@2.0.7':
+    resolution: {integrity: sha512-JWisivEBYq0jEVnlV5eXLsqTcYgpj9FQk4gbEYSDNNhRlWHEUOCRJ++Ap3tszsMjV1kPX5gguuWOd2zSuvfeRw==}
     engines: {node: '>=22'}
     peerDependencies:
-      varlock: ^1.24.0
+      varlock: ^1.25.0
 
   '@varlock/native-helper-darwin@1.24.0':
     resolution: {integrity: sha512-/uMRBzTZxdtlwyszdPbamFojDfRQYTNY0l20SoX8UoTXrI+Kq7B3tt2ZDP0WfOhb9EAP1egAewBuGLj8NzemMQ==}
@@ -6795,8 +6807,8 @@ packages:
     resolution: {integrity: sha512-OljLrQ9SQdOUqTaQxqL5dEfZWrXExyyWsozYlAWFawPVNuD83igl7uJD2RTkNMbniIYgt8l81eCJGIdQF7avLQ==}
     engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
 
-  varlock@1.24.0:
-    resolution: {integrity: sha512-BSns65LcQUfW8jzx/4wKfL7CYlfEzK8YwhGBS5OOzzmAyK/zooNCERvDhnjVOcFqWDcZVBSxB3tmo1FWeHRqMA==}
+  varlock@1.25.0:
+    resolution: {integrity: sha512-SBTZzrqQD+er1dPCJLE/BzHsCHKJj6j3HHuJHq4b+erDB06MS3MZ/EUgXwKkCytYiM97BZyLk8Plf6Qs2ezkGg==}
     engines: {bun: '>=1.3.3', node: '>=22.3.0'}
     hasBin: true
 
@@ -10078,9 +10090,9 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@varlock/1password-plugin@2.0.6(varlock@1.24.0)':
+  '@varlock/1password-plugin@2.0.7(varlock@1.25.0)':
     dependencies:
-      varlock: 1.24.0
+      varlock: 1.25.0
 
   '@varlock/native-helper-darwin@1.24.0':
     optional: true
@@ -13758,7 +13770,7 @@ snapshots:
   validate-npm-package-name@5.0.1:
     optional: true
 
-  varlock@1.24.0:
+  varlock@1.25.0:
     optionalDependencies:
       '@varlock/native-helper-darwin': 1.24.0
       '@varlock/native-helper-linux-arm64': 1.24.0

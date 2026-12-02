@@ -1,7 +1,6 @@
-// Composite TS project for the Node deploy scripts: node types (NOT the Worker's workers-types).
-// secret-keys is JSON, so no `.ts`-extension imports — no allowImportingTsExtensions — so this is
-// composite + root-referenced (repojj clean) and typechecked by `tsc -b`. TS scripts run via `node`
-// (type-stripping) or the generate-auth-schema entry.
+// Composite TS project for the Node scripts: node types (NOT the Worker's workers-types), composite
+// and root-referenced (repojj clean) so `tsc -b` typechecks it. The scripts run via `node`
+// (type-stripping).
 {
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
