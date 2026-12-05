@@ -1,67 +1,12 @@
 /** Writes pending Better Auth DDL as a new migration; db:check-auth fails if a delta exists. */
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { passkey } from '@better-auth/passkey';
 import type { BetterAuthOptions } from 'better-auth';
+import { getMigrations } from 'better-auth/db/migration';
 import { magicLink } from 'better-auth/plugins';
 import { cloudflare } from 'better-auth-cloudflare';
-import {
-  type CompiledQuery,
-  type DatabaseConnection,
-  type Dialect,
-  type Driver,
-  Kysely,
-  type QueryResult,
-  SqliteAdapter,
-  SqliteIntrospector,
-  SqliteQueryCompiler,
-} from 'kysely';
-
-class NodeSqliteConnection implements DatabaseConnection {
-  readonly #db: DatabaseSync;
-  constructor(db: DatabaseSync) {
-    this.#db = db;
-  }
-
-  async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
-    const statement = this.#db.prepare(compiled.sql);
-    const parameters = compiled.parameters as SQLInputValue[];
-    if (/^\s*(select|pragma|with)/i.test(compiled.sql)) {
-      return { rows: statement.all(...parameters) as unknown as R[] };
-    }
-    const { changes } = statement.run(...parameters);
-    return { rows: [], numAffectedRows: BigInt(changes) };
-  }
-
-  streamQuery<R>(): AsyncIterableIterator<QueryResult<R>> {
-    throw new Error('streaming is not supported by the schema generator');
-  }
-}
-
-class NodeSqliteDriver implements Driver {
-  readonly #db: DatabaseSync;
-  constructor(db: DatabaseSync) {
-    this.#db = db;
-  }
-  async init(): Promise<void> {}
-  async acquireConnection(): Promise<DatabaseConnection> {
-    return new NodeSqliteConnection(this.#db);
-  }
-  async beginTransaction(): Promise<void> {
-    this.#db.exec('BEGIN');
-  }
-  async commitTransaction(): Promise<void> {
-    this.#db.exec('COMMIT');
-  }
-  async rollbackTransaction(): Promise<void> {
-    this.#db.exec('ROLLBACK');
-  }
-  async releaseConnection(): Promise<void> {}
-  async destroy(): Promise<void> {
-    this.#db.close();
-  }
-}
 
 const migrationsDir = join(import.meta.dirname, '../migrations');
 const committed = readdirSync(migrationsDir)
@@ -71,17 +16,8 @@ const committed = readdirSync(migrationsDir)
 const sqlite = new DatabaseSync(':memory:');
 for (const name of committed) sqlite.exec(readFileSync(join(migrationsDir, name), 'utf8'));
 
-const nodeSqliteDialect: Dialect = {
-  createAdapter: () => new SqliteAdapter(),
-  createDriver: () => new NodeSqliteDriver(sqlite),
-  createQueryCompiler: () => new SqliteQueryCompiler(),
-  createIntrospector: db => new SqliteIntrospector(db),
-};
-
-const db = new Kysely({ dialect: nodeSqliteDialect });
-
 const options: BetterAuthOptions = {
-  database: { db, type: 'sqlite' },
+  database: sqlite,
   plugins: [
     cloudflare({ geolocationTracking: false }),
     magicLink({ sendMagicLink: async () => undefined }),
@@ -89,17 +25,9 @@ const options: BetterAuthOptions = {
   ],
 };
 
-type GetMigrations = (
-  config: BetterAuthOptions,
-) => Promise<{ compileMigrations: () => Promise<string> }>;
-const dbEntry = import.meta.resolve('better-auth/db');
-const { getMigrations } = (await import(new URL('./get-migration.mjs', dbEntry).href)) as {
-  getMigrations: GetMigrations;
-};
-
 const { compileMigrations } = await getMigrations(options);
 const sql = await compileMigrations();
-await db.destroy();
+sqlite.close();
 
 // Kysely joins zero statements into a lone `;`.
 const delta = sql.trim();
