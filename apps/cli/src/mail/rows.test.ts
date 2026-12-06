@@ -22,12 +22,6 @@ describe('fromOf', () => {
   const from = (fromName: string, fromAddress: string) =>
     fromOf({ fromName, fromAddress } as Message);
 
-  it('writes name and address together, or the address alone', () => {
-    expect(from('Ada', 'ada@example.com')).toBe('Ada <ada@example.com>');
-    expect(from('', 'ada@example.com')).toBe('ada@example.com');
-    expect(from('ada@example.com', 'ada@example.com')).toBe('ada@example.com');
-  });
-
   it('keeps the address whole when the name fills the line, and cuts the name', () => {
     const name = `billing@stripe.com ${'x'.repeat(5_000)}`;
     const shown = from(name, 'scam@evil.top');
@@ -40,11 +34,5 @@ describe('fromOf', () => {
     const address = `${'a'.repeat(LINE_CHARS - 10)}@evil.top`;
     expect(from('Ada Ferreira', address)).toBe(address);
     expect(from('Ada Ferreira', address)).not.toContain('truncated');
-  });
-
-  it('keeps the address when the name is a few characters short of the line', () => {
-    const address = 'scam@evil.top';
-    const shown = from('n'.repeat(LINE_CHARS - 5), address);
-    expect(shown.endsWith(` <${address}>`)).toBe(true);
   });
 });

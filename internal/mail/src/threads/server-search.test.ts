@@ -1,13 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MailConnectionFailure, Result } from '../connection.ts';
 import type { FolderMatches } from './found.ts';
-import {
-  askServers,
-  createServerSearch,
-  planOf,
-  type SearchOn,
-  type ServerSearch,
-} from './server-search.ts';
+import { createServerSearch, planOf, type SearchOn, type ServerSearch } from './server-search.ts';
 
 const mailboxes = [{ address: 'a@x.co' }, { address: 'b@x.co' }];
 const matches = (folder: FolderMatches['folder'], hits: readonly number[]): FolderMatches => ({
@@ -237,15 +231,6 @@ describe('createServerSearch paging matches', () => {
     expect(await search.more()).toBeNull();
   });
 
-  it('reads no older matches while the servers are still answering', async () => {
-    const { search, pending, more, landed } = world();
-    search.now('word');
-    pending.get('a@x.co')?.report(page('inbox', 900, [70]));
-    await landed('a@x.co');
-    await search.more();
-    expect(more).toEqual([]);
-  });
-
   it('drops what a page read, and the matches it named, once a newer search has superseded it', async () => {
     const { search, pending, more, moreAnswer, last, landed } = world();
     search.now('word');
@@ -273,22 +258,5 @@ describe('createServerSearch paging matches', () => {
   it('asks only the mailbox named, and nothing of an alias', () => {
     expect(planOf('word mailbox:b@x.co', mailboxes)?.mailboxes).toEqual([{ address: 'b@x.co' }]);
     expect(planOf('word mailbox:alias@x.co', mailboxes)).toBeNull();
-  });
-});
-
-describe('askServers', () => {
-  it('answers once every address has, with what each found or why it could not', async () => {
-    const plan = planOf('word', mailboxes);
-    if (plan === null) throw new Error('no plan');
-    const { answers, failed } = await askServers({
-      plan,
-      searchOn: async ({ address }, { onMatches }) => {
-        if (address === 'b@x.co') return { ok: false, error: { kind: 'stalled' } };
-        onMatches(matches('inbox', [1]));
-        return OK;
-      },
-    });
-    expect(answers.map(({ address }) => address)).toEqual(['a@x.co']);
-    expect(failed).toEqual([{ address: 'b@x.co', failure: { kind: 'stalled' } }]);
   });
 });

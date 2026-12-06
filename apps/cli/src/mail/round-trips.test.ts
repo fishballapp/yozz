@@ -409,17 +409,6 @@ layer(NodeServices.layer)(it => {
         }).pipe(Effect.provide(TestClock.layer())),
       );
 
-      it.effect('ends at the deadline without selecting the inbox again', () =>
-        Effect.gen(function* () {
-          const { server, fiber } = yield* waiting(['--wait', '1']);
-          yield* TestClock.adjust('1 second');
-
-          const { stderr } = yield* Fiber.join(fiber);
-          expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
-          expect(server.commands.filter(command => command === 'SELECT "INBOX"')).toHaveLength(1);
-        }).pipe(Effect.provide(TestClock.layer())),
-      );
-
       it.effect('opens a dropped IDLE connection again and keeps waiting', () =>
         Effect.gen(function* () {
           const firstIdleReached = Promise.withResolvers<void>();

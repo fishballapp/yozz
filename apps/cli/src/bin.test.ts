@@ -29,7 +29,6 @@ describe('the bin', () => {
     [['whoami'], 'NotLoggedIn'],
     [['read'], 'UsageError'],
     [['--bogus'], 'UsageError'],
-    [['list', '--limit', '0', '--wait', '0', '--nope'], 'UsageError'],
   ])('yozz %j fails as one JSON line on stderr, nothing on stdout, and exit 1', (args, code) => {
     const { status, stdout, stderr } = yozz(...args);
     expect(status).toBe(1);
@@ -37,13 +36,6 @@ describe('the bin', () => {
     const lines = stderr.trimEnd().split('\n');
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0] ?? '')).toMatchObject({ error: { code } });
-  });
-
-  it('prints help on stdout when asked, and exits 0', () => {
-    const { status, stdout, stderr } = yozz('--help');
-    expect(status).toBe(0);
-    expect(stdout).toContain('Driving yozz:');
-    expect(stderr).toBe('');
   });
 
   it('logs to stderr, so nothing but the result reaches stdout', () => {

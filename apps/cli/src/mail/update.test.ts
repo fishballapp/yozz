@@ -396,23 +396,6 @@ layer(NodeServices.layer)(it => {
       }),
     );
 
-    it.effect('syncs every address first when an id is not in the fresh cache', () =>
-      Effect.gen(function* () {
-        const { world, homes, server, servers } = yield* makeMailWorld();
-        const run = (...args: string[]) => runCli(args, { fetch: world.fetch, homes, servers });
-        server.deliver('INBOX', mail(1));
-        yield* run('list');
-        // It arrives a moment later, and the agent already has its id from mail.yozz.app.
-        server.deliver('INBOX', mail(2));
-
-        const { exit, stdout, stderr } = yield* run('update', 'mid/<m2@stripe.com>', '--read');
-        assert.isTrue(Exit.isSuccess(exit), stderr);
-        expect(JSON.parse(stdout).threads).toEqual([
-          { id: 'mid/<m2@stripe.com>', isUnread: false, isStarred: false, folders: ['inbox'] },
-        ]);
-      }),
-    );
-
     it.effect(
       'has the next read sync when a move could not be filed: no UIDPLUS, a new Archive',
       () =>

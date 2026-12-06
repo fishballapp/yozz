@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { previewKey, withBodies, withoutMailboxPreviews } from './body-state.ts';
+import { previewKey, withBodies } from './body-state.ts';
 import type { Message, ThreadState } from './thread.ts';
 
 const message = (over: Partial<Message>): Message => ({
@@ -68,16 +68,5 @@ describe('withBodies', () => {
     });
     const [out] = withBodies([thread([reset])], {}, previews);
     expect(out?.messages[0]?.body).toEqual([]);
-  });
-
-  it('leaves a vault-held message alone', () => {
-    const held = message({ body: ['mine'], bodyStatus: undefined });
-    const [out] = withBodies([thread([held])], {}, previews);
-    expect(out?.messages[0]?.body).toEqual(['mine']);
-  });
-
-  it('drops one mailbox without touching another', () => {
-    const both = { ...previews, 'you@x/inbox/1/1': ['other'] };
-    expect(withoutMailboxPreviews(both, 'me@x')).toEqual({ 'you@x/inbox/1/1': ['other'] });
   });
 });

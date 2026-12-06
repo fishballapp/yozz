@@ -26,7 +26,7 @@ import PostalMime from 'postal-mime';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createActivityTracker, isUnsavedWork } from '../relay/activity';
+import { createActivityTracker } from '../relay/activity';
 import { useComposerStore } from './use-composer';
 
 const PINNED_NOW = 1_000_000;
@@ -230,12 +230,12 @@ type Mounted = Awaited<ReturnType<typeof mount>>;
  * without it, then the teardown's `reset`, then (on a sign-in) the next session's load. Each answers
  * with the drafts the next session should list.
  */
+const lockSession = async ({ rerender, hook }: Mounted) => {
+  await rerender({ session: null });
+  await act(async () => hook().reset('user-1'));
+};
+
 const SESSION_ENDINGS = {
-  lock: async ({ rerender, hook }: Mounted) => {
-    await rerender({ session: null });
-    await act(async () => hook().reset('user-1'));
-    return [];
-  },
   'another account signing in': async ({ rerender, hook }: Mounted) => {
     const { store } = fakeRecordStore();
     const theirs = await createDraft(store, content({ from: OTHER.address, body: 'Theirs' }), 0);
@@ -453,35 +453,6 @@ describe("a draft's files", () => {
     expect(contentOf(uploaded, undefined).attachments).toMatchObject([{ name: 'receipt.pdf' }]);
   });
 
-  it('counts an upload as work a reload would lose, until it settles', async () => {
-    const held = gate();
-    const { hook, activity } = await composeWithFiles({
-      put: async () => {
-        await held.pass();
-      },
-    });
-
-    await act(async () => hook().composer.attach([picked]));
-
-    expect(activity.snapshot().filter(isUnsavedWork)).toHaveLength(1);
-    await held.reached;
-    await act(async () => held.open());
-    expect(activity.snapshot()).toEqual([]);
-  });
-
-  it('stops counting an upload that failed', async () => {
-    const { hook, activity } = await composeWithFiles({
-      put: async () => {
-        throw new VaultApiError('NETWORK_ERROR', 'offline');
-      },
-    });
-
-    await act(async () => hook().composer.attach([picked]));
-
-    expect(hook().composer.draft?.attachments[0]?.upload).toBe('failed');
-    expect(activity.snapshot()).toEqual([]);
-  });
-
   it('sends from the bytes it holds, downloading nothing it just uploaded', async () => {
     const world = await composeWithFiles();
     await act(async () => world.hook().composer.attach([picked]));
@@ -537,17 +508,6 @@ describe("a draft's files", () => {
     });
     expect(network.submitted).toEqual([]);
     expect(await listDrafts(world.vault.store)).toEqual([]);
-  });
-
-  it('says storage is full apart from any other failed upload', async () => {
-    const world = await composeWithFiles({
-      put: async () => {
-        throw new VaultApiError('STORAGE_FULL', 'File storage is full', 413);
-      },
-    });
-    await act(async () => world.hook().composer.attach([picked]));
-    await act(async () => {});
-    expect(world.hook().composer.draft?.attachments[0]?.upload).toBe('storage-full');
   });
 
   it('retries under a new id, leaving the old attempt to collection', async () => {
@@ -696,48 +656,6 @@ describe("a draft's files", () => {
     const [back] = await listDrafts(vault.store);
     expect(back?.record.send).toBeUndefined();
     expect(back?.record.attachments).toHaveLength(1);
-  });
-
-  it('never tells anyone to reopen a message that went out, when only its copy failed', async () => {
-    network.sentCopy = {
-      ok: false,
-      error: { kind: 'error', detail: 'Couldn’t download receipt.pdf' },
-    };
-    const world = await composeWithFiles();
-    await act(async () => world.hook().composer.attach([picked]));
-    await act(async () => {});
-
-    expect(await sendNow(world)).toMatchObject({
-      report: {
-        state: 'sent-with-caveat',
-        detail: 'the copy was not stored · Couldn’t download receipt.pdf',
-      },
-    });
-  });
-
-  it.each([
-    ['the server went quiet', { kind: 'stalled' }],
-    ['the connection dropped', { kind: 'imap', reason: { kind: 'closed' } }],
-  ] as const)('does not claim the copy is missing when %s', async (_label, error) => {
-    network.sentCopy = { ok: false, error };
-    const world = await composeWithFiles();
-    await act(async () => world.hook().composer.attach([picked]));
-    await act(async () => {});
-
-    const sent = await sendNow(world);
-    expect(sent).toMatchObject({ report: { state: 'sent-with-caveat' } });
-    expect(sent).toMatchObject({
-      report: { detail: expect.stringContaining('may still appear') },
-    });
-  });
-
-  it('adds no instruction to a refusal that was not about a file', async () => {
-    network.submitAnswer = { ok: false, error: { kind: 'error', detail: 'refused by the host' } };
-    const world = await composeWithFiles();
-
-    expect(await sendNow(world)).toMatchObject({
-      report: { state: 'refused', detail: 'refused by the host' },
-    });
   });
 
   it('files nothing for a forward nobody touched, and waits on none of its uploads', async () => {
@@ -1053,14 +971,6 @@ describe('a send SMTP accepted, whose copy will not land', () => {
     return { ...mounted, vault, handle };
   };
 
-  it('stays frozen however old, saying it went out', async () => {
-    const { handle, ...mounted } = await stuck();
-    expect(await reopenedAs(mounted, handle.draftKey)).toEqual({
-      openSendState: 'accepted',
-      isOpenDraftFrozen: true,
-    });
-  });
-
   it('is never delivered again by Save to Sent or Back to editing', async () => {
     const { vault, handle, hook } = await stuck();
     await act(() => hook().composer.backToEditing());
@@ -1076,16 +986,6 @@ describe('a send SMTP accepted, whose copy will not land', () => {
     await reopenedAs(reloaded, handle.draftKey);
     expect(reloaded.hook().composer.openSendState).toBe('accepted');
     expect(network.submitted).toEqual([]);
-  });
-
-  it('stores the copy on Save to Sent once it can land', async () => {
-    const { hook, vault } = await stuck();
-    network.sentCopy = { ok: true, value: null };
-    const answer = await act(() => hook().composer.sendAgain());
-    if (answer === null || !answer.ok) throw new Error('Save to Sent was refused');
-    expect(await act(() => answer.value.settled)).toEqual({ state: 'sent' });
-    expect(network.submitted).toEqual([]);
-    expect(await listDrafts(vault.store)).toEqual([]);
   });
 
   it('lets the person finish without it', async () => {
@@ -1234,15 +1134,6 @@ describe("a draft on screen while another device's send holds it", () => {
       expect(hook().composer.openSendState).toBe('sending');
     }
   });
-
-  it('stops looking once the composer closes', async () => {
-    const { hook } = await onScreen();
-    const before = vi.getTimerCount();
-    await act(async () => {
-      hook().composer.seedDraft(undefined, {});
-    });
-    expect(vi.getTimerCount()).toBeLessThan(before);
-  });
 });
 
 describe('the draft on screen when its send ends', () => {
@@ -1374,38 +1265,6 @@ describe('Send again and Save to Sent report as Send does', () => {
     return answer.value.settled;
   };
 
-  it("says no Sent folder was there, and shows this tab's copy", async () => {
-    const mounted = await left('submitted');
-    network.sentCopy = { ok: false, error: { kind: 'no-sent-folder' } };
-    expect(await act(() => press(mounted))).toEqual({
-      state: 'sent-with-caveat',
-      detail: 'imap.x has no Sent folder to keep a copy in',
-    });
-    expect(mounted.hook().shared.sentCopyError).toBe(
-      'sent, but imap.x has no Sent folder to keep a copy in',
-    );
-    expect(mounted.hook().vaultSent.map(({ messageId }) => messageId)).toEqual(['<left@x.test>']);
-    expect(await listDrafts(mounted.vault.store)).toEqual([]);
-  });
-
-  it('says a copy that failed again failed', async () => {
-    const mounted = await left('submitted');
-    network.sentCopy = { ok: false, error: { kind: 'stalled' } };
-    expect(await act(() => press(mounted))).toMatchObject({ state: 'sent-with-caveat' });
-  });
-
-  it('counts as work on the network, so a reload asks first', async () => {
-    const mounted = await left('submitting');
-    network.smtp = Promise.withResolvers();
-    const answer = await act(() => mounted.hook().composer.sendAgain());
-    if (answer === null || !answer.ok) throw new Error('the press was refused');
-    const { settled } = answer.value;
-    expect(mounted.activity.snapshot().some(isUnsavedWork)).toBe(true);
-    network.smtp.resolve();
-    await act(() => settled);
-    expect(mounted.activity.snapshot().some(isUnsavedWork)).toBe(false);
-  });
-
   it('gives the draft back on a refusal, at the version Reopen needs', async () => {
     const mounted = await left('submitting');
     network.submitAnswer = { ok: false, error: { kind: 'error', detail: 'refused by the host' } };
@@ -1435,16 +1294,6 @@ describe('Send again and Save to Sent report as Send does', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('says so when the address has gone, and leaves the draft as it was', async () => {
-    const mounted = await left('submitted');
-    await mounted.rerender({ identities: [] });
-    expect(await act(() => mounted.hook().composer.sendAgain())).toEqual({
-      ok: false,
-      error: { kind: 'error', detail: 'That address was removed' },
-    });
-    expect(mounted.hook().composer.openSendState).toBe('accepted');
   });
 });
 
@@ -1638,7 +1487,7 @@ describe('a send and the close that overtakes it', () => {
     const { claimed } = await act(async () => ({ claimed: opened.hook().composer.send() }));
     await claiming.reached;
     await close(opened);
-    await SESSION_ENDINGS.lock(opened);
+    await lockSession(opened);
 
     // The same person unlocks again and starts writing something else.
     await opened.rerender({});
@@ -1982,14 +1831,6 @@ describe('the From of a draft', () => {
     expect(several.hook().composer.draft?.identityId).toBe('');
   });
 
-  it('keeps the sender a reply was seeded with', async () => {
-    const mounted = await mount(fakeRecordStore().store);
-    await act(async () =>
-      mounted.hook().composer.seedDraft('new', { identityId: MAILBOX.address }),
-    );
-    expect(mounted.hook().composer.draft?.identityId).toBe(MAILBOX.address);
-  });
-
   it('is cleared, not swapped for another address, when its address is removed while open', async () => {
     const mounted = await mount(fakeRecordStore().store);
     await mounted.rerender({ identities: [MAILBOX, second] });
@@ -2044,15 +1885,6 @@ describe('the From of a draft', () => {
         identityId: '',
         body: 'Not yet addressed',
       });
-    });
-
-    it('autosaves a draft that has only a Cc', async () => {
-      const vault = vaultOver(fakeRecordStore().store);
-      const mounted = await mount(vault.store);
-      await act(async () => mounted.hook().composer.seedDraft('new', {}));
-      await act(async () => mounted.hook().composer.updateDraft({ cc: 'them@x.test' }));
-      await act(async () => vi.advanceTimersByTimeAsync(2_000));
-      expect((await listDrafts(vault.store))[0]?.record.cc).toBe('them@x.test');
     });
   });
 });

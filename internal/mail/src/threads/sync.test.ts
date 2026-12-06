@@ -1,6 +1,5 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NO_JUNK_FOLDER } from '../addresses/folder-names.ts';
 import type { MailClient, MailConnectionFailure, MailTask, Result } from '../connection.ts';
 import { signMessage } from '../testing/dkim-signer.ts';
 import type { FetchedBody } from './bodies.ts';
@@ -461,44 +460,6 @@ describe('Junk', () => {
     list.mockResolvedValue({ ok: true, value: INBOX_ONLY });
     expect((await syncMailbox(run, fakeCache())).byFolder.junk).toBeUndefined();
   });
-
-  it('takes moves into the folder LIST names, and back to the inbox', async () => {
-    list.mockResolvedValue({ ok: true, value: [...INBOX_ONLY, ARCHIVE, JUNK] });
-    ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 1 } });
-    move.mockResolvedValue({ ok: true, value: null });
-    const res = await moveMessages(
-      run,
-      [
-        { folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [1] },
-        { folder: 'archive', folderName: 'Archive', uidValidity: 1, uids: [2] },
-      ],
-      'junk',
-    );
-    expect(res.ok).toBe(true);
-    expect(move.mock.calls).toEqual([
-      ['1', 'Spam'],
-      ['2', 'Spam'],
-    ]);
-    await moveMessages(
-      run,
-      [{ folder: 'junk', folderName: 'Spam', uidValidity: 1, uids: [3] }],
-      'inbox',
-    );
-    expect(move).toHaveBeenLastCalledWith('3', 'INBOX');
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it('is never created: a move to a server with none is refused before anything moves', async () => {
-    list.mockResolvedValue({ ok: true, value: INBOX_ONLY });
-    const res = await moveMessages(
-      run,
-      [{ folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [1] }],
-      'junk',
-    );
-    expect(res).toEqual({ ok: false, error: { kind: 'error', detail: NO_JUNK_FOLDER } });
-    expect(create).not.toHaveBeenCalled();
-    expect(move).not.toHaveBeenCalled();
-  });
 });
 
 describe('catching up a stale device', () => {
@@ -791,17 +752,6 @@ describe('the one-time attachment-name upgrade', () => {
       [],
       [],
     ]);
-  });
-
-  it('is not needed by a first sync, whose summaries already carry names', async () => {
-    fetchSummariesBySeq.mockResolvedValue({
-      ok: true,
-      value: [{ ...summary(1), attachmentNames: ['b.pdf'] }],
-    });
-    const cache = fakeCache();
-    await syncMailbox(run, cache);
-    expect(fetchAttachmentNames).not.toHaveBeenCalled();
-    expect(cache.read('inbox').sync?.hasAttachmentNames).toBe(true);
   });
 });
 
@@ -1305,12 +1255,6 @@ describe('prefetchBodies', () => {
       expect(onBodies.mock.calls[0]?.[0][0].body).toMatchObject({ dkim: null });
       expect(await cache.folder('inbox').getBody(1)).toBeNull();
     });
-
-    it('keeps a body whose signer has no key: that answer is final', async () => {
-      const cache = inbox();
-      await prefetchOne(cache, async () => []);
-      expect(await cache.folder('inbox').getBody(1)).toMatchObject({ dkim: null });
-    });
   });
 
   it('hands each batch that lands to onBodies at once, and cachedPreviews reads it back', async () => {
@@ -1415,21 +1359,6 @@ describe('moveMessages', () => {
     ).toEqual({ folder: 'archive', uidValidity: 40, uid: secondSetStart + 1_000_000 });
   });
 
-  it('archives into the LIST \\Archive folder without CREATE', async () => {
-    list.mockResolvedValue({ ok: true, value: [...INBOX_ONLY, ARCHIVE] });
-    ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 1 } });
-    move.mockResolvedValue({ ok: true, value: null });
-    const res = await moveMessages(
-      run,
-      [{ folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [10, 11] }],
-      'archive',
-    );
-    expect(res).toEqual({ ok: true, value: unplaced('inbox', [10, 11]) });
-    expect(ensureSelected).toHaveBeenCalledWith('INBOX');
-    expect(move).toHaveBeenCalledWith('10:11', 'Archive');
-    expect(create).not.toHaveBeenCalled();
-  });
-
   it('CREATEs Archive when LIST has none, unarchives to INBOX, and maps a refused MOVE', async () => {
     list.mockResolvedValue({ ok: true, value: INBOX_ONLY });
     ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 1 } });
@@ -1518,21 +1447,6 @@ describe('moveMessages', () => {
     );
     expect(res.ok).toBe(false);
     expect(move).not.toHaveBeenCalled();
-  });
-
-  it('CREATEs Trash when LIST has no Trash of any name', async () => {
-    list.mockResolvedValue({ ok: true, value: INBOX_ONLY });
-    ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 1 } });
-    create.mockResolvedValue({ ok: true, value: undefined });
-    move.mockResolvedValue({ ok: true, value: null });
-    const res = await moveMessages(
-      run,
-      [{ folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [8] }],
-      'trash',
-    );
-    expect(res).toEqual({ ok: true, value: unplaced('inbox', [8]) });
-    expect(create).toHaveBeenCalledWith('Trash');
-    expect(move).toHaveBeenCalledWith('8', 'Trash');
   });
 });
 

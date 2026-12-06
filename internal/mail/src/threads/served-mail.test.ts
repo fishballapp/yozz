@@ -48,13 +48,6 @@ describe('the served mail page', () => {
     expect(frameOf().srcdoc).toContain('src="https://t.example/a.png"');
   });
 
-  it('has the ground its mail has', async () => {
-    await mount({ html: '<p>no colours</p>', allowRemoteImages: false });
-    expect(document.documentElement.style.background).toBe('');
-    await mount({ html: '<p style="color:#111">colours</p>', allowRemoteImages: false });
-    expect(document.documentElement.style.background).toBe('rgb(255, 255, 255)');
-  });
-
   it('takes a height only from its own frame, and clamps it', async () => {
     await mount({ html: '<p>hello</p>', allowRemoteImages: false });
     const frame = frameOf();

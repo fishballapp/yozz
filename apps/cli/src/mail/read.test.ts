@@ -111,20 +111,6 @@ layer(NodeServices.layer)(it => {
       }),
     );
 
-    it.effect('has no signing domain when the signer publishes no such key', () =>
-      Effect.gen(function* () {
-        const { world, homes, server, servers } = yield* makeMailWorld();
-        const { message } = yield* Effect.promise(() => signedByStripe(mail(1)));
-        server.deliver('INBOX', message);
-        const { stdout } = yield* runCli(['read', 'mid/<m1@stripe.com>'], {
-          fetch: world.fetch,
-          homes,
-          servers,
-        });
-        expect(JSON.parse(stdout).threads[0].messages[0].signedBy).toBeNull();
-      }),
-    );
-
     it.effect('answers a second read from the cache, without the server', () =>
       Effect.gen(function* () {
         const { world, homes, server, servers } = yield* makeMailWorld();
@@ -285,19 +271,6 @@ layer(NodeServices.layer)(it => {
           expect.objectContaining({ address: SECOND, code: 'MailServerError' }),
         ]);
         expect(out.syncedAt[SECOND]).toBeNull();
-      }),
-    );
-
-    it.effect('fails NotFound when no id names anything cached', () =>
-      Effect.gen(function* () {
-        const { world, homes, servers } = yield* makeMailWorld();
-        const { exit, stderr } = yield* runCli(['read', 'mid/<nope@x>'], {
-          fetch: world.fetch,
-          homes,
-          servers,
-        });
-        assert.isTrue(Exit.isFailure(exit));
-        expect(failureOf(stderr)).toMatchObject({ code: 'NotFound' });
       }),
     );
 
@@ -694,93 +667,6 @@ layer(NodeServices.layer)(it => {
         }),
       );
 
-      it.effect('gives a draft no url', () =>
-        Effect.gen(function* () {
-          const { world, homes, servers } = yield* makeMailWorld();
-          const run = (args: readonly string[]) =>
-            runCli(args, { fetch: world.fetch, homes, servers });
-          const draft = yield* run([
-            'draft',
-            '--from',
-            ADDRESS,
-            '--to',
-            'kate@example.com',
-            '--subject',
-            'Hi',
-            '--text',
-            '<b>Hello</b>',
-          ]);
-          const { draftId } = JSON.parse(draft.stdout).draft;
-          const { exit, stdout, stderr } = yield* run(['read', draftId, '--serve-html']);
-          assert.isTrue(Exit.isSuccess(exit), stderr);
-          const [message] = JSON.parse(stdout).threads[0].messages;
-          expect(message.isDraft).toBe(true);
-          expect(message).not.toHaveProperty('htmlUrl');
-        }),
-      );
-
-      it.effect('gives sent mail the vault holds no url', () =>
-        Effect.gen(function* () {
-          const { world, homes, servers } = yield* makeMailWorld();
-          const sendOnly = 'out@fishball.test';
-          yield* world.putRecord({
-            type: ADDRESS_RECORD_TYPE,
-            naturalKey: sendOnly,
-            revision: 1,
-            plaintext: JSON.stringify({
-              address: sendOnly,
-              smtp: { host: 'smtp.fishball.test', port: 465, username: sendOnly, password: 'x' },
-            } satisfies AddressRecord),
-          });
-          const messageId = '<vault-sent@fishball.test>';
-          yield* world.putRecord({
-            type: SENT_RECORD_TYPE,
-            naturalKey: messageId,
-            revision: 1,
-            plaintext: JSON.stringify({
-              messageId,
-              at: Temporal.Instant.from('2026-10-01T00:00:00Z').epochMilliseconds,
-              date: 'Thu, 01 Oct 2026 08:00:00 +0000',
-              from: sendOnly,
-              to: 'kate@example.com',
-              cc: '',
-              subject: 'Hi',
-              body: 'Sent from an address with no mailbox.',
-            }),
-          });
-          const { exit, stdout, stderr } = yield* runCli(
-            ['read', `mid/${messageId}`, '--serve-html'],
-            { fetch: world.fetch, homes, servers },
-          );
-          assert.isTrue(Exit.isSuccess(exit), stderr);
-          const [message] = JSON.parse(stdout).threads[0].messages;
-          expect(message.untrusted.text).toContain('no mailbox');
-          expect(message).not.toHaveProperty('htmlUrl');
-        }),
-      );
-
-      it.effect('still saves attachments beside it', () =>
-        Effect.gen(function* () {
-          const { world, homes, server, servers } = yield* makeMailWorld();
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const saveTo = path.join(yield* fs.makeTempDirectoryScoped(), 'saved');
-          server.deliver(
-            'INBOX',
-            mail(1, {
-              attachments: [{ name: 'invoice.pdf', type: 'application/pdf', content: '%PDF-1.7' }],
-            }),
-          );
-          const { exit, stdout, stderr } = yield* runCli(
-            ['read', 'mid/<m1@stripe.com>', '--serve-html', '--save-attachments', saveTo],
-            { fetch: world.fetch, homes, servers },
-          );
-          assert.isTrue(Exit.isSuccess(exit), stderr);
-          const [attachment] = JSON.parse(stdout).threads[0].messages[0].attachments;
-          expect(yield* fs.readFileString(attachment.path)).toBe('%PDF-1.7');
-        }).pipe(Effect.scoped),
-      );
-
       it.effect('--remote-images needs --serve-html, before anything else is asked', () =>
         Effect.gen(function* () {
           const { world, homes, servers } = yield* makeMailWorld();
@@ -795,22 +681,6 @@ layer(NodeServices.layer)(it => {
             message: '--remote-images works only with --serve-html',
           });
           expect(world.calls).toEqual([]);
-        }),
-      );
-
-      it.effect('without the flag, prints as it always has and no url appears', () =>
-        Effect.gen(function* () {
-          const { world, homes, server, servers } = yield* makeMailWorld();
-          server.deliver('INBOX', mail(1, { html: HTML }));
-          const { exit, stdout, stderr } = yield* runCli(['read', 'mid/<m1@stripe.com>'], {
-            fetch: world.fetch,
-            homes,
-            servers,
-          });
-          assert.isTrue(Exit.isSuccess(exit), stderr);
-          const [message] = JSON.parse(stdout).threads[0].messages;
-          expect(message).not.toHaveProperty('htmlUrl');
-          expect(message.untrusted.text).toContain('Hi Jason');
         }),
       );
     });

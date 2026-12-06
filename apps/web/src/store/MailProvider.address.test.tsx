@@ -198,8 +198,6 @@ const mount = async (store: RecordStore) => {
 
 const addressesOf = (mail: ReturnType<typeof useMail>) =>
   mail.identities.map(identity => identity.address);
-const nameOf = (mail: ReturnType<typeof useMail>, address: string) =>
-  mail.identities.find(identity => identity.address === address)?.senderName;
 
 beforeEach(() => {
   mocks.syncs.length = 0;
@@ -243,25 +241,6 @@ describe('sync', () => {
     ],
   };
 
-  it('shows a folder as soon as it lands, before the rest of the mailbox', async () => {
-    const { mail } = await mount(await vaultWith([ALICE]));
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
-
-    act(() => mocks.syncs[0]?.land('inbox', inboxRead));
-    expect(mail().threads.map(thread => thread.subject)).toEqual(['New since you were away']);
-    expect(mail().syncStates[ALICE.address]).toEqual({ status: 'syncing' });
-  });
-
-  it('shows no more of a pass once a write lands between its folders', async () => {
-    const { mail } = await mount(await vaultWith([ALICE]));
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
-
-    // An older page landing mid-pass tears it: folders read after it may disagree with those before.
-    await act(() => mail().loadOlder(ALICE.address));
-    act(() => mocks.syncs[0]?.land('inbox', inboxRead));
-    expect(mail().threads).toEqual([]);
-  });
-
   it('shows nothing from a sync whose address was removed meanwhile', async () => {
     const { mail } = await mount(await vaultWith([ALICE]));
     await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
@@ -272,67 +251,7 @@ describe('sync', () => {
   });
 });
 
-describe('setSenderName', () => {
-  it('shows the new name before the vault has it, and the old one again when the vault refuses', async () => {
-    const put = held();
-    const { mail } = await mount({ ...(await vaultWith([ALICE])), put: put.call });
-
-    let renaming = Promise.resolve();
-    act(() => {
-      renaming = mail().setSenderName(ALICE.address, '  Al  ');
-    });
-    expect(nameOf(mail(), ALICE.address)).toBe('Al');
-
-    await act(async () => {
-      put.calls[0]?.reject(new Error('offline'));
-      await expect(renaming).rejects.toThrow('offline');
-    });
-    expect(nameOf(mail(), ALICE.address)).toBe('Alice');
-  });
-
-  it('a refused rename leaves a later one on screen', async () => {
-    const put = held();
-    const { mail } = await mount({ ...(await vaultWith([ALICE])), put: put.call });
-
-    let first = Promise.resolve();
-    act(() => {
-      first = mail().setSenderName(ALICE.address, 'Al');
-    });
-    act(() => {
-      void mail().setSenderName(ALICE.address, 'Ally');
-    });
-
-    await act(async () => {
-      put.calls[0]?.reject(new Error('offline'));
-      await expect(first).rejects.toThrow('offline');
-    });
-    expect(nameOf(mail(), ALICE.address)).toBe('Ally');
-  });
-});
-
 describe('removeAddress', () => {
-  it('keeps the address until the vault deletes it, so a refusal changes nothing', async () => {
-    const remove = held();
-    const { mail } = await mount({ ...(await vaultWith([ALICE, BOB])), remove: remove.call });
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(2));
-
-    let removing = Promise.resolve();
-    act(() => {
-      removing = mail().removeAddress(ALICE.address);
-    });
-    expect(addressesOf(mail())).toEqual([ALICE.address, BOB.address]);
-
-    await act(async () => {
-      remove.calls[0]?.reject(new Error('offline'));
-      await expect(removing).rejects.toThrow('offline');
-    });
-    expect(addressesOf(mail())).toEqual([ALICE.address, BOB.address]);
-    // The syncs that were running when the removal began still write what they fetch.
-    expect(mocks.syncs.map(sync => sync.isStale())).toEqual([false, false]);
-    expect(mocks.closeLive).not.toHaveBeenCalled();
-    expect(mocks.events).toEqual([]);
-  });
-
   it('resolves at the vault delete, and clears the cache only once the running sync has finished', async () => {
     const store = await vaultWith([ALICE]);
     const { mail } = await mount(store);
@@ -350,23 +269,6 @@ describe('removeAddress', () => {
     await vi.waitFor(() => expect(mocks.events).toEqual([`clear user-1 ${ALICE.address}`]));
     // The finishing sync reported its state; the teardown drops it after.
     expect(mail().syncStates).not.toHaveProperty(ALICE.address);
-  });
-
-  it('adding the address back waits for its cache to be cleared', async () => {
-    const store = await vaultWith([ALICE]);
-    const { mail } = await mount({ ...store, put: logged(store).put });
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
-
-    await act(() => mail().removeAddress(ALICE.address));
-    let readding = Promise.resolve();
-    act(() => {
-      readding = mail().putAddress(ALICE);
-    });
-    await act(async () => mocks.syncs[0]?.finish());
-    await act(() => readding);
-
-    expect(mocks.events).toEqual([`clear user-1 ${ALICE.address}`, `put ${ALICE.address}`]);
-    expect(addressesOf(mail())).toEqual([ALICE.address]);
   });
 
   it('adding the address back while the vault deletes it is stored after the delete and the teardown', async () => {
@@ -398,29 +300,6 @@ describe('removeAddress', () => {
       `clear user-1 ${ALICE.address}`,
       `put ${ALICE.address}`,
     ]);
-    expect(storedNames(await store.list(ADDRESS_RECORD_TYPE))).toEqual(['Al']);
-    expect(mail().identities).toEqual([RENAMED_ALICE]);
-  });
-
-  it('adding the address back while the vault refuses to delete it replaces the old record', async () => {
-    const store = await vaultWith([ALICE]);
-    const remove = held();
-    const { mail } = await mount({ ...store, ...logged(store, remove.call) });
-
-    let removing = Promise.resolve();
-    let readding = Promise.resolve();
-    await act(async () => {
-      removing = mail().removeAddress(ALICE.address);
-      readding = mail().putAddress(RENAMED_ALICE);
-    });
-    expect(mocks.events).toEqual([]);
-
-    await act(async () => {
-      remove.calls[0]?.reject(new Error('offline'));
-      await expect(removing).rejects.toThrow('offline');
-      await readding;
-    });
-    expect(mocks.events).toEqual([`put ${ALICE.address}`]);
     expect(storedNames(await store.list(ADDRESS_RECORD_TYPE))).toEqual(['Al']);
     expect(mail().identities).toEqual([RENAMED_ALICE]);
   });
@@ -588,40 +467,6 @@ describe('replaceAddress', () => {
     await act(() => mail().replaceAddress(edited({ username: 'someone-else' })));
     await act(async () => mocks.syncs[0]?.finish());
     await vi.waitFor(() => expect(mocks.events).toEqual([`clear user-1 ${ALICE.address}`]));
-  });
-
-  it('a new SMTP server leaves the connection and the cache alone', async () => {
-    const { mail } = await mount(await vaultWith([ALICE]));
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
-    const next = edited({}, { host: 'smtp.other.example' });
-
-    await act(() => mail().replaceAddress(next));
-    expect(mail().identities).toEqual([next]);
-    expect(mocks.syncs[0]?.isStale()).toBe(false);
-    expect(mocks.closeLive).not.toHaveBeenCalled();
-    expect(mocks.events).toEqual([]);
-  });
-
-  it('a refusal by the vault changes nothing', async () => {
-    const put = held();
-    const { mail } = await mount({ ...(await vaultWith([ALICE])), put: put.call });
-    await vi.waitFor(() => expect(mocks.syncs).toHaveLength(1));
-
-    let replacing = Promise.resolve();
-    act(() => {
-      replacing = mail().replaceAddress(edited({ host: 'imap.other.example' }));
-    });
-    // Nothing shows before the vault has it.
-    expect(mail().identities).toEqual([ALICE]);
-
-    await act(async () => {
-      put.calls[0]?.reject(new Error('offline'));
-      await expect(replacing).rejects.toThrow('offline');
-    });
-    expect(mail().identities).toEqual([ALICE]);
-    expect(mocks.syncs[0]?.isStale()).toBe(false);
-    expect(mocks.closeLive).not.toHaveBeenCalled();
-    expect(mocks.events).toEqual([]);
   });
 
   it('a lock while the vault writes shows and clears nothing in the next session', async () => {

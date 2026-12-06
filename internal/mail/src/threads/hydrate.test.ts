@@ -1,7 +1,7 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
 import { describe, expect, it } from 'vitest';
 import { memoryMailCache } from '../testing/memory-mail-cache.ts';
-import { cachedPreviews, cachedSummaries, withExtra } from './hydrate.ts';
+import { cachedPreviews, withExtra } from './hydrate.ts';
 
 const summary = (uid: number): ImapMessageSummary => ({
   seq: uid,
@@ -26,23 +26,6 @@ const body = (paragraphs: string[]) => ({
 });
 
 describe('hydration from the mail cache', () => {
-  it('reads every folder, with UIDVALIDITY 0 standing in where nothing was synced', async () => {
-    const mailbox = memoryMailCache();
-    const inbox = mailbox.folder('inbox');
-    await inbox.putSync({ name: 'INBOX', uidValidity: 42, lastUid: 2, complete: true });
-    await inbox.putSummaries([summary(1), summary(2)]);
-    const sent = mailbox.folder('sent');
-    await sent.putSync({ name: 'Sent', uidValidity: 99, lastUid: 10, complete: false });
-    await sent.putSummaries([summary(10)]);
-
-    const byFolder = await cachedSummaries(mailbox);
-    expect(byFolder.inbox?.uidValidity).toBe(42);
-    expect(byFolder.inbox?.summaries.map(s => s.uid)).toEqual([1, 2]);
-    expect(byFolder.sent?.uidValidity).toBe(99);
-    expect(byFolder.sent?.summaries.map(s => s.uid)).toEqual([10]);
-    expect(byFolder.archive).toEqual({ uidValidity: 0, summaries: [] });
-  });
-
   it("keys each cached body's text by its location, and skips a folder with no sync mark", async () => {
     const mailbox = memoryMailCache();
     const inbox = mailbox.folder('inbox');

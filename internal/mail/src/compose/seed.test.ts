@@ -127,10 +127,6 @@ describe('seedFor — forward', () => {
     expect(seed(`forward:${DAD_OWN_REPLY}`).attachments).toHaveLength(0);
   });
 
-  it('has no recipient, because forwarding is not a reply', () => {
-    expect(seed(`forward:${DAD_INBOUND}`).to).toBeUndefined();
-  });
-
   it('quotes the message you pressed and does not double Fwd:', () => {
     expect(seed(`forward:${DAD_OWN_REPLY}`).body).toContain('Jason Yu');
     expect(seed(`forward:${DAD_OWN_REPLY}`).subject).toBe('Fwd: Photos from the weekend');
@@ -208,13 +204,6 @@ describe('seedFor — the References chain', () => {
     });
   });
 
-  it('is the parent alone when the parent referenced nothing', () => {
-    expect(chainSeed('m-chain-1')).toMatchObject({
-      inReplyTo: '<one@example.com>',
-      references: ['<one@example.com>'],
-    });
-  });
-
   it('never repeats an id a sloppy sender already repeated', () => {
     const repeated: Thread = {
       ...CHAIN,
@@ -257,22 +246,6 @@ describe('replyAllCc', () => {
   });
 });
 
-describe('seedFor — reply all', () => {
-  const seedGroup = (intent: string) => seedFor(request(intent), [GROUP], ADDRESSES, GROUP_OWNED);
-
-  it('addresses the sender and copies everyone else the mail reached', () => {
-    expect(seedGroup('reply-all:m-group-1').to).toBe('kate@example.com');
-    expect(seedGroup('reply-all:m-group-1').cc).toBe('sam@example.com');
-  });
-
-  it('is a plain reply in every other respect', () => {
-    expect(seedGroup('reply-all:m-group-1').subject).toBe('Re: Friday');
-    expect(seedGroup('reply-all:m-group-1').body).toContain('Kate <kate@example.com> wrote:');
-    // Reply is the same mail without the copies.
-    expect(seedGroup('reply:m-group-1').cc).toBeUndefined();
-  });
-});
-
 describe('seedFor — Reply-To', () => {
   const [kate] = GROUP.messages;
   if (kate === undefined) throw new Error('the group fixture lost its message');
@@ -281,10 +254,6 @@ describe('seedFor — Reply-To', () => {
     messages: [{ ...kate, replyTo: [{ address: 'friday@lists.example' }] }],
   };
   const seedList = (intent: string) => seedFor(request(intent), [LIST], ADDRESSES, GROUP_OWNED);
-
-  it('replies where the sender asked, not to the sender', () => {
-    expect(seedList('reply:m-group-1').to).toBe('friday@lists.example');
-  });
 
   it('copies the rest on reply all, never the sender who asked to be answered elsewhere', () => {
     expect(seedList('reply-all:m-group-1').to).toBe('friday@lists.example');

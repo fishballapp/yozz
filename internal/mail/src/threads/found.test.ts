@@ -1,12 +1,6 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
 import { describe, expect, it } from 'vitest';
-import {
-  flagAfterWrite,
-  foundAfterMoves,
-  hasMoreMatches,
-  matchesFrontier,
-  withFound,
-} from './found.ts';
+import { flagAfterWrite, foundAfterMoves, matchesFrontier, withFound } from './found.ts';
 import { threadList } from './hydrate.ts';
 import { threadsIn } from './views.ts';
 
@@ -77,11 +71,6 @@ describe('what searches found', () => {
     expect(moved.archive?.summaries[0]).toMatchObject({ uid: 50, flags: [] });
 
     expect(foundAfterMoves(inInbox(summary(1)), [{ from, to: null }]).inbox?.summaries).toEqual([]);
-  });
-
-  it('says when any folder matched more than it read', () => {
-    expect(hasMoreMatches([{ matches: [{ rest: [] }] }])).toBe(false);
-    expect(hasMoreMatches([{ matches: [{ rest: [] }, { rest: [1] }] }])).toBe(true);
   });
 });
 

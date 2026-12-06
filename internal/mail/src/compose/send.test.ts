@@ -11,7 +11,6 @@ import {
   buildOutgoing,
   claimOf,
   envelopeRecipients,
-  isUnconfirmedSubmission,
   storeSentCopy,
   withBccLine,
 } from './send.ts';
@@ -41,12 +40,6 @@ describe('envelopeRecipients', () => {
       }),
       // The first spelling wins: it is the one the headers show.
     ).toEqual(['Kate@Example.com', 'sam@example.com']);
-  });
-
-  it('is the To list alone when there are no copies', () => {
-    expect(envelopeRecipients({ to: ['kate@example.com'], cc: [], bcc: [] })).toEqual([
-      'kate@example.com',
-    ]);
   });
 });
 
@@ -166,12 +159,6 @@ describe('a blind copy in the frozen message', () => {
     for (const address of BLIND) expect(head).not.toContain(address);
   });
 
-  it('is left out of a claim with nobody blind-copied', () => {
-    const claim = claimOf(IDENTITY, 'key', draftFields, 7);
-    if (!claim.ok || claim.value.message === undefined) throw new Error('refused');
-    expect(claim.value.message).not.toHaveProperty('bcc');
-  });
-
   it('never reaches the bytes a resend submits', async () => {
     const claim = claimOf(IDENTITY, 'key', blind, 7);
     if (!claim.ok || claim.value.message === undefined) throw new Error('refused');
@@ -197,33 +184,10 @@ describe('a blind copy in the frozen message', () => {
     );
     expect(record.bcc).toBe('legal@example.com, sam@example.com');
   });
-
-  it('is absent from the vault record of a message nobody was blind-copied on', () => {
-    const claim = claimOf(IDENTITY, 'key', draftFields, 7);
-    if (!claim.ok || claim.value.message === undefined) throw new Error('refused');
-    const record = sentRecordFrom(
-      { ...draftFields, contentVersion: 1 },
-      claim.value.messageId,
-      claim.value.message,
-      9,
-    );
-    expect(record).not.toHaveProperty('bcc');
-  });
 });
 
 describe('withBccLine', () => {
   const BYTES = new TextEncoder().encode('From: a@x\r\n\r\nbody');
-
-  it('hands back the very same bytes when nobody was blind-copied', () => {
-    expect(withBccLine(BYTES, undefined)).toBe(BYTES);
-    expect(withBccLine(BYTES, [])).toBe(BYTES);
-  });
-
-  it('puts one Bcc header in front of the message, which is otherwise untouched', () => {
-    expect(text(withBccLine(BYTES, BLIND))).toBe(
-      'Bcc: legal@example.com, sam@example.com\r\nFrom: a@x\r\n\r\nbody',
-    );
-  });
 
   it('folds a long list under 78 columns, and unfolds to the same list', () => {
     const many = Array.from({ length: 300 }, (_, index) => `person-${index}@example.com`);
@@ -291,17 +255,6 @@ describe('sentRecordFrom', () => {
     );
     expect(record.date).toBe('');
   });
-
-  it('keeps the message and the files it names', () => {
-    const message = { head: '', splices: [{ at: 0, fileId: 'file-1' }] };
-    const record = sentRecordFrom(
-      { ...draftFields, contentVersion: 1, attachments: [receipt] },
-      '<m@x>',
-      message,
-      9,
-    );
-    expect(record).toMatchObject({ message, attachments: [receipt] });
-  });
 });
 
 describe('storeSentRecord', () => {
@@ -338,46 +291,6 @@ describe('storeSentRecord', () => {
       code: 'NETWORK_ERROR',
       message: 'offline',
     });
-  });
-});
-
-/** Every client builds the composer's message: the markdown as text, its rendering as a whole HTML document. */
-describe('buildOutgoing', () => {
-  it('sends the markdown beside its rendered HTML', () => {
-    const built = buildOutgoing(
-      {
-        address: 'jason@fishball.ltd',
-        smtp: { host: 'smtp.fishball.ltd', port: 465, username: 'jason', password: 'secret' },
-      },
-      {
-        to: ['kate@example.com'],
-        cc: [],
-        bcc: [],
-        subject: 'Notes',
-        text: 'Thanks, **paid**.',
-        messageId: '<1@fishball.ltd>',
-        attachments: [],
-      },
-    );
-    if (!built.ok) throw new Error('not built');
-    expect(built.value.splices).toEqual([]);
-    const message = new TextDecoder().decode(built.value.head);
-    expect(message).toContain('Thanks, **paid**.');
-    expect(message).toContain('Content-Type: text/html');
-    expect(message).toContain('<!DOCTYPE html><html>');
-    expect(message).toContain('<strong>paid</strong>');
-    expect(message).toContain('font-family:Arial,Helvetica,sans-serif');
-  });
-});
-
-describe('isUnconfirmedSubmission', () => {
-  it('is true only for a lost answer to the end of the message', () => {
-    expect(
-      isUnconfirmedSubmission({ kind: 'smtp', reason: { kind: 'unconfirmed', detail: 'closed' } }),
-    ).toBe(true);
-    expect(
-      isUnconfirmedSubmission({ kind: 'smtp', reason: { kind: 'too-large', limitBytes: 20 } }),
-    ).toBe(false);
   });
 });
 

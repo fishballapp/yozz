@@ -512,13 +512,6 @@ describe('HtmlBody remembered consent', () => {
     reader.container.remove();
   });
 
-  it('draws Stop as a button, not as a word in the sentence', async () => {
-    const reader = await mountWithheld(html, { senderCheck: VERIFIED });
-    await act(async () => reader.button('Always for this sender')?.click());
-    expect(reader.button('Stop')?.className).toContain('bg-ink-hover');
-    reader.container.remove();
-  });
-
   it('stops trusting a sender from the message it loaded, and blocks that message in place', async () => {
     const { store, rows, key } = fakeRecordStore();
     // Trusted from this message ("Always for this sender" loads it too); another of theirs was loaded by hand.

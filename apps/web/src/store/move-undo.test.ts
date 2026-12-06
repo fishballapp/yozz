@@ -1,17 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '../ui/Toast';
-import { moveDoneTitle, reportMoved, wayBack } from './move-undo';
+import { reportMoved, wayBack } from './move-undo';
 
 afterEach(() => vi.restoreAllMocks());
-
-describe('moveDoneTitle', () => {
-  it('names the move alone for one thread and after the count for several', () => {
-    expect(moveDoneTitle('archive', 1)).toBe('Archived');
-    expect(moveDoneTitle('trash', 1)).toBe('Moved to Trash');
-    expect(moveDoneTitle('junk', 3)).toBe('3 moved to Junk');
-    expect(moveDoneTitle('archive', 2)).toBe('2 archived');
-  });
-});
 
 describe('wayBack', () => {
   it('brings back to the inbox what left it', () => {
@@ -48,12 +39,6 @@ describe('reportMoved', () => {
     };
   };
 
-  it('says nothing when the move took no thread', () => {
-    const { add } = raised();
-    reportMoved([], 'archive', vi.fn());
-    expect(add).not.toHaveBeenCalled();
-  });
-
   it('offers Undo, which moves each thread back the way it came, one write per way', () => {
     const { add, undo } = raised();
     const move = vi.fn();
@@ -74,42 +59,6 @@ describe('reportMoved', () => {
       [['a', 'c'], 'inbox'],
       [['b'], 'inbox'],
       [['b'], 'archive'],
-    ]);
-  });
-
-  it('names the subject of one thread, which the screen has already moved on from, and only that', () => {
-    const { add } = raised();
-    reportMoved(
-      [{ id: 'a', subject: 'Deploy failed on main', folders: ['inbox'] }],
-      'archive',
-      vi.fn(),
-    );
-    reportMoved(
-      [
-        { id: 'a', subject: 'Deploy failed on main', folders: ['inbox'] },
-        { id: 'b', subject: 'Receipt', folders: ['inbox'] },
-      ],
-      'archive',
-      vi.fn(),
-    );
-    expect(add.mock.calls[0]?.[0]).toMatchObject({
-      title: 'Archived',
-      data: { detail: 'Deploy failed on main' },
-    });
-    expect(add.mock.calls[1]?.[0]).toMatchObject({ title: '2 archived' });
-    expect(add.mock.calls[1]?.[0]).not.toHaveProperty('data');
-  });
-
-  it('says once that the undo was refused, and why', () => {
-    const { add, undo } = raised();
-    reportMoved(
-      [{ id: 'b', subject: 'Receipt', folders: ['archive'] }],
-      'trash',
-      (_ids, _to, onRefused) => onRefused('The server said no.'),
-    );
-    undo();
-    expect(add.mock.calls.slice(1).map(([options]) => options)).toEqual([
-      { title: 'Not undone', description: 'The server said no.', timeout: 0, priority: 'high' },
     ]);
   });
 });

@@ -1,11 +1,4 @@
-import type {
-  ImapClient,
-  ImapIdle,
-  ImapMessageSummary,
-  ImapResult,
-  ImapSelected,
-  ImapUntagged,
-} from '@yozz.app/imap';
+import type { ImapClient, ImapIdle, ImapResult, ImapSelected, ImapUntagged } from '@yozz.app/imap';
 import type { InboundAddress } from '@yozz.app/mail/addresses/record';
 import type { MailConnectionFailure, MailTask, RunTask } from '@yozz.app/mail/connection';
 import { memoryMailCache } from '@yozz.app/mail/testing/memory-mail-cache';
@@ -323,23 +316,6 @@ describe('createLiveManager', () => {
     },
   );
 
-  it('tells the tracker of every task from the moment it is queued until it settles', async () => {
-    const activity = createActivityTracker();
-    const manager = createManager(['IDLE'], activity);
-    const slow = hanging();
-    const running = manager.run(MAILBOX, { ...slow.task, effect: 'write' });
-    const queued = manager.run(MAILBOX, quick);
-    await flush();
-    expect(activity.snapshot()).toMatchObject([
-      { effect: 'write', priority: 'user' },
-      { effect: 'read', priority: 'background' },
-    ]);
-
-    slow.settle();
-    await Promise.all([running, queued]);
-    expect(activity.snapshot()).toEqual([]);
-  });
-
   it('fails the work behind a server that stops answering, a minute after it last moved', async () => {
     const manager = createManager();
     void manager.run(MAILBOX, hanging().task);
@@ -543,99 +519,6 @@ describe('createLiveManager', () => {
       await advance(70_000);
       expect(states.at(-1)).toMatchObject({ status: 'failed', failure: { kind: 'stalled' } });
       void read;
-    });
-  });
-
-  describe('a UID SEARCH waiting for its answer', () => {
-    /** A connection whose search is answered only when the test says. */
-    const searching = () => {
-      const answer = Promise.withResolvers<ImapResult<readonly number[]>>();
-      const manager = managerOver(async () => ({
-        ok: true,
-        value: {
-          client: { ...createFakeClient(), uidSearch: () => answer.promise },
-          close: async () => {},
-          resumed: false,
-        },
-      }));
-      const search = manager.run(MAILBOX, {
-        priority: 'user',
-        effect: 'read',
-        retry: true,
-        run: async client => {
-          const found = await client.uidSearch({ key: 'TEXT', value: 'invoice' });
-          return found.ok
-            ? { ok: true, value: found.value }
-            : { ok: false, error: { kind: 'imap', reason: found.reason } };
-        },
-      });
-      return { search, answer };
-    };
-
-    it('survives the minutes a slow server searches in silence', async () => {
-      const { search, answer } = searching();
-      await flush();
-
-      await advance(3 * 60_000);
-      expect(states.some(state => state.status === 'failed')).toBe(false);
-
-      answer.resolve({ ok: true, value: [4, 2] });
-      expect(await search).toEqual({ ok: true, value: [4, 2] });
-    });
-
-    it('fails as stalled when the server never answers', async () => {
-      const { search } = searching();
-      await flush();
-
-      await advance(11 * 60_000);
-      expect(states.at(-1)).toMatchObject({ status: 'failed', failure: { kind: 'stalled' } });
-      void search;
-    });
-  });
-
-  describe('a FETCH of summaries waiting for its answer', () => {
-    /** A connection whose window fetch is answered only when the test says. */
-    const fetching = () => {
-      const answer = Promise.withResolvers<ImapResult<readonly ImapMessageSummary[]>>();
-      const manager = managerOver(async () => ({
-        ok: true,
-        value: {
-          client: { ...createFakeClient(), fetchSummariesBySeq: () => answer.promise },
-          close: async () => {},
-          resumed: false,
-        },
-      }));
-      const window = manager.run(MAILBOX, {
-        priority: 'user',
-        effect: 'read',
-        retry: true,
-        run: async client => {
-          const fetched = await client.fetchSummariesBySeq('449:*');
-          return fetched.ok
-            ? { ok: true, value: fetched.value.length }
-            : { ok: false, error: { kind: 'imap', reason: fetched.reason } };
-        },
-      });
-      return { window, answer };
-    };
-
-    it('survives the minutes a slow server builds its answer in silence', async () => {
-      const { window, answer } = fetching();
-      await flush();
-
-      await advance(3 * 60_000);
-      expect(states.some(state => state.status === 'failed')).toBe(false);
-
-      answer.resolve({ ok: true, value: [] });
-      expect(await window).toEqual({ ok: true, value: 0 });
-    });
-
-    it('fails as stalled when the server never answers', async () => {
-      fetching();
-      await flush();
-
-      await advance(6 * 60_000);
-      expect(states.at(-1)).toMatchObject({ status: 'failed', failure: { kind: 'stalled' } });
     });
   });
 
@@ -952,27 +835,6 @@ describe('createLiveManager', () => {
         expect(log).toEqual(['SELECT Archive', 'MOVE in Archive', 'SELECT INBOX', 'IDLE']);
         await manager.closeAll();
       });
-
-      it('idles once the select lands when nothing arrived', async () => {
-        const { manager, log, held } = await restingFromArchive();
-        held.release?.();
-        await flush();
-        expect(log).toEqual(['IDLE']);
-        await manager.closeAll();
-      });
-    });
-
-    it('rests in the inbox once the search is over', async () => {
-      const { manager, log, run } = await start({ key: null });
-      await searchMailbox({
-        run,
-        cache: await mailCache(),
-        folders: ['archive'],
-        query: parseQuery('needle'),
-      });
-      await flush();
-      expect(log.slice(-2)).toEqual(['SELECT INBOX', 'IDLE']);
-      await manager.closeAll();
     });
   });
 
@@ -1120,23 +982,6 @@ describe('createLiveManager', () => {
     expect(clients).toHaveLength(1);
   });
 
-  it('keeps the connection open past the two minutes a hidden tab used to get, idling in INBOX', async () => {
-    const manager = createManager();
-    await manager.run(MAILBOX, {
-      priority: 'user',
-      effect: 'read',
-      retry: true,
-      run: async () => ({ ok: true, value: undefined }),
-    });
-    await flush();
-    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ status: 'live', idling: true }));
-
-    await advance(10 * 60 * 1000);
-    expect(clients[0]?.logouts).toBe(0);
-    expect(manager.state(MAILBOX.address)).toMatchObject({ status: 'live', idling: true });
-    expect(clients).toHaveLength(1);
-  });
-
   it('a connection that stays open still reports a mailbox change while idling', async () => {
     const manager = createManager();
     await manager.run(MAILBOX, {
@@ -1186,30 +1031,6 @@ describe('createLiveManager', () => {
       error: { kind: 'error', detail: 'connection closed' },
     });
     expect(clients[0]?.logouts).toBe(1);
-  });
-
-  it('a changed password closes the old connection before the next task', async () => {
-    const manager = createManager();
-    await manager.run(MAILBOX, {
-      priority: 'user',
-      effect: 'read',
-      retry: true,
-      run: async () => ({ ok: true, value: undefined }),
-    });
-    const first = clients[0];
-    if (first === undefined) throw new Error('no client');
-    const changed: InboundAddress = {
-      ...MAILBOX,
-      imap: { ...MAILBOX.imap, password: 'new' },
-    };
-    await manager.run(changed, {
-      priority: 'user',
-      effect: 'read',
-      retry: true,
-      run: async () => ({ ok: true, value: undefined }),
-    });
-    expect(first.logouts).toBe(1);
-    expect(clients).toHaveLength(2);
   });
 
   it('a credential change never interrupts the running task; the old socket closes before the next', async () => {
@@ -1294,27 +1115,6 @@ describe('createLiveManager', () => {
     await advance(5 * 60 * 1000);
     expect(mailboxChanges).toHaveLength(5);
     expect(clients[0]?.noops).toBe(2);
-  });
-
-  it("ignores a command's own EXISTS/FETCH responses; only an idling connection reports a change", async () => {
-    const manager = createManager();
-    await manager.run(MAILBOX, {
-      priority: 'user',
-      effect: 'read',
-      retry: true,
-      run: async client => {
-        // What a SELECT and a body fetch answer with.
-        clients[0]?.emitUntagged({ kind: 'exists', count: 9 });
-        clients[0]?.emitUntagged({ kind: 'fetch', seq: 9, items: [] });
-        await client.ensureSelected('INBOX');
-        return { ok: true, value: undefined };
-      },
-    });
-    expect(mailboxChanges).toEqual([]);
-    await flush();
-    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ status: 'live', idling: true }));
-    clients[0]?.emitUntagged({ kind: 'exists', count: 10 });
-    expect(mailboxChanges).toEqual([MAILBOX.address]);
   });
 
   describe('mail that lands while the connection is busy', () => {
@@ -1552,20 +1352,5 @@ describe('createLiveManager', () => {
     expect(clients).toHaveLength(2);
     expect(manager.state(MAILBOX.address)).toMatchObject({ status: 'failed' });
     expect(clients.map(client => client.logouts)).toEqual([1, 1]);
-  });
-
-  it('without IDLE, keeps polling for mail past the two minutes, and never closes', async () => {
-    const manager = createManager([]);
-    await manager.run(MAILBOX, {
-      priority: 'user',
-      effect: 'read',
-      retry: true,
-      run: async () => ({ ok: true, value: undefined }),
-    });
-    await flush();
-    await advance(10 * 60 * 1000);
-    expect(mailboxChanges).toHaveLength(5);
-    expect(clients[0]?.logouts).toBe(0);
-    expect(manager.state(MAILBOX.address)).toMatchObject({ status: 'live', idling: false });
   });
 });

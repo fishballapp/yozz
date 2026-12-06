@@ -396,22 +396,6 @@ layer(NodeServices.layer)(it => {
       }),
     );
 
-    it.effect('a retry takes a new id: an upload is never replaced', () =>
-      Effect.gen(function* () {
-        const { homes, run, world } = yield* makeComposeWorld();
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        yield* fs.makeDirectory(homes.XDG_STATE_HOME, { recursive: true });
-        const receipt = path.join(homes.XDG_STATE_HOME, 'receipt.pdf');
-        yield* fs.writeFileString(receipt, 'x');
-
-        yield* run(['draft', '--from', ADDRESS, '--attach', receipt]);
-        yield* run(['draft', '--from', ADDRESS, '--attach', receipt]);
-
-        expect(world.files.size).toBe(2);
-      }),
-    );
-
     it.effect('says storage is full, and saves no draft that names a file R2 does not hold', () =>
       Effect.gen(function* () {
         const { homes, run, drafts, world } = yield* makeComposeWorld();

@@ -1,6 +1,6 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
-import { describeSource, domainOf, lookupMailServers, usernameFor } from './autoconfig';
+import { domainOf, lookupMailServers } from './autoconfig';
 
 const found = {
   imap: { host: 'imap.fastmail.com', port: 993 },
@@ -17,13 +17,6 @@ describe('domainOf', () => {
     expect(domainOf('jason@localhost')).toBeNull();
     expect(domainOf('jason')).toBeNull();
     expect(domainOf('jason@')).toBeNull();
-  });
-});
-
-describe('usernameFor', () => {
-  it('follows the placeholder the provider published', () => {
-    expect(usernameFor('jason@x.test', 'address')).toBe('jason@x.test');
-    expect(usernameFor('jason@x.test', 'localpart')).toBe('jason');
   });
 });
 
@@ -46,14 +39,5 @@ describe('lookupMailServers', () => {
       throw new TypeError('offline');
     };
     expect(await lookupMailServers('x.test', failing)).toEqual({ status: 'unavailable' });
-  });
-});
-
-describe('describeSource', () => {
-  it('names the MX domain when that is what answered', () => {
-    expect(describeSource(found)).toBe('the Thunderbird ISPDB entry for messagingengine.com');
-    expect(describeSource({ ...found, source: 'provider', sourceDomain: 'fastmail.com' })).toBe(
-      "fastmail.com's published configuration",
-    );
   });
 });

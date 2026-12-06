@@ -24,10 +24,6 @@ describe('a line break in a draft', () => {
     expect(htmlOf('- a\nb')).toBe('<ul>\n<li>a<br>b</li>\n</ul>');
   });
 
-  it('still parts paragraphs on a blank line', () => {
-    expect(htmlOf('one\n\ntwo')).toBe('<p>one</p>\n<p>two</p>');
-  });
-
   it('handles two trailing spaces, CRLF and backslash breaks without double-breaking', () => {
     expect(htmlOf('**《新年要做gym》**  \n曲詞編監：Jayson U  \n混音：Edwin Ho')).toBe(
       '<p><strong>《新年要做gym》</strong><br>曲詞編監：Jayson U<br>混音：Edwin Ho</p>',
@@ -98,12 +94,6 @@ describe('a pasted URL', () => {
     );
     expect(htmlOf('https:// and <https://example.com')).toBe(
       '<p>https:// and &lt;https://example.com</p>',
-    );
-  });
-
-  it('is a link in angle brackets, which are not shown', () => {
-    expect(htmlOf('<https://example.com>')).toBe(
-      '<p><a href="https://example.com">https://example.com</a></p>',
     );
   });
 

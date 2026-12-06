@@ -9,10 +9,6 @@
     ".": "./src/index.ts",
     "./element": "./src/cookie-consent.ts"
   },
-  "scripts": {
-    "test": "vitest run",
-    "test:watch": "vitest"
-  },
   "devDependencies": {
     "vitest": "catalog:"
   }

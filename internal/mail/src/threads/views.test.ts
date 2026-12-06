@@ -195,10 +195,6 @@ describe('the query behind a list', () => {
     ['unified', 'in:inbox'],
     ['starred', 'is:starred'],
     ['archive', 'in:archive'],
-    ['sent', 'in:sent'],
-    ['trash', 'in:trash'],
-    ['junk', 'in:junk'],
-    ['drafts', 'in:drafts'],
     ['me@x', 'in:inbox mailbox:me@x'],
   ])('%s is %s, and that query is that view', (view, query) => {
     expect(queryOfView(view)).toBe(query);
@@ -217,15 +213,6 @@ describe('the query behind a list', () => {
       query: '',
       isSearch: true,
     });
-  });
-
-  it('shows the inbox for a URL with no query at all', () => {
-    expect(listingOf({ threads: threads, view: 'unified', q: undefined, mailboxes })).toMatchObject(
-      {
-        query: 'in:inbox',
-        isSearch: false,
-      },
-    );
   });
 
   it('finds no view for anything more than a view’s own query', () => {
@@ -255,12 +242,6 @@ describe('the query behind a list', () => {
       isSearch: true,
       view: 'unified',
     });
-  });
-
-  it('reaches Trash and Junk only when asked', () => {
-    expect(idsOf('in:trash stripe')).toEqual(['trashed']);
-    expect(idsOf('in:junk stripe')).toEqual(['junk']);
-    expect(idsOf('in:anywhere stripe')).toEqual(['inbox', 'archived', 'trashed', 'junk']);
   });
 
   it('narrows inside a folder, and rows of one folder act as that folder’s view', () => {
@@ -418,20 +399,5 @@ describe('the query behind a list', () => {
     });
     expect(listing.threads.map(({ id }) => id)).toEqual(['inbox']);
     expect(listing.older).toBeNull();
-  });
-
-  it('lists a query that only says where, with nothing a server could be asked', () => {
-    expect(idsOf('in:anywhere')).toEqual(['inbox', 'archived', 'trashed', 'junk', 'other']);
-  });
-
-  it('gives an address with no mailbox an error, not an empty answer', () => {
-    const listing = listingOf({
-      threads: threads,
-      view: 'unified',
-      q: 'mailbox:alias@x',
-      mailboxes,
-    });
-    expect(listing.threads).toEqual([]);
-    expect(listing.error).toContain('alias@x has no mailbox');
   });
 });

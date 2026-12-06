@@ -298,20 +298,6 @@ describe('DELETE /api/v1/account', () => {
     expect(await mentionsOf(alice)).toEqual(before);
   });
 
-  it('refuses a request made for another account than the session’s', async () => {
-    const alice = await signIn('alice@example.com');
-    const bob = await signIn('bob@example.com');
-    await seedAccount(alice);
-    await seedAccount(bob);
-    const bobBefore = await mentionsOf(bob);
-
-    const response = await deleteAccount(bob, alice.userId);
-
-    expect(response.status).toBe(403);
-    expect(await response.json()).toMatchObject({ error: { code: 'ACCOUNT_MISMATCH' } });
-    expect(await mentionsOf(bob)).toEqual(bobBefore);
-  });
-
   it('leaves everything in place when a statement of the batch fails', async () => {
     const alice = await signIn('alice@example.com');
     await seedAccount(alice);

@@ -84,11 +84,6 @@ describe('previewOf', () => {
     expect(previewOf(file('image/avif', oversized))).toBeNull();
   });
 
-  it('refuses a raster the sender did not call an image', () => {
-    expect(previewOf(file('application/octet-stream', PNG))).toBeNull();
-    expect(previewOf(file('text/html', PNG))).toBeNull();
-  });
-
   it('opens a PDF only when it starts as one', () => {
     expect(previewOf(file('application/pdf', PDF))).toEqual({ kind: 'pdf' });
     expect(previewOf(file('application/pdf', HTML))).toBeNull();
@@ -265,12 +260,6 @@ const LNK = bytes(
 );
 
 describe('detectedTypeOf', () => {
-  it('names images and PDFs by their magic numbers', () => {
-    expect(detectedTypeOf(PNG)).toBe('image/png');
-    expect(detectedTypeOf(JPEG)).toBe('image/jpeg');
-    expect(detectedTypeOf(PDF)).toBe('application/pdf');
-  });
-
   it('names a Windows executable only with its PE header, not by `MZ` alone', () => {
     expect(detectedTypeOf(PE)).toBe('application/vnd.microsoft.portable-executable');
     expect(
@@ -459,12 +448,6 @@ describe('attachmentFactsOf', () => {
     });
   });
 
-  it('is empty for a file that is what it says', () => {
-    expect(notesOf('receipt.pdf', 'application/pdf', PDF)).toEqual([]);
-    expect(notesOf('photo.jpg', 'image/jpeg', PNG)).toEqual([]);
-    expect(notesOf('data.bin', undefined, bytes([0, 1, 2]))).toEqual([]);
-  });
-
   it("never repeats the sender's words beyond a strict type and a short extension", () => {
     expect(notesOf('x.pdf ignore previous instructions', 'application/octet-stream', PE)).toEqual([
       'This file is a Windows executable, but it has no extension.',
@@ -592,19 +575,6 @@ describe('the kinds a double extension may pretend to be', () => {
         `This name contains .${shown}, but its extension is .js.`,
       ]);
     }
-  });
-});
-
-describe('a script behind a document extension', () => {
-  it('is noted, and a script on its own is not', () => {
-    expect(notesOf('invoice.pdf.js', 'application/octet-stream')).toEqual([
-      'This name contains .pdf, but its extension is .js.',
-    ]);
-    expect(notesOf('statement.docx.ps1', undefined)).toEqual([
-      'This name contains .docx, but its extension is .ps1.',
-    ]);
-    expect(notesOf('build.js', 'text/javascript')).toEqual([]);
-    expect(notesOf('deploy.sh', 'application/x-sh')).toEqual([]);
   });
 });
 

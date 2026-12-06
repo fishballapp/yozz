@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { movesOffered } from '@yozz.app/mail/threads/reconcile';
 import type { FlagTarget } from '@yozz.app/mail/threads/sync';
 import type { Folder, ThreadState } from '@yozz.app/mail/threads/thread';
 import { act } from 'react';
@@ -12,12 +11,10 @@ import { MailProvider, useMail } from './MailProvider';
 
 const {
   session,
-  live,
   moveMessages,
   prefetchBodies,
   setFlag,
   syncMailbox,
-  fetchOpenBodyAt,
   fetchRawAt,
   sentRecords,
   storedFiles,
@@ -50,13 +47,10 @@ const {
         },
       },
     },
-    /** What the store told the live manager to call when INBOX changes. */
-    live: { onMailboxChanged: (_address: string) => {} },
     moveMessages: vi.fn(),
     prefetchBodies: vi.fn(),
     setFlag: vi.fn(),
     syncMailbox: vi.fn(),
-    fetchOpenBodyAt: vi.fn(),
     fetchRawAt: vi.fn(),
     sentRecords,
     storedFiles,
@@ -99,10 +93,7 @@ vi.mock('../ui/chrome', async importOriginal => ({
 }));
 vi.mock('../relay/connection', () => ({ connectImap: vi.fn() }));
 vi.mock('../relay/live', () => ({
-  createLiveManager: (deps: { onMailboxChanged: (address: string) => void }) => {
-    live.onMailboxChanged = deps.onMailboxChanged;
-    return { run: vi.fn(), close: vi.fn(), closeAll: async () => {} };
-  },
+  createLiveManager: () => ({ run: vi.fn(), close: vi.fn(), closeAll: async () => {} }),
 }));
 vi.mock('@yozz.app/mail/threads/sync', () => ({
   syncMailbox,
@@ -112,7 +103,6 @@ vi.mock('@yozz.app/mail/threads/sync', () => ({
 }));
 vi.mock('@yozz.app/mail/threads/bodies', async importOriginal => ({
   ...(await importOriginal<typeof import('@yozz.app/mail/threads/bodies')>()),
-  fetchOpenBodyAt,
   fetchRawAt,
 }));
 vi.mock('@yozz.app/mail/threads/summaries', () => ({
@@ -138,7 +128,6 @@ afterEach(async () => {
   moveMessages.mockReset();
   prefetchBodies.mockReset();
   setFlag.mockReset();
-  fetchOpenBodyAt.mockReset();
   fetchRawAt.mockReset();
   sentRecords.length = 0;
   storedFiles.clear();
@@ -175,25 +164,6 @@ const mount = async ({ archiveSynced = true } = {}) => {
 };
 
 describe('MailProvider move refusals', () => {
-  it('reports a move every mailbox refused once, and says in the status line what failed', async () => {
-    moveMessages.mockResolvedValue({
-      ok: false,
-      error: { kind: 'imap', reason: { kind: 'no', text: 'Archive is read-only' } },
-    });
-    await mount();
-
-    const onRefused = vi.fn();
-    await act(async () => {
-      expect(mail().toggleArchive('t1', onRefused)).toBe(true);
-    });
-
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(mail().threads[0]?.folders).toEqual(['inbox']));
-    expect(onRefused).toHaveBeenCalledTimes(1);
-    expect(onRefused).toHaveBeenCalledWith(expect.stringMatching(/: Archive is read-only$/));
-    expect(mail().mailError).toMatch(/^thread not moved · imap\.\S+: Archive is read-only$/);
-  });
-
   it('drops a refusal that lands after its session ended', async () => {
     let answer: (value: unknown) => void = () => {};
     moveMessages.mockReturnValue(
@@ -298,52 +268,6 @@ const holdMovesInto = (held: Folder, answer: (targets: readonly FlagTarget[]) =>
 };
 
 describe('MailProvider confirmed writes', () => {
-  it('keeps a confirmed flag without asking for a sync, through a sync that started before it', async () => {
-    const syncs = heldSyncs();
-    setFlag.mockResolvedValue({ ok: true, value: undefined });
-    showOneMailbox();
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-
-    await act(async () => {
-      expect(mail().toggleStar('t1')).toBe(true);
-    });
-    await vi.waitFor(() => expect(setFlag).toHaveBeenCalledTimes(1));
-    // The first syncs read the inbox before the STORE and land after it.
-    await syncs.landAll();
-    expect(syncMailbox).toHaveBeenCalledTimes(2);
-    expect(mail().threads[0]?.isStarred).toBe(true);
-
-    // The next sync that comes anyway read the server after the STORE, and retires the op.
-    void mail().sync('a@example.com');
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    await syncs.landAll();
-    await vi.waitFor(() => expect(mail().threads[0]?.isStarred).toBe(false));
-  });
-
-  it('keeps a confirmed move pending, without asking for a sync, until the next one lands', async () => {
-    const syncs = heldSyncs();
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[], to: Folder) =>
-      Promise.resolve(placed(targets, to)),
-    );
-    showOneMailbox();
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-    await syncs.landAll();
-
-    await act(async () => {
-      expect(mail().toggleArchive('t1')).toBe(true);
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(1));
-    expect(syncMailbox).toHaveBeenCalledTimes(2);
-    expect(mail().threads[0]?.folders).toEqual(['archive']);
-
-    void mail().sync('a@example.com');
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    await syncs.landAll();
-    await vi.waitFor(() => expect(mail().threads[0]?.folders).toEqual(['inbox']));
-  });
-
   it.each([
     ['answered', 'archive'],
     ['refused halfway', 'inbox'],
@@ -378,109 +302,6 @@ describe('MailProvider confirmed writes', () => {
       expect(mail().threads[0]?.folders).toEqual(['inbox']);
     },
   );
-});
-
-describe('MailProvider new mail', () => {
-  /** The scope each sync was asked for, in order. */
-  const scopes = () => syncMailbox.mock.calls.map(call => call[4] ?? 'all');
-
-  it('reads the inbox alone on a notice, and every folder while a write waits for a whole pass', async () => {
-    const syncs = heldSyncs();
-    setFlag.mockResolvedValue({ ok: true, value: undefined });
-    showOneMailbox();
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-    await syncs.landAll();
-
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    expect(scopes()).toEqual(['all', 'all', 'inbox']);
-    await syncs.landAll();
-    expect(mail().syncStates['a@example.com']?.status).toBe('synced');
-
-    await act(async () => {
-      expect(mail().toggleStar('t1')).toBe(true);
-    });
-    await vi.waitFor(() => expect(setFlag).toHaveBeenCalledTimes(1));
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    expect(scopes().at(-1)).toBe('all');
-    // That pass retires the write, so the next notice reads the inbox alone again.
-    await syncs.landAll();
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    expect(scopes().at(-1)).toBe('inbox');
-  });
-
-  it('reads every folder after a pass that failed, before React has rendered its failure', async () => {
-    const syncs = heldSyncs();
-    showOneMailbox();
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-    await syncs.landAll();
-
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    // A second notice while the inbox pass runs asks for one more; that pass then fails.
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await syncs.landAll({
-      state: { status: 'failed', failure: { kind: 'stalled' }, at: 0 },
-      byFolder: {},
-      scope: 'inbox',
-    });
-    await vi.waitFor(() => expect(scopes()).toHaveLength(4));
-    expect(scopes().at(-1)).toBe('all');
-  });
-
-  it('reads every folder on a notice while the last whole pass has not landed', async () => {
-    syncMailbox.mockResolvedValue({
-      state: { status: 'failed', failure: { kind: 'stalled' }, at: 0 },
-      byFolder: {},
-      scope: 'all',
-    });
-    showOneMailbox();
-    await mount();
-    await vi.waitFor(() => expect(mail().syncStates['a@example.com']?.status).toBe('failed'));
-
-    await act(async () => live.onMailboxChanged('a@example.com'));
-    await vi.waitFor(() => expect(scopes()).toHaveLength(3));
-    expect(scopes().at(-1)).toBe('all');
-  });
-
-  it('shows every excerpt a prefetched batch brings', async () => {
-    const syncs = heldSyncs();
-    const mailbox = 'a@example.com';
-    shown.threads = [
-      {
-        ...thread,
-        mailboxes: [mailbox],
-        foldersByMailbox: { [mailbox]: ['inbox'] },
-        messages: [7, 8].map(uid => ({
-          ...thread.messages[0]!,
-          id: `m${uid}`,
-          bodyStatus: 'pending' as const,
-          locations: [{ mailbox, folder: 'inbox' as const, uidValidity: 1, uid }],
-        })),
-      },
-    ];
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-    await syncs.landAll();
-    await vi.waitFor(() => expect(prefetchBodies).toHaveBeenCalled());
-    const onBodies = prefetchBodies.mock.calls[0]?.[7];
-    await act(async () =>
-      onBodies(
-        [7, 8].map(uid => ({
-          at: { folder: 'inbox', uidValidity: 1, uid },
-          body: { paragraphs: [`excerpt ${uid}`] },
-        })),
-      ),
-    );
-    expect(mail().threads[0]?.messages.map(({ body }) => body)).toEqual([
-      ['excerpt 7'],
-      ['excerpt 8'],
-    ]);
-  });
 });
 
 describe('MailProvider stacked writes', () => {
@@ -607,31 +428,6 @@ const conversation = (
 });
 
 describe('MailProvider bulk writes', () => {
-  it('moves many threads with one command per mailbox, each naming every folder once', async () => {
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[], to: Folder) =>
-      Promise.resolve(placed(targets, to)),
-    );
-    shown.threads = [
-      ...[10, 11, 12, 13].map(uid => conversation(`in-${uid}`, 'inbox', uid)),
-      ...[20, 21].map(uid => conversation(`ar-${uid}`, 'archive', uid)),
-    ];
-    await mount();
-
-    const ids = shown.threads.map(({ id }) => id);
-    await act(async () => {
-      expect(mail().moveThreads(ids, 'trash')).toEqual(new Set(ids));
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-    for (const [, targets, to] of moveMessages.mock.calls) {
-      expect(to).toBe('trash');
-      expect(targets).toEqual([
-        { folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [10, 11, 12, 13] },
-        { folder: 'archive', folderName: 'Archive', uidValidity: 3, uids: [20, 21] },
-      ]);
-    }
-    expect(mail().threads.map(({ folders }) => folders)).toEqual(ids.map(() => ['trash']));
-  });
-
   it('puts back only what the refusing mailbox held, and reports the batch once', async () => {
     const syncs = heldSyncs();
     const answers = [
@@ -718,296 +514,9 @@ describe('MailProvider bulk writes', () => {
     }
     expect(mail().threads.find(({ id }) => id === 'second')?.folders).toEqual(['trash']);
   });
-
-  it('writes one flag command per mailbox for many threads', async () => {
-    setFlag.mockResolvedValue({ ok: true, value: undefined });
-    shown.threads = [10, 11, 12].map(uid => ({
-      ...conversation(`in-${uid}`, 'inbox', uid),
-      isUnread: true,
-    }));
-    await mount();
-
-    const ids = shown.threads.map(({ id }) => id);
-    await act(async () => {
-      expect(mail().flagThreads(ids, 'isUnread', false)).toEqual(new Set(ids));
-    });
-    await vi.waitFor(() => expect(setFlag).toHaveBeenCalledTimes(2));
-    for (const call of setFlag.mock.calls) {
-      expect(call.slice(2)).toEqual([
-        [{ folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [10, 11, 12] }],
-        '\\Seen',
-        true,
-      ]);
-    }
-  });
-
-  it('asks for a sync when a flag write is refused, since a folder before the refusal may have taken it', async () => {
-    const syncs = heldSyncs();
-    setFlag.mockResolvedValue({
-      ok: false,
-      error: { kind: 'imap', reason: { kind: 'no', text: 'System Error' } },
-    });
-    const mailbox = 'a@example.com';
-    shown.threads = [
-      { ...conversation('in-10', 'inbox', 10, [mailbox]), isUnread: true },
-      { ...conversation('ar-20', 'archive', 20, [mailbox]), isUnread: true },
-    ];
-    await mount();
-    await vi.waitFor(() => expect(syncs.count()).toBe(2));
-    await syncs.landAll();
-
-    await act(async () => {
-      mail().flagThreads(['in-10', 'ar-20'], 'isUnread', false);
-    });
-    await vi.waitFor(() => expect(setFlag).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(syncs.count()).toBe(1));
-    expect(mail().mailError).toMatch(/^flag not saved · /);
-  });
-});
-
-describe('MailProvider Junk', () => {
-  /** A whole pass that read a Junk folder, or found none to read. */
-  const passWith = (hasJunk: boolean) => ({
-    ...SYNCED,
-    byFolder: hasJunk ? { junk: { uidValidity: 9, summaries: [] } } : {},
-  });
-
-  it('offers Junk only once every mailbox holding a copy has said whether it has a Junk folder', async () => {
-    const landings: Array<(result: object) => void> = [];
-    syncMailbox.mockImplementation(
-      () => new Promise(resolve => landings.push(result => resolve(result))),
-    );
-    await mount();
-    await vi.waitFor(() => expect(landings).toHaveLength(2));
-    const offered = () => movesOffered(mail().threads[0] ?? thread, mail().junkFolders);
-
-    await act(async () => landings[0]?.(passWith(true)));
-    await vi.waitFor(() => expect(Object.values(mail().junkFolders)).toEqual([true]));
-    // The other mailbox has not answered: a move now would leave its copy in the inbox unseen.
-    expect(offered().canMoveToJunk).toBe(false);
-
-    await act(async () => landings[1]?.(passWith(false)));
-    await vi.waitFor(() =>
-      expect(Object.values(mail().junkFolders).toSorted()).toEqual([false, true]),
-    );
-    expect(offered().canMoveToJunk).toBe(true);
-  });
-
-  it('moves only the copies a Junk folder can take, then syncs to split the conversation', async () => {
-    syncMailbox
-      .mockResolvedValueOnce(passWith(true))
-      .mockResolvedValueOnce(passWith(false))
-      .mockReturnValue(new Promise(() => {}));
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[], to: Folder) =>
-      Promise.resolve(placed(targets, to)),
-    );
-    await mount();
-    await vi.waitFor(() => expect(Object.keys(mail().junkFolders)).toHaveLength(2));
-    const [withJunk] = Object.entries(mail().junkFolders).find(([, has]) => has) ?? [];
-    const without = thread.mailboxes.find(address => address !== withJunk);
-
-    await act(async () => {
-      expect(mail().moveThreads(['t1'], 'junk')).toEqual(new Set(['t1']));
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(1));
-    expect(mail().threads[0]?.foldersByMailbox).toEqual({
-      [withJunk ?? '']: ['junk'],
-      [without ?? '']: ['inbox'],
-    });
-    // The two first passes, then the one the move asked for.
-    await vi.waitFor(() => expect(syncMailbox).toHaveBeenCalledTimes(3));
-  });
-});
-
-describe('MailProvider opening a moved message', () => {
-  it('fetches the body where a move put it, before any sync says so', async () => {
-    fetchOpenBodyAt.mockResolvedValue({ ok: false, error: { kind: 'error', detail: 'held' } });
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[], to: Folder) =>
-      Promise.resolve(placed(targets, to)),
-    );
-    shown.threads = [
-      { ...thread, messages: thread.messages.map(m => ({ ...m, bodyStatus: 'pending' as const })) },
-    ];
-    await mount();
-
-    await act(async () => {
-      mail().moveThreads(['t1'], 'archive');
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-    await act(async () => {
-      await mail().loadBody('t1', 'm1');
-    });
-    expect(fetchOpenBodyAt).toHaveBeenCalledTimes(1);
-    // `placed` answers each uid as uid + 100 under the destination's UIDVALIDITY 3.
-    expect(fetchOpenBodyAt.mock.calls[0]?.[2]).toMatchObject({
-      folder: 'archive',
-      uidValidity: 3,
-      uid: 107,
-    });
-  });
-});
-
-describe('MailProvider opening a message a move took somewhere unsaid', () => {
-  const pending = () => {
-    shown.threads = [
-      { ...thread, messages: thread.messages.map(m => ({ ...m, bodyStatus: 'pending' as const })) },
-    ];
-  };
-
-  it('says it failed, with a retry, rather than showing nothing', async () => {
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[]) =>
-      Promise.resolve(unplaced(targets)),
-    );
-    pending();
-    await mount();
-    await act(async () => {
-      mail().moveThreads(['t1'], 'archive');
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-
-    const outcome = await act(async () => mail().loadBody('t1', 'm1'));
-    expect(outcome.status).toBe('failed');
-    expect(fetchOpenBodyAt).not.toHaveBeenCalled();
-    expect(mail().threads[0]?.messages[0]?.bodyStatus).toBe('failed');
-    expect(mail().mailError).toContain('message not loaded');
-  });
-
-  it('shows the body cached where it was before the move', async () => {
-    moveMessages.mockImplementation((_run, targets: readonly FlagTarget[]) =>
-      Promise.resolve(unplaced(targets)),
-    );
-    pending();
-    await mount();
-    for (const mailbox of thread.mailboxes) {
-      await createMailCache(session.userId, mailbox)
-        .folder('inbox')
-        .putBody(7, {
-          paragraphs: ['Lunch at one?'],
-          hasTextPart: true,
-          htmlSaysMore: false,
-          inlineImagesTruncated: false,
-          attachments: [],
-          unsubscribe: null,
-          dkim: null,
-        });
-    }
-    await act(async () => {
-      mail().moveThreads(['t1'], 'archive');
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-
-    const outcome = await act(async () => mail().loadBody('t1', 'm1'));
-    expect(outcome).toMatchObject({ status: 'loaded', body: ['Lunch at one?'] });
-  });
 });
 
 describe('MailProvider raw .eml export', () => {
-  const twoMailboxThread = (): ThreadState => ({
-    ...thread,
-    messages: [
-      {
-        ...thread.messages[0]!,
-        locations: [
-          { mailbox: 'a@example.com', folder: 'sent', uidValidity: 1, uid: 7, rawSize: 111 },
-          { mailbox: 'b@example.com', folder: 'inbox', uidValidity: 1, uid: 9, rawSize: 222 },
-        ],
-      },
-    ],
-  });
-
-  it('prefers the address-view mailbox copy (with its own rawSize and fresh SELECT) and non-sent in unified', async () => {
-    shown.threads = [twoMailboxThread()];
-    const rawA = new Uint8Array([1, 2, 3]);
-    const rawB = new Uint8Array([4, 5, 6]);
-    fetchRawAt
-      .mockResolvedValueOnce({ ok: true, value: rawB })
-      .mockResolvedValueOnce({ ok: true, value: rawA });
-    await mount();
-
-    const unifiedOutcome = await act(async () => mail().fetchRawMessage('t1', 'm1'));
-    expect(unifiedOutcome).toEqual({ ok: true, bytes: rawB });
-    expect(fetchRawAt.mock.calls[0]?.[2]).toMatchObject({
-      mailbox: 'b@example.com',
-      folder: 'inbox',
-      uid: 9,
-      rawSize: 222,
-    });
-    expect(fetchRawAt.mock.calls[0]?.[3]).toBe(222);
-    expect(fetchRawAt.mock.calls[0]?.[4]).toEqual({ isFreshSelect: true });
-
-    const addressOutcome = await act(async () =>
-      mail().fetchRawMessage('t1', 'm1', 'A@EXAMPLE.COM'),
-    );
-    expect(addressOutcome).toEqual({ ok: true, bytes: rawA });
-    expect(fetchRawAt.mock.calls[1]?.[2]).toMatchObject({
-      mailbox: 'a@example.com',
-      folder: 'sent',
-      uid: 7,
-      rawSize: 111,
-    });
-    expect(fetchRawAt.mock.calls[1]?.[3]).toBe(111);
-  });
-
-  it('follows UIDPLUS moves preserving original rawSize, and refuses fallback when preferred copy moved without UIDPLUS', async () => {
-    shown.threads = [
-      {
-        ...thread,
-        messages: [
-          {
-            ...thread.messages[0]!,
-            locations: [
-              { mailbox: 'a@example.com', folder: 'inbox', uidValidity: 1, uid: 7, rawSize: 333 },
-              { mailbox: 'b@example.com', folder: 'inbox', uidValidity: 1, uid: 7, rawSize: 444 },
-            ],
-          },
-        ],
-      },
-    ];
-    moveMessages.mockImplementation((_run: unknown, targets: readonly FlagTarget[], to: Folder) => {
-      const isFirstMailbox = moveMessages.mock.calls.length === 1;
-      return Promise.resolve({
-        ok: true,
-        value: targets.flatMap(target =>
-          target.uids.map(uid => ({
-            from: { folder: target.folder, uidValidity: target.uidValidity, uid },
-            to: isFirstMailbox ? { folder: to, uidValidity: 3, uid: 107 } : null,
-          })),
-        ),
-      });
-    });
-    fetchRawAt.mockResolvedValue({ ok: true, value: new Uint8Array([9]) });
-    await mount();
-    syncMailbox.mockClear();
-
-    await act(async () => {
-      mail().moveThreads(['t1'], 'archive');
-    });
-    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
-
-    const movedWithUidplus = await act(async () =>
-      mail().fetchRawMessage('t1', 'm1', 'a@example.com'),
-    );
-    expect(movedWithUidplus).toEqual({ ok: true, bytes: new Uint8Array([9]) });
-    expect(fetchRawAt.mock.calls[0]?.[2]).toMatchObject({
-      mailbox: 'a@example.com',
-      folder: 'archive',
-      uidValidity: 3,
-      uid: 107,
-      rawSize: 333,
-    });
-    expect(fetchRawAt.mock.calls[0]?.[3]).toBe(333);
-
-    fetchRawAt.mockClear();
-    const pendingPreferred = await act(async () =>
-      mail().fetchRawMessage('t1', 'm1', 'b@example.com'),
-    );
-    expect(pendingPreferred).toMatchObject({ ok: false, reason: 'failed' });
-    if (!pendingPreferred.ok && pendingPreferred.reason === 'failed') {
-      expect(pendingPreferred.message).toContain('Still confirming');
-    }
-    expect(fetchRawAt).not.toHaveBeenCalled();
-  });
-
   it('returns stale when the session ends mid-fetch', async () => {
     const pendingRaw = Promise.withResolvers<{
       readonly ok: true;

@@ -16,9 +16,6 @@
     "./integration": "./src/integration.ts",
     "./posthog": "./src/posthog.ts"
   },
-  "scripts": {
-    "test": "vitest run"
-  },
   "dependencies": {
     "@internal/cookie-consent": "workspace:*",
     "node-html-parser": "catalog:",

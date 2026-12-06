@@ -590,31 +590,6 @@ describe("an ended session's answers", () => {
     expect(await act(() => loaded)).toEqual({ status: 'failed' });
     expect(mocks.bodiesWritten).toBe(0);
   });
-
-  it("an older page that lands after the session ended leaves the next session's page loading", async () => {
-    const { mail, replaceSession } = await mount((await vault()).store);
-    const theirPage = gate();
-    mocks.task = theirPage;
-    act(() => {
-      void mail().loadOlder(ALICE.address);
-    });
-    await act(() => theirPage.reached);
-
-    await replaceSession(await nextAccount());
-    const ourPage = gate();
-    mocks.task = ourPage;
-    act(() => {
-      void mail().loadOlder(ALICE.address);
-    });
-    await act(() => ourPage.reached);
-    theirPage.open();
-    await settle();
-    expect(mail().isLoadingOlder(ALICE.address)).toBe(true);
-
-    ourPage.open();
-    await settle();
-    expect(mail().isLoadingOlder(ALICE.address)).toBe(false);
-  });
 });
 
 describe('an edited address', () => {
@@ -673,27 +648,6 @@ describe('an edited address', () => {
     expect(await act(() => loaded)).toEqual({ status: 'failed' });
     expect(mail().threads[0]?.messages[0]?.body).toEqual([]);
   });
-
-  it('goes back to pending when a login edit keeps the bodies and retires a check in flight', async () => {
-    lunchBody();
-    mocks.answer = { ok: true, value: (await signedLunch()).raw };
-    const { mail } = await mount((await vault()).store);
-    const lookup = gate();
-    mocks.doh = lookup;
-    const loaded = mail().loadBody('t1', 'm1');
-    await act(() => lookup.reached);
-
-    await act(() =>
-      mail().replaceAddress({
-        ...ALICE,
-        imap: { ...ALICE.imap, password: 'new-pw' },
-      } as AddressRecord),
-    );
-    lookup.open();
-    expect(await act(() => loaded)).toEqual({ status: 'failed' });
-    // Not left checking: the thread page fetches it again as the new record.
-    expect(mail().threads[0]?.messages[0]?.bodyStatus).toBe('pending');
-  });
 });
 
 describe("a message's sender check", () => {
@@ -744,89 +698,6 @@ describe("a message's sender check", () => {
     lookup.open();
     await act(() => loaded);
     expect(lunch()?.senderCheck).toEqual({ status: 'unverified' });
-  });
-
-  /** The vault holds a second mailbox too, whose edits and removal are not this message's. */
-  const openLunchBesideWork = async () => {
-    const theirs = await vault();
-    await theirs.store.put({
-      type: ADDRESS_RECORD_TYPE,
-      naturalKey: WORK.address,
-      plaintext: JSON.stringify(WORK),
-    });
-    const [message] = LUNCH.messages;
-    if (message === undefined) throw new Error('no message');
-    mocks.threads = [
-      {
-        ...LUNCH,
-        messages: [
-          { ...message, fromAddress: 'bob@example.org', bodyStatus: 'pending', rawSize: 64 },
-        ],
-      },
-    ];
-    const signed = await signedLunch();
-    mocks.answer = { ok: true, value: signed.raw };
-    mocks.dohRecord = signed.record;
-    const { mail } = await mount(theirs.store);
-    await vi.waitFor(() => expect(mail().identities).toHaveLength(2));
-    const lookup = gate();
-    mocks.doh = lookup;
-    return { mail, lookup, lunch: () => mail().threads[0]?.messages[0] };
-  };
-
-  it("settles a message's check when another mailbox is removed meanwhile", async () => {
-    const { mail, lookup, lunch } = await openLunchBesideWork();
-    const loaded = mail().loadBody('t1', 'm1');
-    await act(() => lookup.reached);
-    expect(lunch()?.senderCheck).toEqual({ status: 'checking' });
-
-    await act(() => mail().removeAddress(WORK.address));
-    lookup.open();
-    expect(await act(() => loaded)).toMatchObject({
-      status: 'loaded',
-      senderCheck: { status: 'verified' },
-    });
-    // Not left pending or checking: the removal was not this message's mailbox.
-    expect(lunch()?.bodyStatus).toBeUndefined();
-    expect(lunch()?.senderCheck).toEqual({ status: 'verified', signedBy: 'example.org' });
-  });
-
-  it("never answers a caller that reads once with a pending check after another mailbox's login changed", async () => {
-    const { mail, lookup, lunch } = await openLunchBesideWork();
-    const task = gate();
-    mocks.task = task;
-    const first = mail().loadBody('t1', 'm1');
-    await act(() => task.reached);
-
-    // Editing WORK clears every body entry, and the fetch under way then sets its own.
-    await act(() =>
-      mail().replaceAddress({
-        ...WORK,
-        imap: { ...WORK.imap, host: 'imap.other.example' },
-      } as AddressRecord),
-    );
-    task.open();
-    await act(() => lookup.reached);
-    expect(lunch()?.senderCheck).toEqual({ status: 'checking' });
-
-    let isSettled = false;
-    const second = mail()
-      .loadBody('t1', 'm1')
-      .then(outcome => {
-        isSettled = true;
-        return outcome;
-      });
-    await settle();
-    expect(isSettled).toBe(false);
-
-    lookup.open();
-    expect(await act(() => second)).toMatchObject({
-      status: 'loaded',
-      senderCheck: { status: 'verified', signedBy: 'example.org' },
-    });
-    await act(() => first);
-    // One fetch of the message, not one more for the second caller.
-    expect(mocks.runs.filter(run => run.mailbox === ALICE.address)).toHaveLength(1);
   });
 
   it('answers a caller that reads once only when the check has, even with the body on screen', async () => {

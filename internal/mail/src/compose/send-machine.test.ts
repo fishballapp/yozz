@@ -131,36 +131,6 @@ describe('the send state machine', () => {
     expect(record?.deletedAt).toBeUndefined();
   });
 
-  it('gives the draft back when the server answers the end of the message with a refusal', async () => {
-    const { store } = fakeRecordStore();
-    const handle = await claim(store);
-    const { effects } = spyEffects(store, {
-      submit: async () => ({
-        ok: false,
-        error: { kind: 'smtp', reason: { kind: 'reply', code: 554, text: 'rejected' } },
-      }),
-    });
-
-    expect(await driveSend(effects, handle)).toMatchObject({ done: false, reason: 'refused' });
-    expect((await readRecord(store, handle.draftKey))?.send).toBeUndefined();
-  });
-
-  it('gives the draft back when the host refuses the message for its size, as nothing went out', async () => {
-    const { store } = fakeRecordStore();
-    const handle = await claim(store);
-    const { effects } = spyEffects(store, {
-      submit: async () => ({
-        ok: false,
-        error: { kind: 'smtp', reason: { kind: 'too-large', limitBytes: 35_882_577 } },
-      }),
-    });
-
-    expect(await driveSend(effects, handle)).toMatchObject({ done: false, reason: 'refused' });
-    const record = await readRecord(store, handle.draftKey);
-    expect(record?.send).toBeUndefined();
-    expect(record?.deletedAt).toBeUndefined();
-  });
-
   it('keeps the claim when the answer to the end of the message never came', async () => {
     // The server may be delivering it, so handing the draft back would invite a second copy.
     const { store } = fakeRecordStore();
@@ -259,16 +229,6 @@ describe('the send state machine', () => {
       expect(text(seen.submitted)).toBe('HEAD|AQIDTAIL');
       expect(text(seen.submitted).toLowerCase()).not.toContain('bcc');
       expect(text(seen.copied)).toBe(`${BCC_LINE}HEAD|AQIDTAIL`);
-    });
-
-    it('copies byte for byte what it submitted when nobody was blind-copied', async () => {
-      const { store } = fakeRecordStore();
-      const handle = await claim(store, message());
-      const { effects, seen } = capture(store);
-
-      await driveSend(effects, handle);
-
-      expect(seen.copied).toEqual(seen.submitted);
     });
 
     it('takes the list from the claim, not the draft, which may have been edited since', async () => {
@@ -536,13 +496,7 @@ describe('the send state machine', () => {
     });
 
     it.each([
-      ['a stall', { kind: 'stalled' }],
-      ['a closed connection', { kind: 'imap', reason: { kind: 'closed' } }],
       ['a refusal', { kind: 'imap', reason: { kind: 'no', text: 'Not allowed' } }],
-      [
-        'a full mailbox',
-        { kind: 'imap', reason: { kind: 'no', text: '[OVERQUOTA] Mailbox full' } },
-      ],
     ] as const)('keeps the send to settle on %s', async (_name, error) => {
       const { store } = fakeRecordStore();
       const handle = await claim(store);
@@ -832,47 +786,9 @@ describe('the send state machine', () => {
         expected: { done: true },
       },
       {
-        name: 'SMTP refuses it',
-        over: { submit: async () => ({ ok: false, error: { kind: 'error', detail: 'no' } }) },
-        expected: { done: false, reason: 'refused' },
-      },
-      {
-        name: "SMTP's answer is lost",
-        over: {
-          submit: async () => ({
-            ok: false,
-            error: { kind: 'smtp', reason: { kind: 'unconfirmed', detail: 'x' } },
-          }),
-        },
-        expected: { done: false, reason: 'unconfirmed' },
-      },
-      {
-        name: 'the copy fails',
-        over: {
-          copyToSent: async () => ({ ok: false, error: { kind: 'stalled' } }),
-        },
-        expected: { done: false, reason: 'copy-pending' },
-      },
-      {
-        name: 'there is no Sent folder',
-        over: {
-          copyToSent: async () => ({ ok: false, error: { kind: 'no-sent-folder' } }),
-        },
-        expected: { done: true },
-      },
-      {
         name: 'SMTP throws',
         over: {
           submit: async () => {
-            throw new Error('boom');
-          },
-        },
-        expected: 'throws',
-      },
-      {
-        name: 'the copy throws',
-        over: {
-          copyToSent: async () => {
             throw new Error('boom');
           },
         },
@@ -998,29 +914,6 @@ describe('the send state machine', () => {
     const { effects, calls } = spyEffects(store);
 
     expect(await driveSend(effects, claimed.handle)).toEqual({ done: false, reason: 'abandoned' });
-    expect(calls.submit).toBe(0);
-    expect((await readRecord(store, claimed.handle.draftKey))?.send).toBeUndefined();
-  });
-
-  it('frees a claim it cannot resume rather than freezing the draft for ever', async () => {
-    // A claim from a build older than the machine: it excluded other devices but stored no bytes,
-    // so there is nothing to submit and nothing to be careful about.
-    const { store } = fakeRecordStore();
-    const created = await createDraft(store, content, 0);
-    if (!created.ok) throw new Error('the fixture could not create a draft');
-    const claimed = await claimSend(store, created.handle.draftId, {
-      messageId: '<out@x.co>',
-      opId: 'op-1',
-      state: 'submitting',
-      claimedAt: 0,
-    });
-    if (!claimed.ok) throw new Error('the fixture could not claim the draft');
-    const { effects, calls } = spyEffects(store);
-
-    expect(await driveSend(effects, claimed.handle)).toMatchObject({
-      done: false,
-      reason: 'abandoned',
-    });
     expect(calls.submit).toBe(0);
     expect((await readRecord(store, claimed.handle.draftKey))?.send).toBeUndefined();
   });

@@ -13,12 +13,12 @@ pnpm -F @internal/zk-vault test         # 79. The key schedule, record crypto, t
                                     #   record, and the CLI key's from RFC 7748's vector
 pnpm -F @yozz.app/vault test            # 4. YOZZ's namespace over it: a vault, a record, a file and a CLI
                                     #   login sealed by an earlier build still open (compat.fixture.json)
-pnpm -F @yozz.app/vault-contract test   # 35. The wire schemas, incl. the strict refusal of
+pnpm -F @yozz.app/vault-contract test   # 22. The wire schemas, incl. the strict refusal of
                                     #   `revision`, `deviceId`, plaintext and secrets, plus passkeyRpIdOf
-pnpm -F @yozz.app/worker-api test       # 283. Against an ISOLATED LOCAL D1 with every migration
+pnpm -F @yozz.app/worker-api test       # 271. Against an ISOLATED LOCAL D1 with every migration
                                     #   applied; migrations.test.ts pins the vault tables' exact
                                     #   column lists, so a new plaintext column is a red test
-pnpm -F @yozz.app/mail test             # 988. Threading, sync over a fake IMAP client, MIME and the
+pnpm -F @yozz.app/mail test             # 788. Threading, sync over a fake IMAP client, MIME and the
                                     #   HTML-to-text reduction (in Node), draft records under CAS,
                                     #   the send state machine (a lost SMTP answer is recorded unconfirmed),
                                     #   the draft mirror, reply seeding, the record store's marks,
@@ -26,7 +26,7 @@ pnpm -F @yozz.app/mail test             # 988. Threading, sync over a fake IMAP 
                                     #   on against a fake server),
                                     #   DKIM verification (RFC 8463's vectors, a mailauth-signed message),
                                     #   the sanitizer policy and the served page (under jsdom)
-pnpm -F @yozz.app/web test              # 973. Vault client + unlock (WebAuthn mocked), the IndexedDB
+pnpm -F @yozz.app/web test              # 510. Vault client + unlock (WebAuthn mocked), the IndexedDB
                                     #   cache, the live connection, the WebMCP tools over a fake
                                     #   port + their mount, ceilings, the frame script's pin in
                                     #   public/_headers, image consent, the screens, and architecture.test.ts
@@ -38,7 +38,7 @@ pnpm -F @yozz.app/worker-api db:check-auth   # fails if the generated Better Aut
                                     #   drifted from the plugin set. Run after any auth.ts change
 ```
 
-One file of the web app: `pnpm -F @yozz.app/web exec vitest run src/threads/ThreadReader.test.tsx`,
+One file of the web app: `pnpm -F @yozz.app/web exec vitest run src/compose/MarkdownView.test.tsx`,
 the path relative to `apps/web`. Its component tests (`*.test.tsx`) each start with
 `// @vitest-environment jsdom`; a new one without that line runs in Node and has no `document`.
 

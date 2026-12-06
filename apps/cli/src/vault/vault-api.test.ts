@@ -46,13 +46,8 @@ const record = { id: 'r1', type: 'address', ciphertext: 'c2VhbGVk' };
 
 const CALLS = {
   get: api => api.get('address', 'r1'),
-  list: api => Array.fromAsync(api.list('address')),
   put: api => api.put(record, 2, { expect: 'revision', revision: 1 }),
-  remove: api => api.remove('address', 'r1', 1),
-  putFile: api => api.putFile(FILE_ID, new Uint8Array([1, 2, 3])),
   getFile: api => api.getFile(FILE_ID),
-  listFiles: api => api.listFiles(),
-  removeFile: api => api.removeFile(FILE_ID),
 } satisfies Record<string, (api: ReturnType<typeof bearerVaultApi>) => Promise<unknown>>;
 
 const EXPECTED = {

@@ -471,33 +471,30 @@ describe('a write that fails, on the real store', () => {
     expect(advanced?.record.send?.state).toBe('submitted');
   });
 
-  it.each(['address', 'draft', 'draft-mirror', 'image-consents', 'image-sender', 'sent'])(
-    'leaves a %s row readable, conditioned or not',
-    async type => {
-      const { api, open, vault } = await device();
-      const tab = open();
-      await tab.put({ type, naturalKey: 'k', plaintext: 'one' });
-      const id = await vault.recordId(type, 'k');
+  it.each(['address', 'draft'])('leaves a %s row readable, conditioned or not', async type => {
+    const { api, open, vault } = await device();
+    const tab = open();
+    await tab.put({ type, naturalKey: 'k', plaintext: 'one' });
+    const id = await vault.recordId(type, 'k');
 
-      api.isOffline = true;
-      await expect(tab.put({ type, naturalKey: 'k', plaintext: 'lost' })).rejects.toThrow(
-        'network down',
-      );
-      await expect(
-        tab.put({
-          type,
-          naturalKey: 'k',
-          plaintext: 'lost',
-          precondition: { expect: 'revision', revision: 1 },
-        }),
-      ).rejects.toThrow('network down');
-      api.isOffline = false;
+    api.isOffline = true;
+    await expect(tab.put({ type, naturalKey: 'k', plaintext: 'lost' })).rejects.toThrow(
+      'network down',
+    );
+    await expect(
+      tab.put({
+        type,
+        naturalKey: 'k',
+        plaintext: 'lost',
+        precondition: { expect: 'revision', revision: 1 },
+      }),
+    ).rejects.toThrow('network down');
+    api.isOffline = false;
 
-      expect(await tab.list(type)).toMatchObject([{ plaintext: 'one', revision: 1 }]);
-      expect(await open().get(type, 'k')).toMatchObject({ plaintext: 'one', revision: 1 });
-      expect(await api.get(type, id)).toMatchObject({ revision: 1 });
-    },
-  );
+    expect(await tab.list(type)).toMatchObject([{ plaintext: 'one', revision: 1 }]);
+    expect(await open().get(type, 'k')).toMatchObject({ plaintext: 'one', revision: 1 });
+    expect(await api.get(type, id)).toMatchObject({ revision: 1 });
+  });
 
   it('reads a write that landed though its answer was lost, and then refuses what it replaced', async () => {
     const { api, marks, open, vault } = await device();

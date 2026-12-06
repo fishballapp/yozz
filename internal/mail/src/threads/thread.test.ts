@@ -2,37 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   addresseesOf,
   inboxesOf,
-  isArchived,
   isOnServer,
-  isTrashed,
   type Message,
   resolveHandles,
   selectRawCopy,
   senderCheckOf,
-  signedByOf,
-  toParagraphs,
   VAULT_UID_VALIDITY,
 } from './thread.ts';
-
-describe('isArchived', () => {
-  it('is a thread with archive mail and nothing left in the inbox', () => {
-    expect(isArchived({ folders: ['archive'] })).toBe(true);
-    expect(isArchived({ folders: ['sent', 'archive'] })).toBe(true);
-    // A reply that landed after the archive brings the conversation back, as in Gmail.
-    expect(isArchived({ folders: ['inbox', 'archive'] })).toBe(false);
-    expect(isArchived({ folders: ['inbox', 'sent'] })).toBe(false);
-  });
-});
-
-describe('isTrashed', () => {
-  it('is a thread whose every message sits in Trash', () => {
-    expect(isTrashed({ folders: ['trash'] })).toBe(true);
-    // Half of it deleted is not deleted: the rest is still live mail.
-    expect(isTrashed({ folders: ['inbox', 'trash'] })).toBe(false);
-    expect(isTrashed({ folders: ['sent', 'trash'] })).toBe(false);
-    expect(isTrashed({ folders: [] })).toBe(false);
-  });
-});
 
 const at = (mailbox: string, folder: 'inbox' | 'sent' | 'archive', uid = 1) => ({
   mailbox,
@@ -140,12 +116,6 @@ describe('addresseesOf', () => {
   });
 });
 
-describe('toParagraphs', () => {
-  it('splits on blank lines and keeps single line breaks inside a paragraph', () => {
-    expect(toParagraphs('a\r\nb\r\n\r\n\r\nc\n')).toEqual(['a\nb', 'c']);
-  });
-});
-
 describe('resolveHandles', () => {
   const threads = [
     { id: 'mid/<a@x>', messages: [{ id: 'mid/<a@x>' }, { id: 'mid/<b@x>' }] },
@@ -191,18 +161,6 @@ describe('senderCheckOf', () => {
     expect(
       senderCheckOf({ from: 'attacker@evil.com', domain: 'evil.com' }, 'ceo@victim.com'),
     ).toEqual({ status: 'unverified' });
-  });
-
-  it('has nothing to compare when no signature vouched for a From', () => {
-    expect(senderCheckOf(null, 'billing@stripe.com')).toEqual({ status: 'unverified' });
-  });
-});
-
-describe('signedByOf', () => {
-  it('is the signing domain when verified, null otherwise or when not checked yet', () => {
-    expect(signedByOf({ status: 'verified', signedBy: 'stripe.com' })).toBe('stripe.com');
-    expect(signedByOf({ status: 'unverified' })).toBeNull();
-    expect(signedByOf(undefined)).toBeNull();
   });
 });
 

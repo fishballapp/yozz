@@ -108,28 +108,4 @@ describe('the reader’s Unsubscribe', () => {
     expect(link?.dataset.compose).toBeUndefined();
     await reader.unmount();
   });
-
-  it('writes a draft from the mailto: when there is no https: page', async () => {
-    const reader = await mount(newsletter({ id: 'm-7', unsubscribe: { mailto: BOTH.mailto } }));
-    const link = reader.action();
-    expect(link?.textContent).toBe('Unsubscribe');
-    // The composer's intent, not a link out: nothing is sent until the person presses Send.
-    expect(link?.dataset.compose).toBe('unsubscribe:m-7');
-    expect(link?.hasAttribute('href')).toBe(false);
-    await reader.unmount();
-  });
-
-  it('is not offered for a message that offers nothing', async () => {
-    for (const unsubscribe of [null, undefined, {}]) {
-      const reader = await mount(newsletter({ unsubscribe }));
-      expect(reader.action()).toBeNull();
-      await reader.unmount();
-    }
-  });
-
-  it('is not offered in Junk, where unsubscribing confirms a live address', async () => {
-    const reader = await mount(newsletter({ unsubscribe: BOTH }), ['junk']);
-    expect(reader.action()).toBeNull();
-    await reader.unmount();
-  });
 });

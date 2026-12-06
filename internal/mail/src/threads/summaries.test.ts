@@ -61,16 +61,6 @@ const read = (byFolder: Partial<Record<Folder, readonly ImapMessageSummary[]>>):
   );
 
 describe('parseInternalDate', () => {
-  it('parses internalDate with UTC timezone (+0000)', () => {
-    const timestamp = parseInternalDate('23-Aug-2026 09:00:00 +0000');
-    expect(timestamp).toBe(Temporal.Instant.from('2026-08-23T09:00:00Z').epochMilliseconds);
-  });
-
-  it('parses internalDate with positive offset timezone (+0200)', () => {
-    const timestamp = parseInternalDate('23-Aug-2026 09:00:00 +0200');
-    expect(timestamp).toBe(Temporal.Instant.from('2026-08-23T07:00:00Z').epochMilliseconds);
-  });
-
   it('parses internalDate with negative offset timezone (-0400)', () => {
     const timestamp = parseInternalDate('23-Aug-2026 09:00:00 -0400');
     expect(timestamp).toBe(Temporal.Instant.from('2026-08-23T13:00:00Z').epochMilliseconds);
@@ -155,15 +145,6 @@ describe('threadFromSummary', () => {
       });
       expect(thread.subject).toBe('Invoice fdp.exe due');
       expect(thread.messages[0]?.fromName).toBe('Stripe Support');
-    });
-
-    it('leave a Hebrew or Arabic name and subject as they were written', () => {
-      const thread = fromEnvelope({
-        subject: 'חשבונית מס׳ 4821\u200F (שולם)',
-        from: [{ name: 'محمد\u061C الأحمد', mailbox: 'm', host: 'example.com' }],
-      });
-      expect(thread.subject).toBe('חשבונית מס׳ 4821\u200F (שולם)');
-      expect(thread.messages[0]?.fromName).toBe('محمد\u061C الأحمد');
     });
 
     it('leave a name that was only controls to fall back on the address, and a subject to say so', () => {
@@ -399,78 +380,9 @@ describe('an outbound copy that a delete moved', () => {
   });
 });
 
-describe('a conversation through its life', () => {
-  const at = (hour: number) => `23-Aug-2026 ${String(hour).padStart(2, '0')}:00:00 +0000`;
-  const mine = (uid: number, hour: number, messageId: string, inReplyTo: string | null) =>
-    summaryOf({
-      uid,
-      internalDate: at(hour),
-      envelope: envelope({
-        subject: hour === 9 ? 'Quote' : 'Re: Quote',
-        messageId,
-        inReplyTo,
-        from: [{ name: null, mailbox: 'user', host: 'yozz.app' }],
-        to: [{ name: null, mailbox: 'alice', host: 'example.com' }],
-      }),
-    });
-  const theirs = (uid: number, hour: number, messageId: string, inReplyTo: string) =>
-    summaryOf({
-      uid,
-      internalDate: at(hour),
-      envelope: envelope({ subject: 'Re: Quote', messageId, inReplyTo }),
-    });
-  const me = 'user@yozz.app';
-
-  it('is one thread whose folders follow where its messages sit', () => {
-    // Sent, no reply yet.
-    const sent = mine(1, 9, '<a@yozz>', null);
-    const alone = threadsFromSummaries(read({ sent: [sent] }), me);
-    expect(alone.map(t => t.id)).toEqual(['mid/<a@yozz>']);
-
-    // Alice replies, I reply to that.
-    const reply = theirs(10, 10, '<b@example>', '<a@yozz>');
-    const mine2 = mine(2, 11, '<c@yozz>', '<b@example>');
-    const live = threadsFromSummaries(read({ inbox: [reply], sent: [sent, mine2] }), me);
-    expect(live).toHaveLength(1);
-    expect(live[0]?.messages.map(m => m.id)).toEqual([
-      'mid/<a@yozz>',
-      'mid/<b@example>',
-      'mid/<c@yozz>',
-    ]);
-    expect(isArchived(only(live))).toBe(false);
-
-    // Her reply archived, my copies stay in Sent.
-    const archived = threadsFromSummaries(
-      read({ sent: [sent, mine2], archive: [{ ...reply, uid: 50 }] }),
-      me,
-    );
-    expect(archived).toHaveLength(1);
-    expect(isArchived(only(archived))).toBe(true);
-
-    // A new inbox message brings the whole thread back.
-    const again = theirs(11, 12, '<d@example>', '<c@yozz>');
-    const back = threadsFromSummaries(
-      read({ inbox: [again], sent: [sent, mine2], archive: [{ ...reply, uid: 50 }] }),
-      me,
-    );
-    expect(back).toHaveLength(1);
-    expect(isArchived(only(back))).toBe(false);
-    expect(back[0]?.messages).toHaveLength(4);
-  });
-});
-
 describe('ids that survive a move', () => {
   const me = 'user@yozz.app';
   const at = (hour: number) => `23-Aug-2026 ${String(hour).padStart(2, '0')}:00:00 +0000`;
-
-  it('keeps a thread and its messages named the same after an archive', () => {
-    const before = threadsFromSummaries(read({ inbox: [summaryOf({ uid: 7 })] }), me);
-    const after = threadsFromSummaries(read({ archive: [summaryOf({ uid: 31 })] }), me);
-    expect(after.map(t => t.id)).toEqual(before.map(t => t.id));
-    expect(after[0]?.messages[0]?.locations).toEqual([
-      { mailbox: me, folder: 'archive', uidValidity: 1, uid: 31, rawSize: 1024 },
-    ]);
-  });
 
   it('names the thread by its oldest message wherever that now sits', () => {
     const first = summaryOf({

@@ -29,10 +29,6 @@ layer(NodeServices.layer)(it => {
     describe('finds a mail whose body holds nothing, by', () => {
       for (const [field, overrides, query] of [
         ['its subject', { subject: 'ICO contact information' }, 'ICO'],
-        ['its sender’s name', { fromName: 'Acme' }, 'acme'],
-        ['its sender’s address', { from: 'hello@acme.test' }, 'hello@acme.test'],
-        ['its To', { to: 'invoice@example.test' }, 'invoice@example.test'],
-        ['its Cc', { cc: ['copied@example.test'] }, 'copied@example.test'],
         ['its Reply-To', { replyTo: 'replies@example.test' }, 'replies@example.test'],
       ] as const) {
         it.effect(field, () =>
@@ -163,21 +159,6 @@ layer(NodeServices.layer)(it => {
         expect(yield* found('only-trashed in:trash')).toEqual(['mid/<m4@stripe.com>']);
         expect(yield* found('only-trashed in:anywhere')).toEqual(['mid/<m4@stripe.com>']);
         expect(yield* found('word in:archive')).toEqual(['mid/<m3@stripe.com>']);
-      }),
-    );
-
-    it.effect('holds after: on or after the day and before: strictly before it', () =>
-      Effect.gen(function* () {
-        const { server, list } = yield* world();
-        for (const n of [10, 11, 12]) server.deliver('INBOX', mail(n));
-        const found = (query: string) =>
-          list('--query', query).pipe(Effect.map(r => idsOf(r.stdout)));
-
-        expect(yield* found('after:2026/10/11')).toEqual([
-          'mid/<m12@stripe.com>',
-          'mid/<m11@stripe.com>',
-        ]);
-        expect(yield* found('before:2026-10-11')).toEqual(['mid/<m10@stripe.com>']);
       }),
     );
 

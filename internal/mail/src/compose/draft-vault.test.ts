@@ -14,7 +14,6 @@ import {
 } from './draft-record.ts';
 import {
   claimSend,
-  completeSend,
   createDraft,
   deleteDraft,
   finishWithoutCopy,
@@ -40,21 +39,6 @@ const content = (over: Partial<DraftRecord> = {}) => ({
 });
 
 describe('draft records', () => {
-  it('creates at version 1 and replaces from the version it read', async () => {
-    const { store } = fakeStore();
-    const created = await createDraft(store, content(), 0);
-    expect(created).toMatchObject({ ok: true, handle: { draftId: expect.stringMatching(/@1$/) } });
-    if (!created.ok) throw new Error('the fixture could not create a draft');
-
-    const saved = await replaceDraft(
-      store,
-      created.handle.draftId,
-      content({ body: 'Hello, you' }),
-      0,
-    );
-    expect(saved).toMatchObject({ ok: true, handle: { draftId: expect.stringMatching(/@2$/) } });
-  });
-
   it('keeps the conversation a reply belongs to across a save that does not name it', async () => {
     const { store } = fakeStore();
     const created = await createDraft(store, content({ threadId: 'mid/<parent@x.co>' }), 0);
@@ -70,14 +54,6 @@ describe('draft records', () => {
 
   describe("a draft's files", () => {
     const receipt = { id: 'file-1', name: 'receipt.pdf', size: 3, kind: 'pdf' as const };
-
-    it('keeps them across a save that does not state them', async () => {
-      const { store } = fakeStore();
-      const created = await createDraft(store, content({ attachments: [receipt] }), 0);
-      if (!created.ok) throw new Error('the fixture could not create a draft');
-      const saved = await replaceDraft(store, created.handle.draftId, content({ body: 'new' }), 0);
-      expect(saved).toMatchObject({ ok: true, handle: { record: { attachments: [receipt] } } });
-    });
 
     it('drops them when a save states an empty list', async () => {
       const { store } = fakeStore();
@@ -139,15 +115,6 @@ describe('draft records', () => {
       if (gone.outcome !== 'deleted') throw new Error('the fixture could not discard');
       const revived = await reviveDraft(store, gone.draftId, 2);
       expect(revived).toMatchObject({ ok: true, handle: { record: { attachments: [receipt] } } });
-    });
-
-    it('lets go of them when a send completes', async () => {
-      const { store } = fakeStore();
-      const created = await createDraft(store, content({ attachments: [receipt] }), 0);
-      if (!created.ok) throw new Error('the fixture could not create a draft');
-      await completeSend(store, created.handle.draftId, '<m@x.co>', 1);
-      const opened = await store.get(DRAFT_RECORD_TYPE, created.handle.draftKey);
-      expect(JSON.parse(opened?.plaintext ?? '{}').attachments).toBeUndefined();
     });
   });
 

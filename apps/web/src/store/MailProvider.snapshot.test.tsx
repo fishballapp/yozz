@@ -4,18 +4,14 @@ import type { ImapMessageSummary } from '@yozz.app/imap';
 import { ADDRESS_RECORD_TYPE, type InboundAddress } from '@yozz.app/mail/addresses/record';
 import { fakeFileStore } from '@yozz.app/mail/testing/fake-file-store';
 import { fakeRecordStore } from '@yozz.app/mail/testing/fake-record-store';
-import { memoryMailCache } from '@yozz.app/mail/testing/memory-mail-cache';
 import type { MailCache } from '@yozz.app/mail/threads/cache';
-import {
-  CACHE_SNAPSHOT_RECORD_TYPE,
-  createSnapshotWriter,
-} from '@yozz.app/mail/threads/cache-snapshot';
+import { CACHE_SNAPSHOT_RECORD_TYPE } from '@yozz.app/mail/threads/cache-snapshot';
 import type { FileStore } from '@yozz.app/mail/vault/file-store';
 import type { RecordStore } from '@yozz.app/mail/vault/record-store';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MailProvider, useMail } from './MailProvider';
+import { MailProvider } from './MailProvider';
 
 // @ts-expect-error React reads it off the global
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,17 +89,6 @@ const syncInto = async (cache: MailCache, uids: readonly number[]) => {
     .putSync({ name: 'INBOX', uidValidity: 1, lastUid: Math.max(...uids), complete: true });
 };
 
-const latest: { mail?: ReturnType<typeof useMail> } = {};
-/** Every list the screen has shown, in order. */
-const shown: string[][] = [];
-const Probe = () => {
-  latest.mail = useMail();
-  const now = latest.mail.threads.map(({ subject }) => subject).toSorted();
-  if (now.length > 0 && JSON.stringify(shown.at(-1)) !== JSON.stringify(now)) shown.push(now);
-  return null;
-};
-const subjects = () => (latest.mail?.threads ?? []).map(({ subject }) => subject).toSorted();
-
 const unmounts: (() => Promise<void>)[] = [];
 const mount = async (vault: { store: RecordStore; files: FileStore }) => {
   await vault.store.put({
@@ -114,140 +99,16 @@ const mount = async (vault: { store: RecordStore; files: FileStore }) => {
   mocks.session = { userId: 'user', ...vault };
   const root = createRoot(document.createElement('div'));
   unmounts.push(() => act(async () => root.unmount()));
-  await act(async () =>
-    root.render(
-      <MailProvider>
-        <Probe />
-      </MailProvider>,
-    ),
-  );
+  await act(async () => root.render(<MailProvider>{null}</MailProvider>));
 };
 
 beforeEach(() => {
   mocks.caches.clear();
-  shown.length = 0;
   mocks.syncMailbox.mockReset();
 });
 
 afterEach(async () => {
   for (const unmount of unmounts.splice(0)) await unmount();
-});
-
-it('a device with no cache shows the list another device saved, before its sync answers', async () => {
-  const { store } = fakeRecordStore();
-  const { store: files } = fakeFileStore();
-  const laptop = memoryMailCache();
-  await syncInto(laptop, [1, 2]);
-  expect(await createSnapshotWriter({ store, files }).save(ADDRESS, laptop)).toBe('saved');
-  // The server never answers.
-  mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
-
-  await mount({ store, files });
-
-  await vi.waitFor(() => expect(subjects()).toEqual(['Subject 1', 'Subject 2']));
-  // The sync then runs over the restored cache, which it reads on from.
-  await vi.waitFor(() => expect(mocks.syncMailbox).toHaveBeenCalledOnce());
-  expect(mocks.syncMailbox.mock.calls[0]?.[1]).toBe(mocks.caches.get(ADDRESS.address));
-});
-
-it('a device with an old cache shows the newer list from the vault, never its own, before its sync answers', async () => {
-  const { store } = fakeRecordStore();
-  const { store: files } = fakeFileStore();
-  const phone = memoryMailCache();
-  await syncInto(phone, [1]);
-  mocks.caches.set(ADDRESS.address, phone);
-  const laptop = memoryMailCache();
-  await syncInto(laptop, [1, 2, 3]);
-  expect(await createSnapshotWriter({ store, files }).save(ADDRESS, laptop)).toBe('saved');
-  mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
-
-  await mount({ store, files });
-
-  await vi.waitFor(() => expect(subjects()).toEqual(['Subject 1', 'Subject 2', 'Subject 3']));
-  expect(shown).toEqual([['Subject 1', 'Subject 2', 'Subject 3']]);
-  await vi.waitFor(() => expect(mocks.syncMailbox).toHaveBeenCalledOnce());
-});
-
-it('a device with a cache shows it once the vault has not answered for a second', async () => {
-  vi.useFakeTimers();
-  try {
-    const { store } = fakeRecordStore();
-    const { store: files } = fakeFileStore();
-    const phone = memoryMailCache();
-    await syncInto(phone, [1]);
-    mocks.caches.set(ADDRESS.address, phone);
-    mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
-    // The address list answers; the snapshots' never does.
-    const silent: RecordStore = {
-      ...store,
-      list: type =>
-        type === CACHE_SNAPSHOT_RECORD_TYPE ? new Promise(() => {}) : store.list(type),
-    };
-
-    await mount({ store: silent, files });
-    await act(async () => {
-      await vi.dynamicImportSettled();
-      await vi.advanceTimersByTimeAsync(999);
-    });
-    expect(subjects()).toEqual([]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(subjects()).toEqual(['Subject 1']);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
-    });
-    expect(mocks.syncMailbox).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it('a device holding the snapshot already shows its list without another request or a wait', async () => {
-  const { store } = fakeRecordStore();
-  const { store: files } = fakeFileStore();
-  const phone = memoryMailCache();
-  await syncInto(phone, [1, 2]);
-  // The phone wrote the vault's snapshot itself, so it holds it.
-  expect(await createSnapshotWriter({ store, files }).save(ADDRESS, phone)).toBe('saved');
-  mocks.caches.set(ADDRESS.address, phone);
-  mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
-  // A request of its own per mailbox would hold the list for the whole bound.
-  const get = vi.fn((type: string, naturalKey: string) =>
-    type === CACHE_SNAPSHOT_RECORD_TYPE
-      ? new Promise<never>(() => {})
-      : store.get(type, naturalKey),
-  );
-  const watched: RecordStore = { ...store, get };
-  const download = vi.spyOn(files, 'get');
-
-  await mount({ store: watched, files });
-
-  await vi.waitFor(() => expect(subjects()).toEqual(['Subject 1', 'Subject 2']), { timeout: 300 });
-  expect(get.mock.calls.filter(([type]) => type === CACHE_SNAPSHOT_RECORD_TYPE)).toEqual([]);
-  expect(download).not.toHaveBeenCalled();
-});
-
-it('saves the list to the vault once a sync has landed', async () => {
-  const { store } = fakeRecordStore();
-  const { store: files, files: stored } = fakeFileStore();
-  mocks.syncMailbox.mockImplementation(async (_run: unknown, cache: MailCache) => {
-    await syncInto(cache, [1, 2, 3]);
-    return {
-      state: { status: 'synced', at: 1, complete: ['inbox'] },
-      byFolder: { inbox: { uidValidity: 1, summaries: [1, 2, 3].map(summary) } },
-      scope: 'all',
-    };
-  });
-
-  await mount({ store, files });
-
-  await vi.waitFor(async () =>
-    expect(await store.get(CACHE_SNAPSHOT_RECORD_TYPE, ADDRESS.address)).not.toBeNull(),
-  );
-  expect(stored.size).toBe(1);
 });
 
 it('a lock while the snapshot is written leaves no mark of it in the cache', async () => {

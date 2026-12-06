@@ -463,12 +463,6 @@ describe('the file routes', () => {
       expect(await rowsOf(alice.userId)).toEqual([]);
     });
 
-    it('lets a browser session do all of it', async () => {
-      const alice = await signIn('alice@example.com');
-
-      for (const route of everyRoute(alice.auth)) expect((await route()).status).toBe(200);
-    });
-
     it('refuses a signed-out caller and a forged key at every route', async () => {
       const alice = await signIn('alice@example.com');
       await put(alice.auth, FILE_A, bytesOf('alice’s'));

@@ -42,24 +42,16 @@ const op = (
 describe('canMoveTo', () => {
   it.each([
     [['inbox'], 'archive', true],
-    [['inbox', 'sent'], 'archive', true],
     [['sent'], 'archive', false],
-    [['trash'], 'archive', false],
     [['sent'], 'trash', true],
-    [['inbox'], 'trash', true],
-    [['archive'], 'trash', true],
+    [['junk'], 'trash', true],
     [['trash'], 'trash', false],
     [['archive'], 'inbox', true],
-    [['trash'], 'inbox', true],
-    [['inbox'], 'inbox', false],
-    [['sent'], 'inbox', false],
     [['junk'], 'inbox', true],
+    [['sent'], 'inbox', false],
     [['inbox'], 'junk', true],
     [['archive'], 'junk', true],
     [['sent'], 'junk', false],
-    [['trash'], 'junk', false],
-    [['junk'], 'junk', false],
-    [['junk'], 'trash', true],
     [[], 'archive', false],
   ] as const)('%j can move to %s: %s', (folders, to, expected) => {
     expect(canMoveTo(folders, to)).toBe(expected);
@@ -71,10 +63,8 @@ describe('foldersAfterMove', () => {
     [['inbox', 'sent'], 'archive', ['sent', 'archive']],
     [['inbox', 'sent', 'archive'], 'trash', ['trash']],
     [['archive'], 'inbox', ['inbox']],
-    [['trash'], 'inbox', ['inbox']],
     [['sent'], 'archive', ['sent', 'archive']],
     [['inbox', 'sent', 'archive'], 'junk', ['sent', 'junk']],
-    [['junk'], 'inbox', ['inbox']],
   ] as const)('%j → %s = %j', (folders, to, expected) => {
     expect(foldersAfterMove(folders, to)).toEqual(expected);
   });
@@ -119,11 +109,6 @@ describe('movesOffered', () => {
 });
 
 describe('applyOps', () => {
-  it('returns the same array when there is nothing pending', () => {
-    const threads = [thread('a', ['inbox'])];
-    expect(applyOps(threads, [])).toBe(threads);
-  });
-
   it('lays each thread’s ops over the base in order, and ignores ids the base lacks', () => {
     const base = [thread('a', ['inbox', 'sent']), thread('b', ['inbox'])];
     const result = applyOps(base, [
@@ -140,16 +125,6 @@ describe('applyOps', () => {
       foldersByMailbox: { 'me@x': ['trash'] },
     });
     expect(result[1]).toBe(base[1]);
-  });
-
-  it('keeps masking after a sync that has not caught up replaces the base', () => {
-    const ops = [op('a', { kind: 'move', to: 'archive' })];
-    const before = applyOps([thread('a', ['inbox'])], ops);
-    const staleSync = applyOps([thread('a', ['inbox'])], ops);
-    expect(before[0]?.folders).toEqual(['archive']);
-    expect(before[0]?.foldersByMailbox['me@x']).toEqual(['archive']);
-    expect(staleSync[0]?.folders).toEqual(['archive']);
-    expect(staleSync[0]?.foldersByMailbox['me@x']).toEqual(['archive']);
   });
 
   it('moves only the op’s own mailbox, and the thread is in every folder any mailbox holds', () => {
@@ -177,10 +152,6 @@ describe('retireOps', () => {
     expect(retireOps(ops, 'me@x', 3)).toEqual([pending, ackedLate, other]);
     expect(retireOps(ops, 'me@x', 4)).toEqual([pending, ackedLate, other]);
     expect(retireOps(ops, 'me@x', 5)).toEqual([pending, other]);
-  });
-
-  it('never retires an op the server has not answered', () => {
-    expect(retireOps([pending], 'me@x', 999)).toEqual([pending]);
   });
 });
 

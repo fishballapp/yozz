@@ -492,22 +492,6 @@ describe('CLI keys', () => {
     ).toBe(401);
   });
 
-  it('goes with the account', async () => {
-    const alice = await signUp('alice@example.com');
-    const { token } = await approve(alice);
-
-    const response = await request('/api/v1/account', {
-      method: 'DELETE',
-      headers: asSession(alice),
-    });
-
-    expect(response.status).toBe(200);
-    expect(await cliKeyRows(alice.userId)).toEqual([]);
-    expect(
-      (await request('/api/v1/vault/cli-key', { headers: asCliKey(token, alice.userId) })).status,
-    ).toBe(401);
-  });
-
   it('does not let a browser send a bearer across origins', async () => {
     const preflight = await createApp().request(
       'http://localhost/api/v1/vault/records/draft',

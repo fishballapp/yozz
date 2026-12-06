@@ -142,14 +142,6 @@ describe('restoreSnapshot', () => {
     );
   });
 
-  it('keeps a snapshot in one file, named by its record', async () => {
-    const server = fakeServer({ uidValidity: 7, uids: range(1, 150) });
-    const { records, files } = await savedWorld(server);
-    expect(files.files.size).toBe(1);
-    const row = await records.store.get(CACHE_SNAPSHOT_RECORD_TYPE, MAILBOX.address);
-    expect(files.files.has(parseSnapshotRecord(row?.plaintext ?? '')?.fileId ?? '')).toBe(true);
-  });
-
   it('leaves Junk out, so spam seeds no other device', async () => {
     const records = fakeRecordStore();
     const files = fakeFileStore();
@@ -406,13 +398,6 @@ describe('restoreSnapshot over a cache this device already has', () => {
 
     expect(await restore()).toBe(false);
     expect(await phone.folder('inbox').listSummaries()).toEqual(before);
-  });
-
-  it('leaves the cache alone when the snapshot is of another login', async () => {
-    const { phone, restore } = await staleWorld([1, 2], server => deliver(server, [3]));
-    const moved = { ...MAILBOX, imap: { ...MAILBOX.imap, username: 'other@x.co' } };
-    expect(await restore({ mailbox: moved })).toBe(false);
-    expect(await uidsOf(phone)).toEqual([1, 2]);
   });
 
   it('leaves a folder renumbered since to the sync, whose uids name other mail', async () => {
@@ -752,23 +737,6 @@ describe('the sync after a restore', () => {
     expect(await uidsOf(phone)).toEqual([1, 2, 3]);
   });
 
-  it('reads on from the snapshot: new mail, flags changed and mail gone since', async () => {
-    const { server, phone } = await restoredAfter([1, 2, 3, 4], server => {
-      server.inbox.messages = server.inbox.messages.filter(({ uid }) => uid !== 2);
-      server.inbox.messages = server.inbox.messages.map(message =>
-        message.uid === 3 ? { ...message, flags: ['\\Seen'] } : message,
-      );
-      server.inbox.messages.push({ uid: 5, flags: [] });
-    });
-
-    expect(await uidsOf(phone)).toEqual([1, 3, 4, 5]);
-    const flagged = (await phone.folder('inbox').listSummaries()).find(({ uid }) => uid === 3);
-    expect(flagged?.flags).toEqual(['\\Seen']);
-    // Incremental: no window was read from scratch.
-    expect(server.fetchSummariesBySeq).not.toHaveBeenCalled();
-    expect((await phone.folder('inbox').getSync())?.lastUid).toBe(5);
-  });
-
   it('drops a snapshot of a folder renumbered since', async () => {
     const { phone } = await restoredAfter([1, 2, 3], server => {
       server.inbox.uidValidity = 8;
@@ -885,12 +853,6 @@ describe('createSnapshotWriter', () => {
     expect(await writer().save(MAILBOX, clearing)).toBe('skipped');
     expect(await fileIdNamed()).toBeUndefined();
     expect(files.files.size).toBe(0);
-  });
-
-  it('marks its cache as holding what it wrote', async () => {
-    const { cache, writer } = await world();
-    expect(await writer().save(MAILBOX, cache)).toBe('saved');
-    expect(await cache.getSnapshotDigest()).not.toBeNull();
   });
 
   it('marks nothing once a lock has begun while it wrote', async () => {

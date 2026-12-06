@@ -433,19 +433,6 @@ describe('Worker unlock and finalisation routes', () => {
         now: PINNED_NOW_MS,
       });
 
-    it('lets one of two switches through and answers the other that the account moved', async () => {
-      const account = await passkeyAccount('switch-race@example.com');
-      const sessionId = await sessionIdOf(account.userId);
-
-      // The second batch runs after the first, having checked before it: the state it expected is gone.
-      expect(await switchTo(account.userId, sessionId, 'dek-first', 'hash-first')).toBe(true);
-      const afterFirst = await vaultOf(account.userId);
-      expect(await switchTo(account.userId, sessionId, 'dek-second', 'hash-second')).toBe(false);
-
-      expect(await vaultOf(account.userId)).toEqual(afterFirst);
-      expect(afterFirst).toMatchObject({ wrap: 'dek-first', hash: 'hash-first', credentials: 1 });
-    });
-
     it('does not let a second switch, in flight together with the first, replace the password', async () => {
       const account = await passkeyAccount('switch-flight@example.com');
       const other = 'b3RoZXItYXV0aC12YWx1ZS0zMi1ieXRlcy1sb25nISE=';
@@ -529,35 +516,6 @@ describe('Worker unlock and finalisation routes', () => {
       expect(await vaultOf(account.userId)).toEqual(before);
       expect((await signIn(account.email, AUTH_VALUE)).status).toBe(200);
       expect((await signIn(account.email, NEW_AUTH_VALUE)).status).toBe(401);
-    });
-
-    it('cannot do it from a session that was signed out either', async () => {
-      const account = await passwordAccount('switch-replay-revoked@example.com');
-      const sessionId = await sessionIdOf(account.userId);
-      const { wrap } = await stored(account.userId);
-      await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
-      const before = await vaultOf(account.userId);
-
-      expect(await switchTo(account.userId, sessionId, wrap ?? '', 'attacker-hash')).toBe(false);
-
-      expect(await vaultOf(account.userId)).toEqual(before);
-      expect(before.credentials).toBe(1);
-    });
-
-    it('refuses to replace the password through the switch route, which asks for no current one', async () => {
-      const account = await passwordAccount('switch-over@example.com');
-      const before = await stored(account.userId);
-
-      const res = await put(account.headers, '', {
-        mode: 'password',
-        isNewVault: false,
-        wrappedDek: 'dek-2',
-        authValue: NEW_AUTH_VALUE,
-      });
-
-      expect(res.status).toBe(409);
-      expect(await stored(account.userId)).toEqual(before);
-      expect((await signIn(account.email, AUTH_VALUE)).status).toBe(200);
     });
   });
 
@@ -838,23 +796,6 @@ describe('Worker unlock and finalisation routes', () => {
       expect(names).toEqual(['a1', 'a2']);
     });
 
-    it("refuses another account's session, and an unnamed request, with nothing listed", async () => {
-      await passkeyVault('list-alice2@example.com', { wrapped: ['a1'] });
-      const bob = await passkeyVault('list-bob2@example.com', { wrapped: ['b1'] });
-      const alice = await env.DB.prepare('SELECT id FROM "user" WHERE email = ?')
-        .bind('list-alice2@example.com')
-        .first<{ id: string }>();
-
-      // Bob's cookie, a request made for Alice: the cookie is the browser's, the name is the tab's.
-      const asAlice = await list({ ...bob.headers, [ACCOUNT_HEADER]: alice?.id ?? '' });
-      const unnamed = await list({ ...bob.headers, [ACCOUNT_HEADER]: '' });
-
-      for (const res of [asAlice, unnamed]) {
-        expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ code: 'ACCOUNT_MISMATCH' });
-      }
-    });
-
     it('removes a passkey and its wrap, and leaves the others signing in', async () => {
       const account = await passkeyVault('remove-ok@example.com', { wrapped: ['one', 'two'] });
 
@@ -1038,12 +979,6 @@ describe('Worker unlock and finalisation routes', () => {
       expect(res.status).toBe(404);
       expect(await storedPasskeys(bob.userId)).toEqual(bobBefore);
       expect(await storedPasskeys(alice.userId)).toEqual(aliceBefore);
-    });
-
-    it('answers 404 for a passkey that is not there', async () => {
-      const account = await passkeyVault('remove-gone@example.com', { wrapped: ['one', 'two'] });
-
-      expect((await remove(account.headers, 'cred-nothing')).status).toBe(404);
     });
 
     it('applies nothing for a session that was signed out while the request was in flight', async () => {

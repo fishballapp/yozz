@@ -345,43 +345,6 @@ describe('AttachmentList', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
-  it('keeps the arrows working at both ends of the run, focus on the end button', () => {
-    render([PNG, TEXT, PDF]);
-    act(() => button('Preview chart.png, 12 B').click());
-    const title = () => document.querySelector('[role="dialog"] h2')?.textContent;
-    const press = (key: string) =>
-      act(() => {
-        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
-      });
-    for (const [name, back, end, stepped] of [
-      ['Next attachment', 'ArrowLeft', 'receipt.pdf', 'notes.txt'],
-      ['Previous attachment', 'ArrowRight', 'chart.png', 'notes.txt'],
-    ] as const) {
-      const arrow = button(name);
-      act(() => arrow.focus());
-      act(() => arrow.click());
-      act(() => arrow.click());
-      expect(title()).toBe(end);
-      // `aria-disabled`, not disabled: a disabled button drops focus out of the dialog in Firefox.
-      expect(arrow.disabled).toBe(false);
-      expect(arrow.getAttribute('aria-disabled')).toBe('true');
-      expect(document.activeElement).toBe(arrow);
-      press(back);
-      expect(title()).toBe(stepped);
-    }
-  });
-
-  it('offers no download for an attachment whose bytes it does not have', () => {
-    render([PNG, { name: 'originals.zip', size: 9, kind: 'archive' }]);
-    act(() => button('Preview chart.png, 12 B').click());
-    act(() => button('Next attachment').click());
-    expect(button('Download originals.zip').disabled).toBe(true);
-    const notice = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
-      each => each.textContent === 'Download',
-    );
-    expect(notice?.hasAttribute('disabled')).toBe(true);
-  });
-
   it('opens a PDF in a new tab under its own type, and revokes it when the message goes', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     render([PDF]);

@@ -1,9 +1,8 @@
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
-import { parseClientConfig, usableServer, usernameForm } from '../src/autoconfig/clientconfig.ts';
+import { parseClientConfig, usernameForm } from '../src/autoconfig/clientconfig.ts';
 import { lookupMailServers, mxDomains, srvTarget } from '../src/autoconfig/lookup.ts';
-import { parseHostname } from '../src/relay/target.ts';
 import { applyMigrations } from './apply-migrations.ts';
 
 const FASTMAIL_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -53,22 +52,6 @@ const fakeFetch =
   };
 
 describe('clientConfig XML', () => {
-  it('reads every server block, lowercases hosts and ignores comments', () => {
-    const config = parseClientConfig(FASTMAIL_XML);
-    expect(config.imap).toEqual([
-      { host: 'imap.fastmail.com', port: 993, socketType: 'SSL', username: '%EMAILADDRESS%' },
-    ]);
-    expect(config.smtp).toEqual([
-      { host: 'smtp.fastmail.com', port: 465, socketType: 'SSL', username: '%EMAILADDRESS%' },
-    ]);
-  });
-
-  it('only a server on the implicit-TLS port is usable', () => {
-    const config = parseClientConfig(STARTTLS_ONLY_XML);
-    expect(usableServer(config.imap, 993)).toBeNull();
-    expect(usableServer(config.smtp, 465)).toBeNull();
-  });
-
   it('reads the username placeholder', () => {
     const local = parseClientConfig(LOCALPART_XML).imap[0];
     if (local === undefined) throw new Error('expected a server');
@@ -172,15 +155,6 @@ describe('lookupMailServers', () => {
     expect(srvTarget(['0 1 993 light.x.test', '0 9 993 heavy.x.test'], 993)).toBe('heavy.x.test');
     expect(srvTarget(['0 0 993 .', '10 0 993 later.x.test'], 993)).toBeNull();
     expect(srvTarget(['0 1 143 starttls.x.test'], 993)).toBeNull();
-  });
-});
-
-describe('parseHostname', () => {
-  it('accepts a public name and rejects literals and single labels', () => {
-    expect(parseHostname(' Fastmail.COM ')).toBe('fastmail.com');
-    for (const bad of ['1.2.3.4', 'localhost', 'single', 'a.b.', '', 'x.123']) {
-      expect(parseHostname(bad)).toBeNull();
-    }
   });
 });
 

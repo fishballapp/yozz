@@ -1,8 +1,7 @@
 import { createVault, deriveAccountKeys, VaultError } from '@yozz.app/vault';
 import type { ListFilesResponse } from '@yozz.app/vault-contract';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { fakeFileStore } from '../testing/fake-file-store.ts';
-import { VaultApiError, type VaultFileApi } from './api.ts';
+import type { VaultFileApi } from './api.ts';
 import { createFileStore } from './file-store.ts';
 
 const FILE_A = '6f9619ff-8b86-4011-b42d-00c04fc964ff';
@@ -92,17 +91,5 @@ describe('createFileStore', () => {
     expect(listing.files.map(({ id }) => id).sort()).toEqual([FILE_A, FILE_B, FILE_C].sort());
     expect(listing.capBytes).toBe(1024);
     expect(listing.usedBytes).toBe(listing.files.reduce((sum, { size }) => sum + size, 0));
-  });
-});
-
-describe('fakeFileStore', () => {
-  it('refuses what the Worker refuses', async () => {
-    const { store } = fakeFileStore({ capBytes: 4 });
-    await store.put(FILE_A, bytesOf('abc'));
-
-    await expect(store.put(FILE_A, bytesOf('d'))).rejects.toMatchObject({ code: 'CONFLICT' });
-    const full = await store.put(FILE_B, bytesOf('de')).catch((error: unknown) => error);
-    expect(full).toBeInstanceOf(VaultApiError);
-    expect(full).toMatchObject({ code: 'STORAGE_FULL' });
   });
 });

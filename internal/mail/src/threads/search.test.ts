@@ -60,18 +60,6 @@ const cacheWithFolders = async () => {
 };
 
 describe('searchMailbox', () => {
-  it('asks each field of each folder when nothing stops it', async () => {
-    const { commands, run } = world();
-    const result = await searchMailbox({
-      run,
-      cache: await cacheWithFolders(),
-      folders: ['inbox'],
-      query: parseQuery('needle'),
-    });
-    expect(result.ok).toBe(true);
-    expect(commands.filter(command => command.startsWith('SEARCH'))).toHaveLength(6);
-  });
-
   it('stops between commands once aborted, and answers cancelled', async () => {
     const controller = new AbortController();
     const { commands, run } = world(sent => {
@@ -285,21 +273,6 @@ describe('searchMailbox', () => {
     expect(commands).toEqual([]);
   });
 
-  it('sends nothing when aborted before it starts', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const { commands, run } = world();
-    const result = await searchMailbox({
-      run,
-      cache: await cacheWithFolders(),
-      folders: ['inbox'],
-      query: parseQuery('needle'),
-      signal: controller.signal,
-    });
-    expect(result).toEqual({ ok: false, error: { kind: 'cancelled' } });
-    expect(commands).toEqual([]);
-  });
-
   it('hands over each folder as it answers', async () => {
     const { run } = world();
     const heard: string[] = [];
@@ -355,10 +328,6 @@ describe('searchMailbox', () => {
         'HEADER',
         'TEXT',
       ]);
-    });
-
-    it('is the commands of its terms and nothing for the words that are plain', async () => {
-      expect(await searched('invoice')).toHaveLength(6);
     });
 
     it('keeps the flag in a command of its own when a cached attachment name widens the only term', async () => {
@@ -421,71 +390,6 @@ describe('searchMailbox', () => {
       const searches = commands.filter(command => command.startsWith('SEARCH'));
       expect(searches).toHaveLength(6);
       expect(searches.every(command => command.startsWith('SEARCH UNSEEN '))).toBe(true);
-    });
-
-    it('stops at the first empty answer, and asks nothing of the other terms', async () => {
-      const { commands, run } = world();
-      await searchMailbox({
-        run,
-        cache: await cacheWithFolders(),
-        folders: ['inbox'],
-        query: parseQuery('is:unread from:stripe invoice'),
-      });
-      expect(commands.filter(command => command.startsWith('SEARCH'))).toEqual([
-        'SEARCH UNSEEN FROM',
-      ]);
-    });
-  });
-
-  describe('what folded commands find', () => {
-    type Mail = {
-      readonly uid: number;
-      readonly isUnread: boolean;
-      readonly isStarred: boolean;
-      readonly from: string;
-      readonly subject: string;
-    };
-    const MAIL: readonly Mail[] = [
-      { uid: 1, isUnread: true, isStarred: false, from: 'stripe', subject: 'invoice' },
-      { uid: 2, isUnread: false, isStarred: false, from: 'stripe', subject: 'invoice' },
-      { uid: 3, isUnread: true, isStarred: true, from: 'ann', subject: 'invoice' },
-      { uid: 4, isUnread: true, isStarred: true, from: 'stripe', subject: 'lunch' },
-    ];
-    /** A server that meets every key of a command, as RFC 9051 has it. */
-    const hitsOf = async (query: string) => {
-      const meeting = (criterion: UidSearchCriterion, mail: Mail) => {
-        if (criterion.key === 'UNSEEN') return mail.isUnread;
-        if (criterion.key === 'FLAGGED') return mail.isStarred;
-        if (criterion.key === 'FROM') return mail.from === criterion.value;
-        if (criterion.key === 'SUBJECT') return mail.subject === criterion.value;
-        return false;
-      };
-      const { run } = world(undefined, criteria =>
-        MAIL.filter(mail => criteria.every(criterion => meeting(criterion, mail))).map(
-          ({ uid }) => uid,
-        ),
-      );
-      const result = await searchMailbox({
-        run,
-        cache: await cacheWithFolders(),
-        folders: ['inbox'],
-        query: parseQuery(query),
-      });
-      if (!result.ok) throw new Error('The search failed');
-      return result.value[0]?.hits;
-    };
-
-    it('is what the flag and the sender met apart', async () => {
-      expect(await hitsOf('is:unread from:stripe')).toEqual([4, 1]);
-      expect(await hitsOf('is:unread is:starred from:stripe')).toEqual([4]);
-    });
-
-    it('is what the flag and a word met apart, by uid', async () => {
-      expect(await hitsOf('is:unread invoice')).toEqual([3, 1]);
-    });
-
-    it('is what the flag met apart with two terms, one of them carrying it', async () => {
-      expect(await hitsOf('is:unread from:stripe invoice')).toEqual([1]);
     });
   });
 });

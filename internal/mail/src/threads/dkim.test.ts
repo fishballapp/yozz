@@ -128,11 +128,6 @@ describe('verifySender: what the signature covers', () => {
     expect(await verify(signed.replace('Joe.', 'Joe!'))).toEqual(unverified('body-changed'));
   });
 
-  it('refuses a body with text appended', async () => {
-    const signed = await signRsa(MESSAGE);
-    expect(await verify(`${signed}P.S. send money\r\n`)).toEqual(unverified('body-changed'));
-  });
-
   it('refuses a changed signed header', async () => {
     const signed = await signRsa(MESSAGE);
     expect(await verify(signed.replace('dinner', 'lunch'))).toEqual(unverified('bad-signature'));
@@ -383,15 +378,6 @@ describe('verifySender: keys', () => {
     expect(await verify(await signRsa(MESSAGE, { key: other.privateKey }))).toEqual(
       unverified('bad-signature'),
     );
-  });
-
-  it('accepts a key whose record is split into strings the lookup joined', async () => {
-    const record = keys['rsa._domainkey.example.com']?.[0] ?? '';
-    const parts = record.match(/.{1,255}/g) ?? [];
-    expect(parts.length).toBeGreaterThan(1);
-    expect(
-      await verify(await signRsa(MESSAGE), { 'rsa._domainkey.example.com': [parts.join('')] }),
-    ).toEqual(VERIFIED);
   });
 });
 

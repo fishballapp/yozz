@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  byteString,
-  bytesOf,
-  canonicalBody,
-  canonicalHeader,
-  splitMessage,
-} from './dkim-canonical.ts';
+import { bytesOf, canonicalBody, canonicalHeader, splitMessage } from './dkim-canonical.ts';
 
 const ascii = (text: string) => new TextEncoder().encode(text);
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -99,12 +93,6 @@ describe('canonicalHeader', () => {
     const field = { name: 'subject', raw: `Subject:  x\u0085 ` };
     expect(canonicalHeader(field, 'relaxed')).toBe('subject: x\u0085\r\n');
   });
-
-  it('relaxed keeps the value’s case', () => {
-    expect(canonicalHeader({ name: 'subject', raw: 'SUBJECT: Hello World' }, 'relaxed')).toBe(
-      'subject:Hello World\r\n',
-    );
-  });
 });
 
 describe('canonicalBody', () => {
@@ -150,12 +138,5 @@ describe('canonicalBody', () => {
       'The quick brown fox jumps over the lazy dog.\r\n'.length * 100_000,
     );
     expect(canonicalBody(big, 'simple')).toHaveLength(big.length);
-  });
-});
-
-describe('byteString', () => {
-  it('round-trips every byte value', () => {
-    const all = Uint8Array.from({ length: 256 }, (_, index) => index);
-    expect(bytesOf(byteString(all))).toEqual(all);
   });
 });

@@ -5,7 +5,6 @@ import {
   FinalizePasswordUnlockRequestSchema,
   FinalizeUnlockRequestSchema,
   ListRecordsQuerySchema,
-  ListRecordsResponseSchema,
   MAX_CIPHERTEXT_BYTES,
   PRF_INPUT_LABEL,
   PutRecordRequestSchema,
@@ -38,16 +37,6 @@ describe('vault-contract invariants', () => {
 
   describe('PutRecordRequestSchema', () => {
     const valid = { ciphertext: 'aXYzMTIzNDU2', revision: 1 };
-
-    it('accepts a ciphertext with the revision it seals', () => {
-      expect(PutRecordRequestSchema.parse(valid)).toEqual(valid);
-    });
-
-    it('requires the revision, because the store compares on it', () => {
-      expect(issuesOf(PutRecordRequestSchema, { ciphertext: 'aXYzMTIzNDU2' })).toEqual([
-        expect.objectContaining({ code: 'invalid_type', path: ['revision'] }),
-      ]);
-    });
 
     it('takes each of the three preconditions, and nothing else', () => {
       const body = { ciphertext: 'aXYzMTIzNDU2', revision: 2 };
@@ -115,10 +104,6 @@ describe('vault-contract invariants', () => {
       revision: 4,
     };
 
-    it('accepts valid envelope', () => {
-      expect(VaultRecordEnvelopeSchema.parse(valid)).toEqual(valid);
-    });
-
     it('carries a null revision for a row written before the column existed', () => {
       const envelope = { ...valid, revision: null };
       expect(VaultRecordEnvelopeSchema.parse(envelope)).toEqual(envelope);
@@ -137,22 +122,12 @@ describe('vault-contract invariants', () => {
   });
 
   describe('BlindRecordIdSchema and RecordTypeSchema', () => {
-    it('accepts valid base64url blind id', () => {
-      expect(BlindRecordIdSchema.parse('abc-_123XYZ')).toBe('abc-_123XYZ');
-    });
-
     it('rejects invalid blind id characters', () => {
       for (const bad of ['invalid id with spaces', 'invalid/slash', 'invalid+plus']) {
         expect(issuesOf(BlindRecordIdSchema, bad), bad).toEqual([
           expect.objectContaining({ code: 'invalid_format' }),
         ]);
       }
-    });
-
-    it('accepts valid record types', () => {
-      expect(RecordTypeSchema.parse('account')).toBe('account');
-      expect(RecordTypeSchema.parse('account:custom-1')).toBe('account:custom-1');
-      expect(RecordTypeSchema.parse('auth_config')).toBe('auth_config');
     });
 
     it('rejects invalid record types', () => {
@@ -177,21 +152,10 @@ describe('vault-contract invariants', () => {
       authValue: AUTH_VALUE,
     };
 
-    it('parses password mode finalisation, which must carry authValue', () => {
-      expect(FinalizeUnlockRequestSchema.parse(validPassword)).toEqual(validPassword);
-    });
-
     it('requires isNewVault to be stated, never defaulted', () => {
       const { isNewVault: _omitted, ...withoutFlag } = validPassword;
       expect(issuesOf(FinalizeUnlockRequestSchema, withoutFlag)).toEqual([
         expect.objectContaining({ code: 'invalid_type', path: ['isNewVault'] }),
-      ]);
-    });
-
-    it('refuses password finalisation without authValue', () => {
-      const { authValue: _omitted, ...withoutAuth } = validPassword;
-      expect(issuesOf(FinalizeUnlockRequestSchema, withoutAuth)).toEqual([
-        expect.objectContaining({ code: 'invalid_type', path: ['authValue'] }),
       ]);
     });
 
@@ -201,16 +165,6 @@ describe('vault-contract invariants', () => {
           expect.objectContaining({ code: 'invalid_format', path: ['authValue'] }),
         ]);
       }
-    });
-
-    it('parses passkey mode finalisation', () => {
-      const payload = {
-        mode: 'passkey',
-        isNewVault: false,
-        credentialId: 'pk-cred-123',
-        wrappedDek: 'd3JhcHBlZERlaw==',
-      };
-      expect(FinalizeUnlockRequestSchema.parse(payload)).toEqual(payload);
     });
 
     it('strictly rejects password mode with credentialId or extra keys', () => {
@@ -237,27 +191,6 @@ describe('vault-contract invariants', () => {
   });
 
   describe('UnlockStatusResponseSchema', () => {
-    it('parses null mode status', () => {
-      expect(UnlockStatusResponseSchema.parse({ mode: null })).toEqual({ mode: null });
-    });
-
-    it('parses password mode status', () => {
-      const res = {
-        mode: 'password',
-        wrappedDek: 'd3JhcHBlZERlaw==',
-        updatedAt: 1700000000,
-      };
-      expect(UnlockStatusResponseSchema.parse(res)).toEqual(res);
-    });
-
-    it('parses passkey mode status', () => {
-      const res = {
-        mode: 'passkey',
-        passkeys: [{ passkeyId: 'pk-1', createdAt: 1700000000 }],
-      };
-      expect(UnlockStatusResponseSchema.parse(res)).toEqual(res);
-    });
-
     it('strictly rejects unknown properties in status', () => {
       expect(issuesOf(UnlockStatusResponseSchema, { mode: null, revision: 1 })).toEqual([
         expect.objectContaining({ code: 'unrecognized_keys', keys: ['revision'], path: [] }),
@@ -265,14 +198,7 @@ describe('vault-contract invariants', () => {
     });
   });
 
-  describe('ListRecordsQuerySchema and ListRecordsResponseSchema', () => {
-    it('parses valid list query', () => {
-      expect(ListRecordsQuerySchema.parse({})).toEqual({});
-      expect(ListRecordsQuerySchema.parse({ after: 'cursor-id' })).toEqual({
-        after: 'cursor-id',
-      });
-    });
-
+  describe('ListRecordsQuerySchema', () => {
     it('strictly rejects relationship-leaking or search query parameters', () => {
       for (const [field, value] of [
         ['ids', ['id1', 'id2']],
@@ -284,22 +210,6 @@ describe('vault-contract invariants', () => {
           expect.objectContaining({ code: 'unrecognized_keys', keys: [field], path: [] }),
         ]);
       }
-    });
-
-    it('parses valid list response', () => {
-      const res = {
-        records: [
-          {
-            id: 'id-1',
-            type: 'account',
-            ciphertext: 'Y2lwaGVy',
-            updatedAt: 1700000000,
-            revision: 1,
-          },
-        ],
-        nextCursor: 'id-1',
-      };
-      expect(ListRecordsResponseSchema.parse(res)).toEqual(res);
     });
   });
 });

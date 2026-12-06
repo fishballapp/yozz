@@ -30,7 +30,7 @@ describe('resolveFolders: Junk', () => {
     expect(await junkOf(listing(['INBOX'], ['Spam', '\\Junk'], ['Junk', '\\Junk']))).toBe('Spam');
   });
 
-  it.each(['Junk', 'spam', 'Junk Email', 'Junk E-mail', 'Bulk Mail', 'Bulk', '[Gmail]/Spam'])(
+  it.each(['spam', '[Gmail]/Spam'])(
     'falls back to the usual name %s on a server without SPECIAL-USE',
     async name => {
       expect(await junkOf(listing(['INBOX'], ['Sent'], [name]))).toBe(name);

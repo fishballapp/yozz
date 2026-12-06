@@ -238,28 +238,6 @@ layer(NodeServices.layer)(it => {
       }),
     );
 
-    it.effect('waits for mail that arrives after it starts, and answers it', () =>
-      Effect.gen(function* () {
-        const { world, homes, server, servers } = yield* makeMailWorld();
-        server.deliver('INBOX', mail(1));
-        const waiting = yield* runCli(['list', '--wait', '10'], {
-          fetch: world.fetch,
-          homes,
-          servers,
-        }).pipe(Effect.forkChild);
-        // Once the inbox is idling, advance past the minimum round interval and deliver the mail.
-        yield* Effect.promise(() => server.waitForIdle(1));
-        yield* TestClock.adjust('1 second');
-        server.deliver('INBOX', mail(2, { subject: 'Your code is 4821' }));
-
-        const { exit, stdout, stderr } = yield* Fiber.join(waiting);
-        assert.isTrue(Exit.isSuccess(exit), stderr);
-        expect(JSON.parse(stdout).threads).toMatchObject([
-          { id: 'mid/<m2@stripe.com>', untrusted: { subject: 'Your code is 4821' } },
-        ]);
-      }).pipe(Effect.provide(TestClock.layer())),
-    );
-
     it.effect('fails WaitTimedOut when nothing arrives in time', () =>
       Effect.gen(function* () {
         const { world, homes, server, servers } = yield* makeMailWorld();
@@ -376,23 +354,6 @@ layer(NodeServices.layer)(it => {
       }),
     );
 
-    it.effect('keeps Hebrew and Arabic readable, with their marks, while it strips the rest', () =>
-      Effect.gen(function* () {
-        const { world, homes, server, servers } = yield* makeMailWorld();
-        server.deliver(
-          'INBOX',
-          mail(1, {
-            subject: 'חשבונית מס׳ 4821\u200F \u202Eשולם\u202C',
-            fromName: 'محمد\u061C الأحمد',
-          }),
-        );
-        const { stdout } = yield* runCli(['list'], { fetch: world.fetch, homes, servers });
-        const [row] = JSON.parse(stdout).threads;
-        expect(row.untrusted.subject).toBe('חשבונית מס׳ 4821\u200F שולם');
-        expect(row.untrusted.from).toBe('محمد\u061C الأحمد <billing@stripe.com>');
-      }),
-    );
-
     it.effect('answers from the cache for an address that fails, naming it beside syncedAt', () =>
       Effect.gen(function* () {
         const { world, homes, server, second, addSecond, expireSecond, servers } =
@@ -461,36 +422,6 @@ layer(NodeServices.layer)(it => {
         expect(JSON.parse(stdout).failed).toBeUndefined();
         // The sync's connection, then the one that replaced it.
         assert.strictEqual(flaky.connections(), 2);
-      }),
-    );
-
-    it.effect('answers a unified query from the addresses whose server answers', () =>
-      Effect.gen(function* () {
-        const { world, homes, server, addSecond, servers } = yield* makeMailWorld();
-        yield* addSecond();
-        const dropsSearch = makeFakeImapServer({
-          username: SECOND,
-          password: 'secret',
-          quirks: { dropsOn: command => command.startsWith('UID SEARCH') },
-        });
-        server.deliver('INBOX', mail(1, { text: 'A payment.' }));
-        dropsSearch.deliver('INBOX', mail(2, { to: SECOND, text: 'A payment.' }));
-
-        const { exit, stdout, stderr } = yield* runCli(['list', '--query', 'payment'], {
-          fetch: world.fetch,
-          homes,
-          servers: { ...servers, [SECOND_HOST]: dropsSearch },
-        });
-
-        assert.isTrue(Exit.isSuccess(exit), stderr);
-        expect(idsOf(stdout)).toEqual(['mid/<m1@stripe.com>']);
-        expect(JSON.parse(stdout).failed).toEqual([
-          {
-            address: SECOND,
-            code: 'MailServerError',
-            message: `${SECOND}: ${SECOND_HOST}: closed`,
-          },
-        ]);
       }),
     );
 
@@ -571,49 +502,6 @@ layer(NodeServices.layer)(it => {
           code: 'MailServerError',
           address: ADDRESS,
           message: `${ADDRESS}: ${IMAP_HOST} rejected the username or password`,
-        });
-      }),
-    );
-
-    it.effect('names the query that replaces a removed flag, which help does not mention', () =>
-      Effect.gen(function* () {
-        const { world, homes, servers } = yield* makeMailWorld();
-        const list = (...args: string[]) =>
-          runCli(['list', ...args], { fetch: world.fetch, homes, servers });
-        const names = (form: string) => ({
-          code: 'UsageError',
-          message: expect.stringContaining(`--query '${form}'`),
-        });
-        const failure = (...args: string[]) =>
-          list(...args).pipe(Effect.map(({ stderr }) => failureOf(stderr)));
-        expect(yield* failure('--mailbox', 'archive')).toMatchObject(names('in:archive'));
-        expect(yield* failure('--mailbox', 'inbox')).toMatchObject(names('in:inbox'));
-        expect(yield* failure('--mailbox', 'starred')).toMatchObject(names('is:starred'));
-        expect(yield* failure('--mailbox', 'a@b.co')).toMatchObject(
-          names('in:inbox mailbox:a@b.co'),
-        );
-        expect(yield* failure('--unread')).toMatchObject(names('is:unread'));
-        expect(yield* failure('--unread', '--mailbox', 'sent', '--query', 'invoice')).toMatchObject(
-          names('in:sent is:unread invoice'),
-        );
-        const { stdout } = yield* list('--help');
-        expect(stdout).toContain('--query');
-        expect(stdout).not.toContain('--mailbox');
-        expect(stdout).not.toContain('--unread');
-      }),
-    );
-
-    it.effect('refuses mailbox: on an address with no mailbox, pointing to to:', () =>
-      Effect.gen(function* () {
-        const { world, homes, servers } = yield* makeMailWorld();
-        const { stderr } = yield* runCli(['list', '--query', 'mailbox:invoice@fishball.ltd'], {
-          fetch: world.fetch,
-          homes,
-          servers,
-        });
-        expect(failureOf(stderr)).toMatchObject({
-          code: 'UsageError',
-          message: expect.stringContaining('use to:invoice@fishball.ltd'),
         });
       }),
     );

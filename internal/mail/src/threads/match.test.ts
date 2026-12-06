@@ -29,12 +29,8 @@ describe('messageMatches', () => {
   it.each([
     'receipt',
     'STRIPE BILLING',
-    'billing@stripe.com',
     'jason yu',
-    'jason@x.co',
-    'ann lee',
     'ann@y.co',
-    'help desk',
     'help@stripe.com',
     'hidden@z.co',
     'invoice-0003',

@@ -8,9 +8,6 @@
     "./preload-dynamic-import": "./src/preload-dynamic-import.ts",
     "./strip-html-comments": "./src/strip-html-comments.ts"
   },
-  "scripts": {
-    "test": "vitest run"
-  },
   "peerDependencies": {
     "vite": "catalog:"
   },

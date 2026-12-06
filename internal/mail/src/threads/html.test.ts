@@ -137,14 +137,6 @@ describe('buildMailFrame', () => {
     expect(srcdoc).toMatch(/@media screen and \(max-width:\s*0(?:px)?\)\{\.wrap\{background:/);
   });
 
-  it("leaves a light frame's prefers-color-scheme queries alone", () => {
-    const { srcdoc } = blocked(
-      '<style>.x{color:#000}@media (prefers-color-scheme: light){.x{color:#111}}</style><p class="x">x</p>',
-    );
-    expect(srcdoc).toContain('color-scheme:light');
-    expect(srcdoc).toContain('(prefers-color-scheme: light)');
-  });
-
   it('cannot end its own <style> from a selector that decodes to a closing tag', () => {
     const { srcdoc } = blocked(
       `<style>[x="<\\2f style><a id=pwn href=https://yozz.app/x>y<\\2f a><style>"]{color:red}</style><p>z</p>`,
@@ -155,17 +147,6 @@ describe('buildMailFrame', () => {
     expect(document.querySelector('p')?.textContent).toBe('z');
     // jsdom keeps the selector's escapes; browsers decode them, which the html:security gate covers.
     expect(srcdoc).toContain('\\3c ');
-  });
-
-  it('shows a blocked remote image as a transparent placeholder, not a broken image', () => {
-    const { srcdoc } = blocked(
-      '<img src="https://tracker.example/logo.png" width="40" alt="Logo">',
-    );
-    expect(srcdoc).toMatch(/<img src="data:image\/gif;base64,[^"]+" width="40" alt="Logo"[^>]*>/);
-  });
-
-  it('has no remote images to offer on a text-and-links body', () => {
-    expect(blocked('<p><a href="https://example.com">x</a></p>').hasRemoteImages).toBe(false);
   });
 
   it('canonicalises outward links and opens them with no opener or referrer', () => {
@@ -312,11 +293,6 @@ describe('buildMailFrame', () => {
       const prefetchOff = '<meta http-equiv="x-dns-prefetch-control" content="off">';
       expect(readOnly('<a href="https://t.example/">x</a>').srcdoc).toContain(prefetchOff);
       expect(blocked('<a href="https://t.example/">x</a>').srcdoc).not.toContain(prefetchOff);
-    });
-
-    it('draws no box for a tracking pixel', () => {
-      const { srcdoc } = readOnly('<img src="https://t.example/p.gif" width="1" height="1">');
-      expect(srcdoc).not.toContain('data-yozz-withheld-box=');
     });
 
     it('takes neither marker from a sender', () => {

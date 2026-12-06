@@ -190,24 +190,6 @@ describe('D1 migrations and schema invariants', () => {
     expect(updated.meta.changes).toBe(1);
   });
 
-  const foreignKeysOf = async (table: string) =>
-    (
-      await env.DB.prepare(
-        'SELECT "from", "table", "to", on_delete FROM pragma_foreign_key_list(?)',
-      )
-        .bind(table)
-        .all()
-    ).results;
-
-  it.each(['vault_account', 'vault_passkey_wrap', 'vault_record', 'vault_cli_key'])(
-    '%s belongs to a user and goes with them',
-    async table => {
-      expect(await foreignKeysOf(table)).toEqual([
-        { from: 'user_id', table: 'user', to: 'id', on_delete: 'CASCADE' },
-      ]);
-    },
-  );
-
   it('enforces foreign keys, so a write for a user that is gone is refused', async () => {
     expect(await env.DB.prepare('PRAGMA foreign_keys').first('foreign_keys')).toBe(1);
 

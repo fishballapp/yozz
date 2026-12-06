@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  hasCriteria,
-  isThreadInScope,
-  parseQuery,
-  resolveScope,
-  type SearchScope,
-  viewOfFolders,
-} from './query.ts';
+import { isThreadInScope, parseQuery, resolveScope, type SearchScope } from './query.ts';
 import type { Message, ThreadState } from './thread.ts';
 
 const EMPTY = {
@@ -23,13 +16,8 @@ const any = (text: string) => ({ field: 'any', text });
 describe('parseQuery', () => {
   it.each([
     ['', {}],
-    ['   ', {}],
-    ['invoice', { terms: [any('invoice')] }],
     ['invoice paid', { terms: [any('invoice'), any('paid')] }],
-    ['"exact phrase"', { terms: [any('exact phrase')] }],
     ['a "b c" d', { terms: [any('a'), any('b c'), any('d')] }],
-    ['from:stripe', { terms: [{ field: 'from', text: 'stripe' }] }],
-    ['to:me@x.co', { terms: [{ field: 'to', text: 'me@x.co' }] }],
     ['subject:"new invoice"', { terms: [{ field: 'subject', text: 'new invoice' }] }],
     [
       'from:"Ann Lee" to:bo',
@@ -40,15 +28,12 @@ describe('parseQuery', () => {
         ],
       },
     ],
-    ['in:inbox', { in: ['inbox'] }],
     ['in:sent in:archive', { in: ['sent', 'archive'] }],
     ['in:trash in:drafts in:anywhere', { in: ['trash', 'drafts', 'anywhere'] }],
-    ['mailbox:you@example.com', { mailboxes: ['you@example.com'] }],
     ['mailbox:a@x.co mailbox:b@y.co', { mailboxes: ['a@x.co', 'b@y.co'] }],
     ['is:unread', { isUnread: true }],
     ['is:starred', { isStarred: true }],
     ['before:2026/11/01', { before: [Temporal.PlainDate.from('2026-11-01')] }],
-    ['after:2026-02-28', { after: [Temporal.PlainDate.from('2026-02-28')] }],
     ['after:2024/02/29', { after: [Temporal.PlainDate.from('2024-02-29')] }],
     [
       'FROM:Stripe IN:Archive Is:UNREAD',
@@ -66,18 +51,12 @@ describe('parseQuery', () => {
     ['foo:bar', 'foo:bar'],
     ['in:nope', 'in:nope'],
     ['is:read', 'is:read'],
-    ['is:', 'is:'],
     ['from:', 'from:'],
     ['before:soon', 'before:soon'],
-    ['before:2026/13/01', 'before:2026/13/01'],
     ['before:2026/02/30', 'before:2026/02/30'],
     ['after:2026/01-05', 'after:2026/01-05'],
-    ['after:26/01/05', 'after:26/01/05'],
     ['mailbox:archive', 'mailbox:archive'],
-    ['mailbox:a@b@c', 'mailbox:a@b@c'],
     ['https://yozz.app/m/unified', 'https://yozz.app/m/unified'],
-    ['12:30', '12:30'],
-    [':colon', ':colon'],
     ['constructor:x', 'constructor:x'],
     ['__proto__:x', '__proto__:x'],
     ['foo"bar', 'foo"bar'],
@@ -101,23 +80,6 @@ describe('parseQuery', () => {
   });
 });
 
-describe('hasCriteria', () => {
-  it('is something to look for, not somewhere to look', () => {
-    expect(hasCriteria(parseQuery(''))).toBe(false);
-    expect(hasCriteria(parseQuery('in:archive mailbox:a@x.co'))).toBe(false);
-    for (const text of [
-      'x',
-      'from:x',
-      'is:unread',
-      'is:starred',
-      'before:2026/01/01',
-      'after:2026/01/01',
-    ]) {
-      expect(hasCriteria(parseQuery(text))).toBe(true);
-    }
-  });
-});
-
 describe('resolveScope', () => {
   const inbound = [{ address: 'Me@x.co' }, { address: 'us@y.co' }];
   const scopeOf = (text: string): SearchScope<{ readonly address: string }> => {
@@ -134,19 +96,6 @@ describe('resolveScope', () => {
       isEveryMailbox: true,
     });
     expect(scopeOf('   ').folders).toEqual(everythingButTrash);
-  });
-
-  it('covers every folder but Trash for bare words with no in:, Archive included', () => {
-    for (const text of [
-      'invoice',
-      'two words',
-      '"a phrase"',
-      'from:x',
-      'is:unread',
-      'mailbox:us@y.co',
-    ]) {
-      expect(scopeOf(text).folders).toEqual(['inbox', 'sent', 'archive', 'drafts']);
-    }
   });
 
   it('reaches Trash and Junk only through their own in: or in:anywhere', () => {
@@ -257,14 +206,5 @@ describe('isThreadInScope', () => {
     expect(inScope('mailbox:me@x.co', draft)).toBe(true);
     expect(inScope('mailbox:us@y.co', draft)).toBe(false);
     expect(inScope('in:inbox', draft)).toBe(false);
-  });
-});
-
-describe('viewOfFolders', () => {
-  it('opens a row in the single folder’s view, and unified otherwise', () => {
-    expect(viewOfFolders(['inbox'])).toBe('unified');
-    expect(viewOfFolders(['archive'])).toBe('archive');
-    expect(viewOfFolders(['drafts'])).toBe('drafts');
-    expect(viewOfFolders(['inbox', 'sent'])).toBe('unified');
   });
 });

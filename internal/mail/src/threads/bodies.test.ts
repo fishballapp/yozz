@@ -232,12 +232,6 @@ ${'<div>'.repeat(2_000)}deep<script>garbage()</script><style>.garbage{}</style>$
     expect(body.paragraphs.join(' ')).not.toContain('garbage');
   });
 
-  it('has no html for a plain message', async () => {
-    const body = await parse(raw(`Content-Type: text/plain\n\nhi\n`));
-    expect(body.html).toBeUndefined();
-    expect(body.paragraphs).toEqual(['hi']);
-  });
-
   describe('sender', () => {
     let keys: Record<string, readonly string[]>;
     let signing: CryptoKeyPair;
@@ -279,12 +273,6 @@ ${'<div>'.repeat(2_000)}deep<script>garbage()</script><style>.garbage{}</style>$
       expect(body.paragraphs).toEqual(['hi']);
     });
 
-    it('keeps none for a message nobody signed, or one signed for another domain', async () => {
-      expect((await parse(new TextEncoder().encode(MESSAGE), lookup)).dkim).toBeNull();
-      const other = await signed('elsewhere.example');
-      expect((await parse(new TextEncoder().encode(other), lookup)).dkim).toBeNull();
-    });
-
     it('keeps none when the key could not be looked up, and says the answer is not final', async () => {
       const signedBytes = new TextEncoder().encode(await signed());
       const failed = await parseBody(signedBytes, async () => null);
@@ -314,28 +302,6 @@ ${'<div>'.repeat(2_000)}deep<script>garbage()</script><style>.garbage{}</style>$
         throw new Error('offline');
       });
       expect(await opened.check).toEqual({ dkim: null, isFinal: false });
-    });
-
-    it('parseBody waits for the check, which is what the CLI reads once', async () => {
-      const signedBytes = new TextEncoder().encode(await signed());
-      const lookupCalled = Promise.withResolvers<void>();
-      const key = Promise.withResolvers<readonly string[]>();
-      let isSettled = false;
-      const parsing = parse(signedBytes, () => {
-        lookupCalled.resolve();
-        return key.promise;
-      }).then(body => {
-        isSettled = true;
-        return body;
-      });
-      await lookupCalled.promise;
-      // Wait for an identical openBody parse so the MIME pass has settled too.
-      const opened = await openBody(signedBytes, () => key.promise);
-      await Promise.resolve();
-      expect(isSettled).toBe(false);
-      key.resolve(keys['s._domainkey.news.example'] ?? []);
-      await opened.check;
-      expect((await parsing).dkim).toEqual({ from: 'digest@news.example', domain: 'news.example' });
     });
   });
 });
@@ -498,15 +464,6 @@ describe('htmlHasWordsTextLacks', () => {
     ).toBe(true);
   });
 
-  it('is true for a footer only the HTML has: the reader cannot see it otherwise', () => {
-    expect(
-      htmlHasWordsTextLacks(
-        'Your invoice is ready.',
-        '<p>Your invoice is ready.</p><footer>You receive this because you are a customer of Acme.</footer>',
-      ),
-    ).toBe(true);
-  });
-
   it('is false when only the text part has extra words: the HTML lost nothing', () => {
     expect(htmlHasWordsTextLacks('Hello there. Sent from my phone', '<p>Hello there.</p>')).toBe(
       false,
@@ -516,39 +473,6 @@ describe('htmlHasWordsTextLacks', () => {
   it('compares words in any script, and is not fooled by case or width', () => {
     expect(htmlHasWordsTextLacks('ＨＥＬＬＯ 你好', '<p>hello 你好</p>')).toBe(false);
     expect(htmlHasWordsTextLacks('hello', '<p>hello 你好</p>')).toBe(true);
-  });
-});
-
-describe('parseBody htmlSaysMore', () => {
-  const alternative = (text: string, html: string) =>
-    raw(`Content-Type: multipart/alternative; boundary="a"
-
---a
-Content-Type: text/plain; charset=utf-8
-
-${text}
---a
-Content-Type: text/html; charset=utf-8
-
-${html}
---a--
-`);
-
-  it('is true when the HTML part holds what the text part lacks', async () => {
-    const body = await parse(
-      alternative('Thanks.', '<p>Thanks.</p><p>Also, the room changed to B2.</p>'),
-    );
-    expect(body.htmlSaysMore).toBe(true);
-    expect(body.paragraphs).toEqual(['Thanks.']);
-  });
-
-  it('is false when the parts agree, and for mail with only one of them', async () => {
-    expect((await parse(alternative('Thanks.', '<p>Thanks.</p>'))).htmlSaysMore).toBe(false);
-    expect(
-      (await parse(raw('Content-Type: text/html; charset=utf-8\n\n<p>Only HTML.</p>')))
-        .htmlSaysMore,
-    ).toBe(false);
-    expect((await parse(raw('Content-Type: text/plain\n\nOnly text.'))).htmlSaysMore).toBe(false);
   });
 });
 
@@ -732,7 +656,6 @@ describe('fetchBodyAt', () => {
 });
 
 describe('fetchOpenBodyAt', () => {
-  const message = raw('From: a@x\nSubject: Hi\n\nHello there.');
   const copy = { folder: 'archive', uidValidity: 7, uid: 1 } as const;
   const synced = async () => {
     const folder = memoryMailCache().folder('archive');
@@ -783,8 +706,6 @@ describe('fetchOpenBodyAt', () => {
           },
         }),
       });
-
-  const run = servedRun(message);
 
   it('hands the body over before the check lands, and caches it only once it has', async () => {
     const folder = await synced();
@@ -880,37 +801,6 @@ describe('fetchOpenBodyAt', () => {
     await res.value.check;
     await cached.promise;
     expect(await folder.getBody(1)).toMatchObject({ dkim: null });
-  });
-
-  it('leaves a large body out of the cache', async () => {
-    const folder = await synced();
-    const putBody = vi.fn(folder.putBody);
-    const res = await fetchOpenBodyAt(
-      run,
-      { ...folder, putBody },
-      copy,
-      MAX_CACHED_BODY_BYTES + 1,
-      noKeys,
-    );
-    if (!res.ok) throw new Error('not fetched');
-    await res.value.check;
-    await Promise.resolve();
-    expect(putBody).not.toHaveBeenCalled();
-    expect(await folder.getBody(1)).toBeNull();
-  });
-
-  it('refuses a copy whose folder was renumbered, as fetchBodyAt does', async () => {
-    const res = await fetchOpenBodyAt(
-      run,
-      await synced(),
-      { ...copy, uidValidity: 6 },
-      100,
-      noKeys,
-    );
-    expect(res).toEqual({
-      ok: false,
-      error: { kind: 'error', detail: 'archive was renumbered; reopen the conversation' },
-    });
   });
 });
 

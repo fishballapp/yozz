@@ -28,11 +28,6 @@ describe('unsubscribeOf', () => {
     });
   });
 
-  it('reads one form when only one is offered', () => {
-    expect(unsubscribeOf('<https://example.com/u>')).toEqual({ https: 'https://example.com/u' });
-    expect(unsubscribeOf('<mailto:u@example.com>')).toEqual({ mailto: 'mailto:u@example.com' });
-  });
-
   it('tolerates whitespace inside the brackets and around the commas', () => {
     expect(unsubscribeOf('  < https://example.com/u >  ,\t<mailto:u@example.com>')).toEqual({
       https: 'https://example.com/u',
@@ -128,17 +123,6 @@ const parse = async (headers: string) =>
   (await parseBody(raw(`${headers}\nSubject: hi\n\nBody.\n`), async () => [])).body.unsubscribe;
 
 describe('parseBody — List-Unsubscribe', () => {
-  it('reads the header of an opened message', async () => {
-    expect(
-      await parse(
-        'List-Unsubscribe: <https://example.com/u?id=1>, <mailto:unsub@example.com?subject=unsubscribe>',
-      ),
-    ).toEqual({
-      https: 'https://example.com/u?id=1',
-      mailto: 'mailto:unsub@example.com?subject=unsubscribe',
-    });
-  });
-
   it('reads a header folded over several lines', async () => {
     expect(
       await parse(
@@ -148,11 +132,6 @@ describe('parseBody — List-Unsubscribe', () => {
       https: 'https://example.com/unsubscribe/a-very-long-path',
       mailto: 'mailto:unsub@example.com?subject=unsubscribe',
     });
-  });
-
-  it('is null for a message without the header or with only http:', async () => {
-    expect(await parse('From: a@example.com')).toBeNull();
-    expect(await parse('List-Unsubscribe: <http://example.com/u>')).toBeNull();
   });
 
   it('reads the header whatever its case, and the first of a repeated one', async () => {

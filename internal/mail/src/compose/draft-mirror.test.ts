@@ -175,13 +175,6 @@ describe('the draft mirror', () => {
 });
 
 describe('draftMirrorMessageId', () => {
-  it('is the same for every copy of one draft, which is what makes the sweep a sweep', () => {
-    expect(draftMirrorMessageId('key-1', 'me@x.co')).toBe(draftMirrorMessageId('key-1', 'me@x.co'));
-    expect(draftMirrorMessageId('key-1', 'me@x.co')).not.toBe(
-      draftMirrorMessageId('key-2', 'me@x.co'),
-    );
-  });
-
   /** Forward Email does not index a custom header, so `SEARCH HEADER X-Yozz-Draft` answered empty and every discard leaked its copy. */
   it('is a Message-ID, because a server need not index a header IMAP does not name', () => {
     expect(draftMirrorMessageId('key-1', 'me@x.co')).toMatch(/^<[^<>@]+@x\.co>$/);

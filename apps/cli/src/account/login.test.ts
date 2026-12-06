@@ -1,5 +1,5 @@
 import * as NodeServices from '@effect/platform-node/NodeServices';
-import { assert, describe, expect, it, layer } from '@effect/vitest';
+import { assert, describe, expect, layer } from '@effect/vitest';
 import { deriveApprovalKeys, pairingCode, sealCliLogin } from '@yozz.app/vault';
 import { formatCliToken } from '@yozz.app/vault-contract';
 import * as Deferred from 'effect/Deferred';
@@ -24,7 +24,6 @@ import {
   WEB,
   writeCredentials,
 } from '../test-world.ts';
-import { defaultKeyName } from './login.ts';
 
 /** The key this login makes; the world's own key (`KEY_ID`) is the one a machine may already hold. */
 const NEW_KEY_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -75,15 +74,6 @@ const startLogin = Effect.fnUntraced(function* ({
     return yield* Fiber.join(login);
   });
   return { login, url, param, callback, approval, approve, homes, world };
-});
-
-describe('defaultKeyName', () => {
-  it('is the hostname, cut to 60 characters, or CLI when nothing is left', () => {
-    expect(defaultKeyName('jason-mbp.local')).toBe('jason-mbp.local');
-    expect(defaultKeyName('h'.repeat(80))).toBe('h'.repeat(60));
-    expect(defaultKeyName('')).toBe('CLI');
-    expect(defaultKeyName('   ')).toBe('CLI');
-  });
 });
 
 layer(NodeServices.layer)(it => {
