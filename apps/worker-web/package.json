@@ -4,10 +4,10 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "The mail.yozz.app Worker: the app (../web) as static assets, nothing else. VITE_API_URL is baked at build so apps/web/src/vault/api-base-url.ts sees a configured API.",
+  "description": "The mail.yozz.app Worker: the app (../web) as static assets, nothing else. VITE_API_URL and VITE_FEEDBACK_URL are baked at build so the app sees a configured API and feedback service.",
   "scripts": {
     "build": "node scripts/verify-assets.ts",
-    "deploy": "VITE_API_URL=https://api.yozz.app pnpm -F @yozz.app/web build && pnpm run deploy:built",
+    "deploy": "VITE_API_URL=https://api.yozz.app VITE_FEEDBACK_URL=https://feedback.fishball.app pnpm -F @yozz.app/web build && pnpm run deploy:built",
     "deploy:built": "node scripts/verify-assets.ts && varlock run -- wrangler deploy",
     "dev": "wrangler dev"
   },

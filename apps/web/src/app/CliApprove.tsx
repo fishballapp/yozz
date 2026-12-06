@@ -3,6 +3,7 @@ import { pairingCode } from '@yozz.app/vault';
 import type { CliApproveQuery } from '@yozz.app/vault-contract';
 import { cn } from 'cn';
 import { type ReactNode, useEffect, useState } from 'react';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { Button, buttonClass } from '../ui/Button';
 import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from '../vault/AuthColumn';
 import { approveCliLogin, cliCallbackUrl, parseCliApproveQuery } from '../vault/cli-keys';
@@ -88,7 +89,7 @@ const CheckedValue = ({ term, children }: { term: string; children: ReactNode })
 
 const Approval = ({ query }: { query: CliApproveQuery }) => {
   const { session } = useVault();
-  const { busy, errors, run, confirmDialog } = useSignInChange<'approve'>({
+  const { busy, errors, isReportable, run, confirmDialog } = useSignInChange<'approve'>({
     approve: COPY.freshSignIn,
   });
   const [answer, setAnswer] = useState<'approved' | 'denied' | null>(null);
@@ -159,6 +160,7 @@ const Approval = ({ query }: { query: CliApproveQuery }) => {
       {errors.approve !== undefined && (
         <p role="alert" className="mt-4 text-base text-danger">
           {errors.approve}
+          {isReportable.approve === true && <ReportProblemLink isPrefixed />}
         </p>
       )}
       {confirmDialog}

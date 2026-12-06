@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { NotFound } from '../app/NotFound';
 import { Compose } from '../compose/Compose';
 import { composeIntentSchema } from '../compose/intent';
+import { FeedbackDialogOutlet } from '../feedback/FeedbackDialog';
+import { FeedbackProvider } from '../feedback/FeedbackProvider';
 import { MailProvider } from '../store/MailProvider';
 import { RemoteImagesProvider } from '../threads/remote-images-context';
 import { Toasts } from '../ui/Toast';
@@ -28,9 +30,12 @@ function RootLayout() {
       <MailProvider>
         <RemoteImagesProvider>
           <TooltipProvider>
-            <Outlet />
-            <Compose />
-            <Toasts />
+            <FeedbackProvider>
+              <Outlet />
+              <Compose />
+              <FeedbackDialogOutlet host="root" />
+              <Toasts />
+            </FeedbackProvider>
           </TooltipProvider>
         </RemoteImagesProvider>
       </MailProvider>

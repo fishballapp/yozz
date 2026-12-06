@@ -19,6 +19,7 @@
     { "path": "./internal/cli-login" },
     { "path": "./internal/cookie-consent" },
     { "path": "./internal/email" },
+    { "path": "./internal/feedback" },
     { "path": "./internal/marketing" },
     { "path": "./internal/vite-plugins" },
     { "path": "./internal/zk-vault" },

@@ -4,7 +4,7 @@ import { useMail } from '../../store/MailProvider';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { FieldRow, Input } from '../../ui/Field';
 import { checkPasskeyPrfCapability, type PrfCapability } from '../../vault/passkey-prf';
-import { PASSKEY_OFFER, vaultErrorMessage } from '../../vault/screen-policy';
+import { PASSKEY_OFFER, vaultErrorMessage, vaultFailureOf } from '../../vault/screen-policy';
 import { useVault } from '../../vault/session';
 import { confirmIdentity, needsFreshSession } from '../../vault/unlock';
 
@@ -39,6 +39,8 @@ export const useSignInChange = <Area extends string>(
 
   const [busy, setBusy] = useState<Area | 'confirm' | null>(null);
   const [errors, setErrors] = useState<Partial<Record<Area, string>>>({});
+  /** Which areas' failures are ours rather than the person's, so a screen can offer a report. */
+  const [isReportable, setIsReportable] = useState<Partial<Record<Area, boolean>>>({});
   const [awaiting, setAwaiting] = useState<PendingConfirmation<Area> | null>(null);
   const [currentPassword, setCurrentPassword] = useState('');
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -66,6 +68,7 @@ export const useSignInChange = <Area extends string>(
     if (session === null) return null;
     setBusy(area);
     setErrors(previous => ({ ...previous, [area]: undefined }));
+    setIsReportable(previous => ({ ...previous, [area]: false }));
     try {
       await action(isCurrent);
       return null;
@@ -77,8 +80,9 @@ export const useSignInChange = <Area extends string>(
         setAwaiting({ area, action, isCurrent, store: session.store });
         return null;
       }
-      const message = vaultErrorMessage(err);
+      const { message, isReportable: isOurs } = vaultFailureOf(err);
       setErrors(previous => ({ ...previous, [area]: message }));
+      setIsReportable(previous => ({ ...previous, [area]: isOurs }));
       return message;
     } finally {
       setBusy(null);
@@ -149,7 +153,7 @@ export const useSignInChange = <Area extends string>(
       </ConfirmDialog>
     );
 
-  return { busy, errors, run, confirmDialog };
+  return { busy, errors, isReportable, run, confirmDialog };
 };
 
 /**

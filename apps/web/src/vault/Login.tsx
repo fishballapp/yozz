@@ -1,23 +1,32 @@
 import { Link, Navigate, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { Button, LinkButton } from '../ui/Button';
 import { FieldRow, Input, PasswordInput } from '../ui/Field';
 import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from './AuthColumn';
 import { requestRecoveryLink } from './auth-client';
 import { LinkSentActions } from './LinkSentActions';
-import { vaultErrorMessage } from './screen-policy';
+import { type ScreenFailure, vaultFailureOf } from './screen-policy';
 import { useVault } from './session';
 import { loginWithPasskey, loginWithPassword } from './unlock';
 
-/** Sends the recovery link; resolves to what went wrong, or null once it is on its way. */
-const sendRecoveryLink = async (email: string): Promise<string | null> => {
+/**
+ * Sends the recovery link; resolves to what went wrong, or null once it is on its way. A refusal
+ * under 500 is about the address typed; one over it is ours.
+ */
+const sendRecoveryLink = async (email: string): Promise<ScreenFailure | null> => {
   try {
     const res = await requestRecoveryLink(email);
-    if (res.error) return res.error.message || 'The login link could not be sent.';
+    if (res.error) {
+      return {
+        message: res.error.message || 'The login link could not be sent.',
+        isReportable: res.error.status >= 500,
+      };
+    }
     return null;
   } catch (err) {
-    return vaultErrorMessage(err);
+    return vaultFailureOf(err);
   }
 };
 
@@ -41,7 +50,7 @@ export const Login = ({
 
   const [mode, setMode] = useState<'login' | 'recover'>('login');
   const [busyKind, setBusyKind] = useState<'passkey' | 'password' | 'recover' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScreenFailure | null>(null);
   const [errorPanel, setErrorPanel] = useState<'passkey' | 'password' | 'recover' | null>(null);
 
   const [email, setEmail] = useState('');
@@ -103,7 +112,9 @@ export const Login = ({
           description={`We sent a recovery link to ${sentTo} from no-reply@yozz.app. It works for 10 minutes.`}
           footer={footer}
         >
-          <LinkSentActions resend={() => sendRecoveryLink(sentTo)}>{backToLogin}</LinkSentActions>
+          <LinkSentActions resend={async () => (await sendRecoveryLink(sentTo))?.message ?? null}>
+            {backToLogin}
+          </LinkSentActions>
           {import.meta.env.DEV && (
             <div className="mt-6 border-y border-rule bg-ink-raised px-4 py-3.5">
               <p className="label-rule">Dev</p>
@@ -154,7 +165,8 @@ export const Login = ({
           </FieldRow>
           {error !== null && errorPanel === 'recover' && (
             <p role="alert" className="text-base text-danger">
-              {error}
+              {error.message}
+              {error.isReportable && <ReportProblemLink isPrefixed />}
             </p>
           )}
           <Button type="submit" variant="secondary" className={authActionClass} disabled={isBusy}>
@@ -185,7 +197,7 @@ export const Login = ({
               setSession(await loginWithPasskey());
               void navigateOnward();
             } catch (err) {
-              setError(vaultErrorMessage(err));
+              setError(vaultFailureOf(err));
               setErrorPanel('passkey');
             } finally {
               setBusyKind(null);
@@ -196,7 +208,8 @@ export const Login = ({
         </Button>
         {error !== null && errorPanel === 'passkey' && (
           <p role="alert" className="text-base text-danger">
-            {error}
+            {error.message}
+            {error.isReportable && <ReportProblemLink isPrefixed />}
           </p>
         )}
       </div>
@@ -212,7 +225,7 @@ export const Login = ({
             setSession(session);
             void navigateOnward();
           } catch (err) {
-            setError(vaultErrorMessage(err));
+            setError(vaultFailureOf(err));
             setErrorPanel('password');
           } finally {
             setBusyKind(null);
@@ -249,7 +262,8 @@ export const Login = ({
         )}
         {error !== null && errorPanel === 'password' && (
           <p role="alert" className="text-base text-danger">
-            {error}
+            {error.message}
+            {error.isReportable && <ReportProblemLink isPrefixed />}
           </p>
         )}
       </form>

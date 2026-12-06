@@ -1,7 +1,7 @@
 # mail.yozz.app: the app alone. The site, the blog and the policies are yozz.app's
 # (apps/web-marketing, served by apps/worker-web-marketing under its own headers).
 /*
-  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'sha256-jnsQ/4yNPZwpQxe2qiUGfkcdILJ36ll/d0hNonxPDtI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https://api.yozz.app wss://api.yozz.app https://cloudflare-dns.com; frame-src 'self'; manifest-src 'self'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'sha256-jnsQ/4yNPZwpQxe2qiUGfkcdILJ36ll/d0hNonxPDtI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self' https://api.yozz.app wss://api.yozz.app https://cloudflare-dns.com https://feedback.fishball.app; frame-src 'self'; manifest-src 'self'; upgrade-insecure-requests
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
   Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()

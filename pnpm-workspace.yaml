@@ -9,6 +9,7 @@ packages:
   - internal/cli-login
   - internal/cookie-consent
   - internal/email
+  - internal/feedback
   - internal/html-screenshot
   - internal/mail
   - internal/marketing

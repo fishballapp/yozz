@@ -12,6 +12,7 @@ import {
 } from '@yozz.app/mail/threads/views';
 import { cn } from 'cn';
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { useMail } from '../store/MailProvider';
 import { buttonClass, linkClass } from '../ui/Button';
 import { Checkbox } from '../ui/Checkbox';
@@ -273,6 +274,7 @@ export const ThreadList = ({
         <div className="flex flex-1 items-center justify-center px-6">
           <p role="alert" className="max-w-xs text-center text-base leading-relaxed text-danger">
             {recordsError}
+            <ReportProblemLink isPrefixed />
           </p>
         </div>
       );

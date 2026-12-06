@@ -2,15 +2,23 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { type AddressRecord, isInbound } from '@yozz.app/mail/addresses/record';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
 import { cn } from 'cn';
-import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+import {
+  type ChangeEvent,
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { keepCompose } from '../../compose/intent';
+import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { useMail } from '../../store/MailProvider';
 import { Button, buttonClass } from '../../ui/Button';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { FieldRow, Input, PasswordInput } from '../../ui/Field';
 import { Definition, PageSection } from '../../ui/PageSection';
 import { SendOnlyTag } from '../../ui/SendOnlyTag';
-import { vaultErrorMessage } from '../../vault/screen-policy';
+import { vaultErrorMessage, vaultFailureOf } from '../../vault/screen-policy';
 import { SettingsPane } from './SettingsPane';
 
 /**
@@ -158,7 +166,20 @@ const draftOf = (record: AddressRecord): Draft => ({
 });
 
 /** What stopped a save, and the server it belongs under; `form` is the vault's refusal. */
-type Issue = { readonly server: 'imap' | 'smtp' | 'form'; readonly message: string };
+type Issue = {
+  readonly server: 'imap' | 'smtp' | 'form';
+  readonly message: string;
+  /** A server that would not connect, or a save that failed: not something typed wrong. */
+  readonly isReportable?: boolean;
+};
+
+/** An issue as a line: its sentence, and Report a problem when nothing typed caused it. */
+const issueLine = ({ message, isReportable }: Issue): ReactNode => (
+  <>
+    {message}
+    {isReportable === true && <ReportProblemLink isPrefixed />}
+  </>
+);
 
 const portOf = (text: string): number | null => {
   const port = Number(text.trim());
@@ -271,6 +292,7 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
               setIssue({
                 server: 'imap',
                 message: describeMailFailure(test.error, next.imap.host),
+                isReportable: test.error.kind !== 'auth',
               });
               return;
             }
@@ -281,7 +303,11 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
           const test = await testSmtp(next.smtp);
           if (!isCurrent()) return;
           if (!test.ok) {
-            setIssue({ server: 'smtp', message: describeMailFailure(test.error, next.smtp.host) });
+            setIssue({
+              server: 'smtp',
+              message: describeMailFailure(test.error, next.smtp.host),
+              isReportable: test.error.kind !== 'auth',
+            });
             return;
           }
         }
@@ -289,7 +315,7 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
         await replaceAddress(next);
         if (isCurrent()) setIsEditing(false);
       } catch (cause) {
-        if (isCurrent()) setIssue({ server: 'form', message: vaultErrorMessage(cause) });
+        if (isCurrent()) setIssue({ server: 'form', ...vaultFailureOf(cause) });
       } finally {
         if (isCurrent()) setProgress(null);
       }
@@ -316,7 +342,7 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
           )}
         </span>
       }
-      error={isEditing && issue?.server === 'form' ? issue.message : null}
+      error={isEditing && issue?.server === 'form' ? issueLine(issue) : null}
     >
       {isEditing ? (
         <form onSubmit={save} className="max-w-xl">
@@ -329,7 +355,7 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
                 port={draft.imapPort}
                 onHost={set('imapHost')}
                 onPort={set('imapPort')}
-                error={issue?.server === 'imap' ? issue.message : null}
+                error={issue?.server === 'imap' ? issueLine(issue) : null}
                 autoFocus
               />
             )}
@@ -339,7 +365,7 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
               port={draft.smtpPort}
               onHost={set('smtpHost')}
               onPort={set('smtpPort')}
-              error={issue?.server === 'smtp' ? issue.message : null}
+              error={issue?.server === 'smtp' ? issueLine(issue) : null}
               autoFocus={!isInbound(record)}
             />
             {hasOneUsername ? (
@@ -437,7 +463,7 @@ const ServerFields = ({
   port: string;
   onHost: (event: ChangeEvent<HTMLInputElement>) => void;
   onPort: (event: ChangeEvent<HTMLInputElement>) => void;
-  error: string | null;
+  error: ReactNode;
   autoFocus?: boolean;
 }) => {
   const id = `address-${protocol.toLowerCase()}`;

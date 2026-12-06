@@ -2,7 +2,7 @@
 layout: ../layouts/Policy.astro
 title: Privacy policy
 description: What YOZZ's servers hold and can read, what they cannot, what your browser keeps, who else handles your data, why, for how long, and how to delete it.
-updated: 1 December 2026
+updated: 6 December 2026
 ---
 
 YOZZ is a zero-knowledge webmail client: a client over mail accounts you already have. Our servers
@@ -104,6 +104,38 @@ The app at mail.yozz.app, these policy pages, error pages and the command-line t
 PostHog. The app runs at its own address, apart from yozz.app, so PostHog's code never runs on the
 app's address or beside what mail.yozz.app stores.
 
+## Feedback you choose to send
+
+The app's Send feedback dialog (and Report a problem, beside some errors) sends a note to Fishball
+Feedback at feedback.fishball.app, a service Fishball Ltd runs for all its apps. Nothing is sent
+until you press Send feedback. A note is not part of your encrypted vault: it is stored in plain
+text, and we can read it.
+
+- **What a note carries:** your message; the topic, if you pick one (bug, idea or other); a reply
+  email, if you leave one (the dialog fills in the address you sign in with, and you can change or
+  clear it); and any files you attach, up to 10, as you chose them, with their names. With them
+  go the app (YOZZ), the platform (web), whether it is the live app or a development build, the
+  kind of screen you opened the dialog on (such as `/settings/new` or `/m/[view]`, never the page
+  address itself, which holds email addresses and message IDs), and your browser's language.
+- **What it does not carry:** your account ID, any analytics ID, your device or operating system
+  version, your mail servers, which message you were reading, or anything from your mailboxes.
+- **Where it goes:** the note and its files are stored on Cloudflare, in a database and a private
+  file store. To limit how often notes can be sent, the service keeps a keyed hash of your IP
+  address (not the address itself) with each note and file, and clears it after 48 hours. On the
+  live app, subject to hourly rate limits, Forward Email sends a plain-text copy of each note to
+  yo@fishball.app: your message, the reply email if you gave one, the details above, the names of
+  any files and a private signed link to view the note and its files (valid for 90 days; files are
+  not attached to the email). When you leave a reply email on the live app, Forward Email also
+  attempts one short plain-text confirmation from `noreply@feedback.fishball.app` (without
+  repeating your message or attachments), subject to per-address and hourly rate limits.
+- **How long:** a note and its files are deleted 365 days after you send them. Files uploaded but
+  never sent with a note are deleted after about 2 hours. The email copy stays in our mailbox until
+  we delete it: the 365-day deletion does not reach it.
+- **Deleting it sooner:** Delete account does not remove feedback you have already sent: it is
+  kept apart from your account. Write to [yo@fishball.app](mailto:yo@fishball.app), with the
+  reference the dialog showed you (`fb_` and 24 characters) if you have it, and we will delete the
+  note, its files and the email copy.
+
 ## Cookies and what your browser keeps
 
 On **api.yozz.app**:
@@ -172,14 +204,17 @@ The **`yozz` command-line tool** keeps, on the computer it runs on: its sign-in 
 ## Who else handles your data
 
 - **Cloudflare** hosts yozz.app, mail.yozz.app and api.yozz.app: the site, the app, our database,
-  the encrypted files, the relay and the logs above. Everything listed under "What our servers can see" is held there.
+  the encrypted files, the relay and the logs above. It also hosts feedback.fishball.app and the
+  feedback you send to it. Everything listed under "What our servers can see" is held there.
   [Privacy policy](https://www.cloudflare.com/privacypolicy/)
 - **Cloudflare's DNS resolver** (cloudflare-dns.com) answers lookups. Our servers ask it for your
   mail servers' addresses and for an added domain's mail records. In the app, your browser asks it
   directly for the keys that check who sent a message, so it sees the domains of the mail you
   open, from your IP address.
-- **Forward Email** (forwardemail.net) sends your sign-in links. It receives your email address and
-  the link. [Privacy policy](https://forwardemail.net/en/privacy)
+- **Forward Email** (forwardemail.net) sends your sign-in links, the email copy of feedback you
+  send, and the short confirmation email when you leave a reply address. It receives your email
+  address and the link, and the feedback emails described above.
+  [Privacy policy](https://forwardemail.net/en/privacy)
 - **Mail settings lookups.** When you add an address, our servers ask for its mail settings:
   Mozilla's Thunderbird settings database (autoconfig.thunderbird.net), the domain's own settings
   servers if it has them, and the mail provider found through the domain's MX record (that
@@ -205,7 +240,10 @@ We do not sell your data or use it for advertising.
   - keeping YOZZ working and secure: the request logs, the IP address and browser recorded with
     each session, and limits on how often the relay and settings lookup can be used;
   - knowing how many people visit the home page and the blog and whether they lead them to try
-    YOZZ: the count without cookies. You can object at any time by writing to us.
+    YOZZ: the count without cookies. You can object at any time by writing to us;
+  - reading the feedback you choose to send, confirming receipt, fixing what it reports and
+    answering you if you left a reply email, and the 48-hour IP hash that limits how often notes
+    can be sent.
 - **With your consent:** PostHog's cookie and storage, and what they allow: recognising a returning
   visitor and working out your country and city. Withdraw it at any time with "Cookie settings".
 
@@ -225,6 +263,8 @@ note of your cookie choice are strictly necessary, so they need no consent.
   a schedule. Write to us and we will delete it.
 - **Cloudflare's request logs:** 7 days.
 - **Visit counts for the home page and blog at PostHog:** no longer than 2 years.
+- **Feedback you send:** 365 days, its IP hash 48 hours, and its email copy until we delete it
+  (above).
 - **What your browser and the command-line tool keep:** until you log out or delete it, as above.
 
 ## Deleting your data
@@ -238,6 +278,8 @@ note of your cookie choice are strictly necessary, so they need no consent.
   your email address and your sign-in sessions stay, so you can make a new vault.
 - Neither reaches your mail. What is at your providers, including the Sent copies and drafts YOZZ
   put in your mailboxes, stays there.
+- Neither reaches feedback you have sent. Write to [yo@fishball.app](mailto:yo@fishball.app) to
+  have it deleted.
 
 **There is no recovery.** We never hold the key to your vault, so if you lose your password or
 passkey, we cannot open it for you. You can start again and add your addresses back.

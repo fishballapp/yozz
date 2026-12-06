@@ -2,25 +2,34 @@ import { CheckIcon } from '@phosphor-icons/react';
 import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useState } from 'react';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { Button, LinkButton } from '../ui/Button';
 import { FieldRow, Input } from '../ui/Field';
 import { AuthColumn, authActionClass, authProseClass } from './AuthColumn';
 import { requestSignupLink } from './auth-client';
 import { LinkSentActions } from './LinkSentActions';
 import { SetupSteps } from './SetupSteps';
-import { vaultErrorMessage } from './screen-policy';
+import { type ScreenFailure, vaultFailureOf } from './screen-policy';
 
 /** The worker's sender (`apps/worker-api/src/email.ts`), named so the link can be found in spam. */
 const LINK_SENDER = 'no-reply@yozz.app';
 
-/** Sends the sign-up link; resolves to what went wrong, or null once it is on its way. */
-const sendSignupLink = async (email: string): Promise<string | null> => {
+/**
+ * Sends the sign-up link; resolves to what went wrong, or null once it is on its way. A refusal
+ * under 500 is about the address typed; one over it is ours.
+ */
+const sendSignupLink = async (email: string): Promise<ScreenFailure | null> => {
   try {
     const res = await requestSignupLink(email);
-    if (res.error) return res.error.message || 'The login link could not be sent.';
+    if (res.error) {
+      return {
+        message: res.error.message || 'The login link could not be sent.',
+        isReportable: res.error.status >= 500,
+      };
+    }
     return null;
   } catch (err) {
-    return vaultErrorMessage(err);
+    return vaultFailureOf(err);
   }
 };
 
@@ -55,7 +64,7 @@ export const Welcome = () => {
   const [email, setEmail] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScreenFailure | null>(null);
 
   if (sentTo !== null) {
     return (
@@ -65,7 +74,7 @@ export const Welcome = () => {
         progress={<SetupSteps current={1} />}
         footer={footer}
       >
-        <LinkSentActions resend={() => sendSignupLink(sentTo)}>
+        <LinkSentActions resend={async () => (await sendSignupLink(sentTo))?.message ?? null}>
           <LinkButton onClick={() => setSentTo(null)}>Use a different address</LinkButton>
         </LinkSentActions>
         {import.meta.env.DEV && (
@@ -124,7 +133,8 @@ export const Welcome = () => {
         </FieldRow>
         {error !== null && (
           <p role="alert" className="text-base text-danger">
-            {error}
+            {error.message}
+            {error.isReportable && <ReportProblemLink isPrefixed />}
           </p>
         )}
         <Button type="submit" variant="primary" className={authActionClass} disabled={isBusy}>

@@ -25,6 +25,7 @@ import {
   usernameFor,
 } from '../../addresses/autoconfig';
 import { keepCompose } from '../../compose/intent';
+import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { useMail } from '../../store/MailProvider';
 import { Button, buttonClass, linkClass } from '../../ui/Button';
 import { Checkbox } from '../../ui/Checkbox';
@@ -32,7 +33,7 @@ import { FieldRow, Input, PasswordInput } from '../../ui/Field';
 import { Definition } from '../../ui/PageSection';
 import { AuthColumn } from '../../vault/AuthColumn';
 import { SetupSteps } from '../../vault/SetupSteps';
-import { vaultErrorMessage } from '../../vault/screen-policy';
+import { vaultFailureOf } from '../../vault/screen-policy';
 import { SettingsPane } from './SettingsPane';
 
 /**
@@ -89,7 +90,17 @@ type Servers = {
 type Problem = {
   readonly at: 'address' | 'servers' | 'server' | 'password' | 'submit';
   readonly message: string;
+  /** Ours or a server's, not something typed: Report a problem is offered beside it. */
+  readonly isReportable?: boolean;
 };
+
+/** A problem as a line: its sentence, and Report a problem when nothing typed caused it. */
+const problemLine = ({ message, isReportable }: Problem): ReactNode => (
+  <>
+    {message}
+    {isReportable === true && <ReportProblemLink isPrefixed />}
+  </>
+);
 
 const BLANK_SERVERS: Servers = { imapHost: '', imapPort: '993', smtpHost: '', smtpPort: '465' };
 
@@ -115,6 +126,7 @@ const serversAreValid = (servers: Servers, needsImap: boolean): boolean =>
 const problemFor = (failure: MailConnectionFailure, host: string): Problem => ({
   at: failure.kind === 'auth' ? 'password' : 'server',
   message: describeMailFailure(failure, host),
+  isReportable: failure.kind !== 'auth',
 });
 
 /** Demo mode answers from the fixtures in development only; a production demo has nothing to ask. */
@@ -172,7 +184,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
   const showFacts = isComplete && !isEditingServers;
   const serversProblem =
     problem !== null && (problem.at === 'servers' || problem.at === 'server')
-      ? problem.message
+      ? problemLine(problem)
       : null;
 
   const mark = (step: StepId, isDone: boolean) =>
@@ -340,7 +352,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
             message: first === undefined ? 'That form is not valid.' : first.message,
           });
         } else {
-          setProblem({ at: 'submit', message: vaultErrorMessage(err) });
+          setProblem({ at: 'submit', ...vaultFailureOf(err) });
         }
       } finally {
         if (attempt.current === attemptId) setBusyLabel(null);
@@ -494,7 +506,13 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                   </span>
                 </label>
                 <div className="flex items-center justify-between gap-4">
-                  <p className="text-base text-paper-dim">{serversNote()}</p>
+                  <p className="text-base text-paper-dim">
+                    {serversNote()}
+                    {/* The lookup itself broke, not the domain's settings: nothing found is normal. */}
+                    {lookup.state === 'done' && lookup.result.status === 'unavailable' && (
+                      <ReportProblemLink isPrefixed />
+                    )}
+                  </p>
                   {showFacts && (
                     <Button
                       variant="ghost"
@@ -533,7 +551,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
               step="servers"
               answer={done.has('servers') ? serversAnswer : undefined}
               onChange={done.has('servers') ? () => reopen('servers') : undefined}
-              error={problem?.at === 'server' ? problem.message : null}
+              error={problem?.at === 'server' ? problemLine(problem) : null}
             />
           )}
 
@@ -599,7 +617,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                 </div>
                 {problem?.at === 'submit' && (
                   <p role="alert" className="mt-6 text-base text-danger">
-                    {problem.message}
+                    {problemLine(problem)}
                   </p>
                 )}
                 <StepActions onCancel={() => (attempt.current += 1)}>
@@ -685,7 +703,7 @@ const StepLine = ({
   step: StepId;
   answer?: ReactNode;
   onChange?: () => void;
-  error?: string | null;
+  error?: ReactNode;
 }) => {
   const isFirst = useContext(IsFirstAddress);
   return (
@@ -722,7 +740,7 @@ const OpenStep = ({
   children,
 }: {
   step: StepId;
-  error?: string | null;
+  error?: ReactNode;
   children: ReactNode;
 }) => (
   <section className="mt-10 mb-8 first:mt-0 last:mb-0">

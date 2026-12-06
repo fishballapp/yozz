@@ -4,6 +4,7 @@ import { type AddressRecord, isInbound } from '@yozz.app/mail/addresses/record';
 import { cn } from 'cn';
 import type { ReactNode } from 'react';
 import { keepCompose } from '../compose/intent';
+import { useFeedback } from '../feedback/FeedbackProvider';
 import { useMail } from '../store/MailProvider';
 import { SendOnlyTag } from '../ui/SendOnlyTag';
 
@@ -68,6 +69,7 @@ const SettingsNav = () => {
   const { identities } = useMail();
   const { pathname } = useLocation();
   const { address: selected } = useParams({ strict: false });
+  const { isEnabled: isFeedbackEnabled, openFeedback } = useFeedback();
 
   return (
     <>
@@ -117,12 +119,25 @@ const SettingsNav = () => {
       </ul>
 
       <h2 className="label-rule px-5 pt-8 pb-2">Account</h2>
-      <ul className="border-t border-rule-soft pb-8">
+      <ul className={cn('border-t border-rule-soft', !isFeedbackEnabled && 'pb-8')}>
         <NavRow to="/settings/account" isActive={pathname.startsWith('/settings/account')}>
           <span className="block min-w-0 truncate text-base">Account</span>
           <span />
         </NavRow>
       </ul>
+      {/* An action, not a page: it opens a dialog, so it has no caret and never takes the bar. */}
+      {isFeedbackEnabled && (
+        <div className="border-t border-rule-soft pb-8">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => openFeedback()}
+            className="min-h-11 w-full py-2.5 pr-3 pl-5 text-left text-base text-paper-dim transition-colors hover:bg-ink-hover/60 hover:text-paper lg:py-2"
+          >
+            Send feedback
+          </button>
+        </div>
+      )}
     </>
   );
 };

@@ -44,7 +44,7 @@ jobs:
         run: |
           pnpm -F @yozz.app/web-marketing build
           pnpm -F @yozz.app/worker-web-marketing build
-          VITE_API_URL=https://api.yozz.app pnpm -F @yozz.app/web build
+          VITE_API_URL=https://api.yozz.app VITE_FEEDBACK_URL=https://feedback.fishball.app pnpm -F @yozz.app/web build
           pnpm -F @yozz.app/worker-web build
       # Before the Worker, so it never ships ahead of its schema. Needs the deploy token's D1: Edit.
       - name: Apply D1 migrations

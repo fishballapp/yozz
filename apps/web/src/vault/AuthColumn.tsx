@@ -1,5 +1,6 @@
 import { cn } from 'cn';
 import type { ReactNode } from 'react';
+import { useFeedback } from '../feedback/FeedbackProvider';
 import { proseClass } from '../ui/PageSection';
 import { Wordmark } from '../ui/Wordmark';
 import { getApiBaseUrl, isApiConfigured } from './api-base-url';
@@ -29,6 +30,18 @@ export const AuthColumn = ({
   footer?: ReactNode;
 }) => {
   const isConfigured = isApiConfigured();
+  const { isEnabled: isFeedbackEnabled, openFeedback } = useFeedback();
+  // Quiet, at the foot: a way to say something is wrong before there is an account to say it from.
+  const feedbackLink = isFeedbackEnabled && (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      onClick={() => openFeedback()}
+      className="text-base text-paper-faint underline decoration-rule underline-offset-4 transition-colors hover:text-paper hover:decoration-current max-sm:-my-3 max-sm:py-3"
+    >
+      Send feedback
+    </button>
+  );
 
   return (
     <div className="flex min-h-dvh flex-col bg-ink px-5 py-8 sm:px-8">
@@ -51,7 +64,16 @@ export const AuthColumn = ({
           <>
             <div className="mt-8">{children}</div>
             {footer !== undefined && (
-              <div className="mt-8 border-t border-rule-soft pt-6">{footer}</div>
+              <div
+                className={cn(
+                  'mt-8 border-t border-rule-soft pt-6',
+                  isFeedbackEnabled &&
+                    'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2',
+                )}
+              >
+                {footer}
+                {feedbackLink}
+              </div>
             )}
           </>
         ) : (
@@ -64,6 +86,9 @@ export const AuthColumn = ({
             </p>
             <p className="mt-3 font-mono text-2xs text-paper-faint">Would call {getApiBaseUrl()}</p>
           </div>
+        )}
+        {(!isConfigured || footer === undefined) && isFeedbackEnabled && (
+          <div className="mt-8 border-t border-rule-soft pt-6">{feedbackLink}</div>
         )}
       </div>
     </div>

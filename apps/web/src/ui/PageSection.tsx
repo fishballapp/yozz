@@ -25,7 +25,7 @@ export const PageSection = ({
   note?: ReactNode;
   /** A control that belongs to the whole section, such as Edit, set on the heading rule's right end. */
   action?: ReactNode;
-  error?: string | null;
+  error?: ReactNode;
   children: ReactNode;
 }) => (
   <section className="mb-10">

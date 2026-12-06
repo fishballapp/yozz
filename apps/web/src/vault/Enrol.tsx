@@ -2,6 +2,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { useEffect, useState } from 'react';
 import { keepCompose } from '../compose/intent';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { Button, LinkButton, linkClass } from '../ui/Button';
 import { FieldHint } from '../ui/Field';
 import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from './AuthColumn';
@@ -11,7 +12,7 @@ import { getSession } from './auth-client';
 import { PasswordFields } from './PasswordFields';
 import { checkPasskeyPrfCapability, PasskeyPrfError, type PrfCapability } from './passkey-prf';
 import { SetupSteps } from './SetupSteps';
-import { PASSKEY_OFFER, vaultErrorMessage } from './screen-policy';
+import { PASSKEY_OFFER, type ScreenFailure, vaultFailureOf } from './screen-policy';
 import { useVault } from './session';
 import {
   createPasskeyVault,
@@ -39,7 +40,7 @@ export const Enrol = () => {
 
   const [enrolStep, setEnrolStep] = useState<EnrolStep>({ step: 'checking' });
   const [busyKind, setBusyKind] = useState<'passkey' | 'password' | 'reset' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScreenFailure | null>(null);
   const [errorPanel, setErrorPanel] = useState<'passkey' | 'password' | 'reset' | null>(null);
   const [errorExtra, setErrorExtra] = useState<'login' | 'welcome' | 'password-instead' | null>(
     null,
@@ -79,14 +80,14 @@ export const Enrol = () => {
         const prf = await checkPasskeyPrfCapability();
         setEnrolStep({ step: 'choose', account, prf });
       } catch (err) {
-        setError(vaultErrorMessage(err));
+        setError(vaultFailureOf(err));
         setErrorPanel('reset');
       }
     })();
   }, [navigate, reset]);
 
   const handleEnrolError = (err: unknown, panel: 'passkey' | 'password') => {
-    setError(vaultErrorMessage(err));
+    setError(vaultFailureOf(err));
     setErrorPanel(panel);
     if (err instanceof UnlockError && err.message.startsWith('This account already has')) {
       void navigate({ to: '/login', search: previous => previous });
@@ -113,8 +114,9 @@ export const Enrol = () => {
     error === null || errorPanel !== panel ? null : (
       <div className="mt-3 space-y-2">
         <p role="alert" className="text-base text-danger">
-          {error}
+          {error.message}
           {errorExtra === 'password-instead' ? ' Set a password below instead.' : ''}
+          {error.isReportable && <ReportProblemLink isPrefixed />}
         </p>
         {errorExtra === 'login' && (
           <Link to="/login" search={previous => previous} className={linkClass}>
@@ -134,7 +136,8 @@ export const Enrol = () => {
       <AuthColumn title="Setting up your login" description="Checking your link…">
         {error !== null && (
           <p role="alert" className="text-base text-danger">
-            {error}
+            {error.message}
+            {error.isReportable && <ReportProblemLink isPrefixed />}
           </p>
         )}
       </AuthColumn>
@@ -167,7 +170,7 @@ export const Enrol = () => {
                 const prf = await checkPasskeyPrfCapability();
                 setEnrolStep({ step: 'choose', account: enrolStep.account, prf });
               } catch (err) {
-                setError(vaultErrorMessage(err));
+                setError(vaultFailureOf(err));
                 setErrorPanel('reset');
               } finally {
                 setBusyKind(null);
@@ -259,12 +262,15 @@ export const Enrol = () => {
             setError(null);
             setErrorExtra(null);
             if (password.length < MIN_PASSWORD_LENGTH) {
-              setError(`Use at least ${MIN_PASSWORD_LENGTH} characters.`);
+              setError({
+                message: `Use at least ${MIN_PASSWORD_LENGTH} characters.`,
+                isReportable: false,
+              });
               setErrorPanel('password');
               return;
             }
             if (password !== confirmPassword) {
-              setError('The two passwords do not match.');
+              setError({ message: 'The two passwords do not match.', isReportable: false });
               setErrorPanel('password');
               return;
             }

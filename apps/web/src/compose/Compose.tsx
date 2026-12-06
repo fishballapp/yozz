@@ -11,11 +11,14 @@ import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { type DraftFile, MAX_ATTACHMENT_BYTES } from '@yozz.app/mail/compose/draft';
 import type { DeleteOutcome } from '@yozz.app/mail/compose/draft-vault';
 import { seedFor } from '@yozz.app/mail/compose/seed';
+import type { MailConnectionFailure } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
 import { savedName } from '@yozz.app/mail/threads/attachment-content';
 import { cn } from 'cn';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { FeedbackDialogOutlet } from '../feedback/FeedbackDialog';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { useComposer, useMail } from '../store/MailProvider';
 import type { LoadStoredFile } from '../threads/AttachmentList';
 import { ATTACHMENT_LABEL, formatBytes } from '../threads/attachments';
@@ -121,6 +124,24 @@ const reportDiscard = async (discarded: Promise<DeleteOutcome | SessionEnded>) =
   if (outcome === 'deleted' || outcome === 'absent' || outcome === 'ended') return;
   reportProblem('Draft not discarded', DISCARD_REFUSALS[outcome]);
 };
+
+/**
+ * A refused send that is a server's or the relay's doing, not the person's: a wrong password, a
+ * message too large and the app's own refusals (no From, a failed upload, a draft edited elsewhere)
+ * each say what to do instead.
+ */
+const isReportableSendFailure = (failure: MailConnectionFailure): boolean => {
+  if (failure.kind === 'smtp') return failure.reason.kind !== 'too-large';
+  return (
+    failure.kind === 'relay' ||
+    failure.kind === 'tls' ||
+    failure.kind === 'imap' ||
+    failure.kind === 'stalled'
+  );
+};
+
+/** A line under the footer, and whether Report a problem belongs beside it. */
+type SendError = { readonly message: string; readonly isReportable: boolean };
 
 /** One sentence under the chips, for what a chip's own word can't say. */
 const uploadProblemOf = (files: readonly DraftFile[]): string | null => {
@@ -353,7 +374,7 @@ export const Compose = () => {
 
   // The URL → store sync, guarded by the intent it last acted on: the store values change on every keystroke.
   const [isSending, setIsSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<SendError | null>(null);
   const [pendingReads, setPendingReads] = useState(0);
   // Cc and Bcc are folded away until asked for; a reply-all opens with them out.
   const [showCopies, setShowCopies] = useState(false);
@@ -456,7 +477,10 @@ export const Compose = () => {
         if (!claimed.ok) {
           const host =
             identities.find(identity => identity.address === identityId)?.smtp.host ?? identityId;
-          setSendError(describeMailFailure(claimed.error, host));
+          setSendError({
+            message: describeMailFailure(claimed.error, host),
+            isReportable: isReportableSendFailure(claimed.error),
+          });
           return;
         }
         // The bytes are frozen; the rest of the send outlives this dialog.
@@ -464,7 +488,10 @@ export const Compose = () => {
         reportSend(claimed.value.settled, reopenDraft);
       } catch (err) {
         if (isCurrent()) {
-          setSendError(err instanceof Error ? err.message : String(err));
+          setSendError({
+            message: err instanceof Error ? err.message : String(err),
+            isReportable: true,
+          });
         }
       } finally {
         setIsSending(false);
@@ -516,7 +543,8 @@ export const Compose = () => {
   // Under either step's footer controls, across the whole grid.
   const sendErrorLine = sendError !== null && (
     <p className="col-span-full text-base text-danger" role="alert">
-      {sendError}
+      {sendError.message}
+      {sendError.isReportable && <ReportProblemLink host="compose" isPrefixed />}
     </p>
   );
   const isDocked = frame.readerLeft !== null;
@@ -624,6 +652,9 @@ export const Compose = () => {
               <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-rule bg-ink-sunken px-4 py-3">
                 <p role="alert" className="text-base text-paper-dim">
                   {SEND_STATE_NOTICE[openSendState]}
+                  {openSendState === 'unconfirmed' && (
+                    <ReportProblemLink host="compose" isPrefixed />
+                  )}
                 </p>
                 {openSendState === 'unconfirmed' && (
                   <>
@@ -794,9 +825,10 @@ export const Compose = () => {
                             0,
                           );
                           if (total > MAX_ATTACHMENT_BYTES) {
-                            setSendError(
-                              `Attachments must total under ${formatBytes(MAX_ATTACHMENT_BYTES)}.`,
-                            );
+                            setSendError({
+                              message: `Attachments must total under ${formatBytes(MAX_ATTACHMENT_BYTES)}.`,
+                              isReportable: false,
+                            });
                             return;
                           }
                           setSendError(null);
@@ -811,7 +843,10 @@ export const Compose = () => {
                               if (isCurrent()) attach(read);
                             } catch (err) {
                               if (isCurrent()) {
-                                setSendError(err instanceof Error ? err.message : String(err));
+                                setSendError({
+                                  message: err instanceof Error ? err.message : String(err),
+                                  isReportable: false,
+                                });
                               }
                             } finally {
                               setPendingReads(count => count - files.length);
@@ -911,6 +946,8 @@ export const Compose = () => {
                 )}
               </>
             )}
+            {/* Inside the composer, so feedback opened from it dims it rather than hiding under it. */}
+            <FeedbackDialogOutlet host="compose" />
           </Dialog.Popup>
         </Dialog.Viewport>
       </Dialog.Portal>

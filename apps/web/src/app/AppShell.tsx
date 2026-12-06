@@ -2,7 +2,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { CaretLeftIcon, ListIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
 import { Link, Navigate, Outlet, useLocation, useMatches, useParams } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AddressRail } from '../addresses/AddressRail';
 import { AgentTools } from '../agent/AgentTools';
 import { keepCompose, withCompose } from '../compose/intent';
@@ -66,8 +66,10 @@ const AppShellBody = () => {
   const [isRailOpen, setIsRailOpen] = useState(false);
   const [railWidth, setRailWidth, resetRailWidth] = useRailWidth();
   const isWide = useMediaQuery('(min-width: 64rem)');
+  const openRailRef = useRef<HTMLButtonElement>(null);
   const openRail = (
     <Button
+      ref={openRailRef}
       variant="ghost"
       size="icon"
       // Over the rows' star column, so what follows it starts on their sender column.
@@ -219,7 +221,10 @@ const AppShellBody = () => {
                 </Button>
               }
             />
-            <AddressRail onNavigate={() => setIsRailOpen(false)} />
+            <AddressRail
+              onNavigate={() => setIsRailOpen(false)}
+              feedbackReturnFocus={openRailRef}
+            />
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>

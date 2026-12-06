@@ -38,6 +38,7 @@ import { fullTime } from '@yozz.app/mail/time';
 import { cn } from 'cn';
 import { Fragment, type ReactNode, useId, useRef, useState } from 'react';
 import { type ComposeIntent, withCompose } from '../compose/intent';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { useMail } from '../store/MailProvider';
 import { Button, buttonClass } from '../ui/Button';
 import { useChromePref, useMediaQuery } from '../ui/chrome';
@@ -529,13 +530,15 @@ const MessageBody = ({
       return (
         <p className="text-paper-dim">
           Could not load this message.{' '}
+          {/* Neutral: the signal is spent on the surface's one primary action, and this is a retry. */}
           <button
             type="button"
             onClick={onRetry}
-            className="text-signal underline underline-offset-2"
+            className="text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
           >
             Try again
           </button>
+          <ReportProblemLink isPrefixed />
         </p>
       );
     case undefined: {

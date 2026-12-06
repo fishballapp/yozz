@@ -25,6 +25,7 @@
     "@better-auth/passkey": "catalog:",
     "@fontsource-variable/geist": "catalog:",
     "@fontsource-variable/geist-mono": "catalog:",
+    "@internal/feedback": "workspace:*",
     "@phosphor-icons/react": "catalog:",
     "@tanstack/markdown": "catalog:",
     "@tanstack/react-router": "catalog:",

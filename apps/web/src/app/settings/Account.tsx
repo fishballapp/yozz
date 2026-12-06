@@ -2,6 +2,8 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import type { RecordStore } from '@yozz.app/mail/vault/record-store';
 import { cn } from 'cn';
 import { useState } from 'react';
+import { FEEDBACK_FALLBACK_EMAIL } from '../../feedback/config';
+import { useFeedback } from '../../feedback/FeedbackProvider';
 import { Button, buttonClass } from '../../ui/Button';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { FieldRow, Input } from '../../ui/Field';
@@ -39,6 +41,7 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
   const navigate = useNavigate();
   const { session, lock } = useVault();
   const offer = usePasskeyOffer();
+  const { isEnabled: isFeedbackEnabled } = useFeedback();
   const { busy, errors, run, confirmDialog } = useSignInChange<Area>({
     cliKeys: CLI_KEY_FRESH_SIGN_IN,
     delete: DELETE_FRESH_SIGN_IN,
@@ -181,7 +184,26 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
 
       <PageSection
         label="Delete account"
-        note="Deletes your YOZZ account, your saved addresses and their passwords, your drafts, and everything else stored here. It cannot reach your mail: what is at your providers, including the Sent copies and draft copies YOZZ put in your mailboxes, stays there."
+        note={
+          <>
+            Deletes your YOZZ account, your saved addresses and their passwords, your drafts, and
+            everything else stored here. It cannot reach your mail: what is at your providers,
+            including the Sent copies and draft copies YOZZ put in your mailboxes, stays there.
+            {isFeedbackEnabled && (
+              <>
+                {' '}
+                Feedback you already sent is kept separately; email{' '}
+                <a
+                  href={`mailto:${FEEDBACK_FALLBACK_EMAIL}`}
+                  className="font-mono text-2xs text-paper underline underline-offset-4 transition-colors hover:text-paper-dim"
+                >
+                  {FEEDBACK_FALLBACK_EMAIL}
+                </a>{' '}
+                to have it removed.
+              </>
+            )}
+          </>
+        }
         error={openDeletion !== null ? null : errors.delete}
       >
         <Button

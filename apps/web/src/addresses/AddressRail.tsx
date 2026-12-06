@@ -1,5 +1,6 @@
 import {
   ArchiveIcon,
+  ChatTextIcon,
   GearIcon,
   MailboxIcon,
   NotePencilIcon,
@@ -12,11 +13,13 @@ import {
 import { Link, useLocation, useParams, useSearch } from '@tanstack/react-router';
 import { isNamedView, unreadCount, type ViewId, viewShown } from '@yozz.app/mail/threads/views';
 import { cn } from 'cn';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { keepCompose, withCompose } from '../compose/intent';
+import { useFeedback } from '../feedback/FeedbackProvider';
 import { useMail } from '../store/MailProvider';
 import { nameOfView } from '../threads/view-name';
 import { buttonClass } from '../ui/Button';
+import { Tooltip } from '../ui/Tooltip';
 import { Wordmark } from '../ui/Wordmark';
 
 /**
@@ -138,7 +141,15 @@ const SectionLabel = ({ children }: { children: ReactNode }) => (
   <p className="label-rule px-3 pt-4 pb-1.5">{children}</p>
 );
 
-export const AddressRail = ({ onNavigate }: { onNavigate?: () => void }) => {
+export const AddressRail = ({
+  onNavigate,
+  feedbackReturnFocus,
+}: {
+  onNavigate?: () => void;
+  /** In the mobile sheet, which closes as feedback opens: where focus goes when feedback closes. */
+  feedbackReturnFocus?: RefObject<HTMLElement | null>;
+}) => {
+  const { isEnabled: isFeedbackEnabled, openFeedback } = useFeedback();
   const { mailboxes, identities, areAddressesLoaded, threads, isDemo, junkFolders } = useMail();
   const sendOnlyCount = identities.length - mailboxes.length;
   // Not before they load: an account whose addresses are still being read has not none.
@@ -269,7 +280,10 @@ export const AddressRail = ({ onNavigate }: { onNavigate?: () => void }) => {
       </div>
 
       {isDemo && <p className="label-rule px-3 pb-2">Demo data · dev only</p>}
-      <div className="border-t border-rule-soft">
+      {/* One row split by a hairline: Settings keeps its icon, label and active bar; Send feedback
+          is a square icon cell with a tooltip so Settings keeps room at 176px, and opens a dialog
+          rather than a page so it never takes the bar. */}
+      <div className={cn('border-t border-rule-soft', isFeedbackEnabled && 'flex')}>
         <Link
           to="/settings"
           search={keepCompose}
@@ -277,6 +291,7 @@ export const AddressRail = ({ onNavigate }: { onNavigate?: () => void }) => {
           aria-current={isSettings ? 'page' : undefined}
           className={cn(
             'relative flex h-9 items-center gap-2.5 pr-2.5 pl-3 text-base transition-colors',
+            isFeedbackEnabled && 'h-11 min-w-0 flex-1 whitespace-nowrap lg:h-9',
             isSettings
               ? 'bg-ink-hover text-paper'
               : 'text-paper-dim hover:bg-ink-hover/60 hover:text-paper',
@@ -291,8 +306,27 @@ export const AddressRail = ({ onNavigate }: { onNavigate?: () => void }) => {
           >
             <GearIcon size={13} />
           </span>
-          <span>Settings</span>
+          <span className={cn(isFeedbackEnabled && 'truncate')}>Settings</span>
         </Link>
+        {isFeedbackEnabled && (
+          <>
+            <span aria-hidden className="w-px shrink-0 bg-rule-soft" />
+            <Tooltip label="Send feedback" side="top">
+              <button
+                type="button"
+                aria-label="Send feedback"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  onNavigate?.();
+                  openFeedback({ returnFocusTo: feedbackReturnFocus });
+                }}
+                className="flex size-11 shrink-0 items-center justify-center text-paper-faint transition-colors hover:bg-ink-hover/60 hover:text-paper lg:size-9"
+              >
+                <ChatTextIcon size={13} aria-hidden />
+              </button>
+            </Tooltip>
+          </>
+        )}
       </div>
     </nav>
   );
