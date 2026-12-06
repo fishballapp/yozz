@@ -83,6 +83,81 @@ describe('createForwardEmailClient', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('forwards optional headers, omits empty headers object, and rejects invalid header names or values', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await client.send({
+      to: 'user@example.com',
+      headers: { 'Auto-Submitted': 'auto-replied', 'X-Auto-Response-Suppress': 'All' },
+      subject: 'hi',
+      text: 'body',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
+      headers: { 'Auto-Submitted': 'auto-replied', 'X-Auto-Response-Suppress': 'All' },
+    });
+
+    fetchMock.mockClear();
+    await client.send({
+      to: 'user@example.com',
+      headers: {},
+      subject: 'hi',
+      text: 'body',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).not.toHaveProperty('headers');
+
+    fetchMock.mockClear();
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { 'Bad Name': 'ok' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { 'Auto-Submitted': '' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { 'Auto-Submitted': 'auto-replied\r\nBcc: evil@example.com' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { Bcc: 'evil@example.com' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { 'Auto-Submitted': '   ' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.com',
+        headers: { 'Auto-Submitted': 'ok\x00evil' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('throws with status + body on a provider error', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('quota', { status: 429 })));
 
