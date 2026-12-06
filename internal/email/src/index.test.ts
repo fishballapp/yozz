@@ -54,6 +54,35 @@ describe('createForwardEmailClient', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('forwards optional replyTo and rejects empty or multiline replyTo before hitting the network', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await client.send({
+      to: 'yo@example.app',
+      replyTo: 'user@example.com',
+      subject: 'hi',
+      text: 'body',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
+      replyTo: 'user@example.com',
+    });
+
+    fetchMock.mockClear();
+    await expect(
+      client.send({ to: 'yo@example.app', replyTo: '', subject: 'hi', text: 'body' }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'yo@example.app',
+        replyTo: 'user@example.com\r\nBcc: evil@example.com',
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('throws with status + body on a provider error', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('quota', { status: 429 })));
 

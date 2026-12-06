@@ -4,6 +4,8 @@ export type SendEmailInput = {
   // Defaults to the client's alias. May carry a display name: 'Acme <no-reply@acme.example>'.
   from?: string;
   to: string | readonly string[];
+  // Optional Reply-To address (must not contain CR or LF characters).
+  replyTo?: string;
   subject: string;
   text?: string;
   html?: string;
@@ -21,13 +23,21 @@ export type ForwardEmailClientOptions = {
   password: string;
 };
 
+const HEADER_LINE_BREAK_PATTERN = /[\r\n]/;
+
 export const createForwardEmailClient = ({
   alias,
   password,
 }: ForwardEmailClientOptions): EmailClient => ({
-  send: async ({ from = alias, to, subject, text, html, signal }) => {
+  send: async ({ from = alias, to, replyTo, subject, text, html, signal }) => {
     if (text === undefined && html === undefined) {
       throw new TypeError('send needs at least one of text/html');
+    }
+    if (
+      replyTo !== undefined &&
+      (replyTo.length === 0 || HEADER_LINE_BREAK_PATTERN.test(replyTo))
+    ) {
+      throw new TypeError('replyTo must be a non-empty single-line address');
     }
     const response = await fetch('https://api.forwardemail.net/v1/emails', {
       method: 'POST',
@@ -39,6 +49,7 @@ export const createForwardEmailClient = ({
       body: JSON.stringify({
         from,
         to: Array.isArray(to) ? to.join(', ') : to,
+        ...(replyTo !== undefined && { replyTo }),
         subject,
         ...(text !== undefined && { text }),
         ...(html !== undefined && { html }),
