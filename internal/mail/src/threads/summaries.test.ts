@@ -202,7 +202,7 @@ describe('threadFromSummary', () => {
     if (!message) return;
     expect(message.id).toBe('mid/<msg-1@example.com>');
     expect(message.locations).toEqual([
-      { mailbox: 'user@yozz.app', folder: 'inbox', uidValidity: 1, uid: 101 },
+      { mailbox: 'user@yozz.app', folder: 'inbox', uidValidity: 1, uid: 101, rawSize: 1024 },
     ]);
     expect(message.fromName).toBe('Alice Smith');
     expect(message.fromAddress).toBe('alice@example.com');
@@ -468,7 +468,7 @@ describe('ids that survive a move', () => {
     const after = threadsFromSummaries(read({ archive: [summaryOf({ uid: 31 })] }), me);
     expect(after.map(t => t.id)).toEqual(before.map(t => t.id));
     expect(after[0]?.messages[0]?.locations).toEqual([
-      { mailbox: me, folder: 'archive', uidValidity: 1, uid: 31 },
+      { mailbox: me, folder: 'archive', uidValidity: 1, uid: 31, rawSize: 1024 },
     ]);
   });
 
@@ -512,8 +512,8 @@ describe('ids that survive a move', () => {
     expect(messages.map(m => m.id)).toEqual(['mid/<msg-1@example.com>']);
     // One row on screen, two copies underneath.
     expect(messages[0]?.locations).toEqual([
-      { mailbox: me, folder: 'inbox', uidValidity: 1, uid: 5 },
-      { mailbox: me, folder: 'archive', uidValidity: 1, uid: 6 },
+      { mailbox: me, folder: 'inbox', uidValidity: 1, uid: 5, rawSize: 1024 },
+      { mailbox: me, folder: 'archive', uidValidity: 1, uid: 6, rawSize: 1024 },
     ]);
   });
 
@@ -550,8 +550,8 @@ describe('threads that span mailboxes', () => {
     expect(threads[0]?.messages).toHaveLength(1);
     // Same folder and instant, so the tie breaks on the physical id.
     expect(threads[0]?.messages[0]?.locations).toEqual([
-      { mailbox: home, folder: 'inbox', uidValidity: 1, uid: 42 },
-      { mailbox: work, folder: 'inbox', uidValidity: 1, uid: 1 },
+      { mailbox: home, folder: 'inbox', uidValidity: 1, uid: 42, rawSize: 1024 },
+      { mailbox: work, folder: 'inbox', uidValidity: 1, uid: 1, rawSize: 1024 },
     ]);
   });
 

@@ -45,10 +45,11 @@ const mocks = vi.hoisted(() => ({
   closeLive: vi.fn(async (_manager: number, _address: string) => {}),
   composer: {
     composer: {},
-    shared: { drafts: [] },
+    shared: { drafts: [], readStoredFile: async () => null },
     load: async () => {},
     reset: () => {},
     vaultSent: [],
+    storedSent: [],
   },
 }));
 

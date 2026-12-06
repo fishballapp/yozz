@@ -612,6 +612,107 @@ describe('IMAP Client transcripts and state machine', () => {
     });
   });
 
+  it('fetchRaw ignores wrong UID, sub-sections and partial BODY[]<origin> responses', async () => {
+    const respondWith = async (untaggedLines: string, requestedUid: number) => {
+      const pair = createTestDuplexPair();
+      const client = createImapClient(pair.client);
+      await pair.server.write(stringToBytes('* OK Ready\r\n'));
+      await client.greeting();
+      const serverPromise = (async () => {
+        await pair.server.read();
+        await pair.server.write(stringToBytes(`${untaggedLines}A0001 OK FETCH done\r\n`));
+      })();
+      const result = await client.fetchRaw(requestedUid);
+      await serverPromise;
+      pair.close();
+      return result;
+    };
+
+    const withDecoys = [
+      '* 1 FETCH (UID 99 BODY[] {5}\r\nwrong)\r\n',
+      '* 2 FETCH (BODY[] {6}\r\nnouid!)\r\n',
+      '* 3 FETCH (UID 42 BODY[HEADER] {6}\r\nFrom:a)\r\n',
+      '* 4 FETCH (UID 42 BODY[]<0> {4}\r\npart)\r\n',
+      '* 5 FETCH (UID 42 BODY[]<0.4> {4}\r\npart)\r\n',
+      '* 6 FETCH (UID 42 BODY[] {5}\r\nexact)\r\n',
+    ].join('');
+    expect(await respondWith(withDecoys, 42)).toEqual({
+      ok: true,
+      value: stringToBytes('exact'),
+    });
+
+    const onlyPartial = '* 4 FETCH (UID 42 BODY[]<0> {4}\r\npart)\r\n';
+    expect(await respondWith(onlyPartial, 42)).toEqual({
+      ok: false,
+      reason: { kind: 'no', text: 'Raw message body not found' },
+    });
+
+    const onlyWrongUid = '* 1 FETCH (UID 99 BODY[] {5}\r\nwrong)\r\n';
+    expect(await respondWith(onlyWrongUid, 42)).toEqual({
+      ok: false,
+      reason: { kind: 'no', text: 'Raw message body not found' },
+    });
+
+    const onlyHeader = '* 3 FETCH (UID 42 BODY[HEADER] {6}\r\nFrom:a)\r\n';
+    expect(await respondWith(onlyHeader, 42)).toEqual({
+      ok: false,
+      reason: { kind: 'no', text: 'Raw message body not found' },
+    });
+
+    const malformedOrigin = '* 7 FETCH (UID 42 BODY[]<bad> {5}\r\nhello)\r\n';
+    expect(await respondWith(malformedOrigin, 42)).toEqual({
+      ok: false,
+      reason: { kind: 'no', text: 'Raw message body not found' },
+    });
+
+    // Quoted BODY[] preserves raw wire octets without double-UTF-8-encoding.
+    const pair = createTestDuplexPair();
+    const quotedClient = createImapClient(pair.client);
+    await pair.server.write(stringToBytes('* OK Ready\r\n'));
+    await quotedClient.greeting();
+    const quotedBytes = new Uint8Array([0x68, 0x69, 0xc3, 0xa9, 0xff]);
+    const head = stringToBytes('* 1 FETCH (UID 42 BODY[] "');
+    const tail = stringToBytes('")\r\nA0001 OK FETCH done\r\n');
+    const frame = new Uint8Array(head.length + quotedBytes.length + tail.length);
+    frame.set(head);
+    frame.set(quotedBytes, head.length);
+    frame.set(tail, head.length + quotedBytes.length);
+    const serverPromise = (async () => {
+      await pair.server.read();
+      await pair.server.write(frame);
+    })();
+    expect(await quotedClient.fetchRaw(42)).toEqual({ ok: true, value: quotedBytes });
+    await serverPromise;
+    pair.close();
+  });
+
+  it('fetchRawMessages skips sub-sections and partial BODY[]<origin> responses', async () => {
+    const pair = createTestDuplexPair();
+    const client = createImapClient(pair.client);
+    await pair.server.write(stringToBytes('* OK Ready\r\n'));
+    await client.greeting();
+    const serverPromise = (async () => {
+      await pair.server.read();
+      await pair.server.write(
+        stringToBytes(
+          [
+            '* 1 FETCH (UID 10 BODY[HEADER] {6}\r\nFrom:a)\r\n',
+            '* 2 FETCH (UID 11 BODY[]<0> {4}\r\npart)\r\n',
+            '* 3 FETCH (UID 12 BODY[] {5}\r\nwhole)\r\n',
+            'A0001 OK FETCH done\r\n',
+          ].join(''),
+        ),
+      );
+    })();
+    const result = await client.fetchRawMessages('10:12');
+    await serverPromise;
+    pair.close();
+    expect(result).toEqual({
+      ok: true,
+      value: [{ uid: 12, bytes: stringToBytes('whole') }],
+    });
+  });
+
   it('handles LOGIN with non-ASCII password under LITERAL+ (one round trip)', async () => {
     const steps = parseTranscript('login-literal-plus.txt');
     await runTranscriptSession(steps, async client => {

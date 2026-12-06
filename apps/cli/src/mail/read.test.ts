@@ -10,6 +10,7 @@ import * as Fiber from 'effect/Fiber';
 import * as FileSystem from 'effect/FileSystem';
 import * as Path from 'effect/Path';
 import * as TestClock from 'effect/testing/TestClock';
+import { makeComposeWorld, SEND_ONLY } from '../compose/compose-world.ts';
 import { failureOf, runCli } from '../test-world.ts';
 import { ADDRESS, mail, makeMailWorld, SECOND, signedByStripe } from './mail-world.ts';
 
@@ -770,6 +771,392 @@ layer(NodeServices.layer)(it => {
           expect(message).not.toHaveProperty('htmlUrl');
           expect(message.untrusted.text).toContain('Hi Jason');
         }),
+      );
+    });
+
+    describe('--save-eml', () => {
+      it.effect(
+        'saves exact raw bytes once on cache miss, owner-only, never overwriting, deduplicating across a thread',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, homes, server, servers } = yield* makeMailWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'raw');
+            yield* fs.makeDirectory(dir, { recursive: true });
+            const existing = path.join(dir, 'Q3 Q4_ report.eml');
+            yield* fs.writeFileString(existing, 'keep me');
+
+            const encoder = new TextEncoder();
+            const prefix = encoder.encode(
+              `X-Delivery-Copy: inbox-primary\r\nFrom: Stripe <billing@stripe.com>\r\nTo: <${ADDRESS}>\nSubject: Q3/Q4: report\r\nMessage-ID: <m1@stripe.com>\r\nDate: Thu, 01 Oct 2026 08:00:00 +0000\r\n\r\n${'x'.repeat(999)}\r\n`,
+            );
+            const rawBytes = new Uint8Array(prefix.length + 4);
+            rawBytes.set(prefix);
+            rawBytes.set([0x00, 0xff, 0x0d, 0x0a], prefix.length);
+
+            server.deliver('INBOX', mail(1, { subject: 'Q3/Q4: report', raw: rawBytes }));
+            server.deliver(
+              'INBOX',
+              mail(2, {
+                subject: 'Re: Q3/Q4: report',
+                inReplyTo: '<m1@stripe.com>',
+                references: ['<m1@stripe.com>'],
+                text: 'Follow-up.',
+              }),
+            );
+
+            const { exit, stdout, stderr } = yield* runCli(
+              ['read', 'mid/<m1@stripe.com>', '--save-eml', dir],
+              { fetch: world.fetch, homes, servers },
+            );
+
+            assert.isTrue(Exit.isSuccess(exit), stderr);
+            const out = JSON.parse(stdout);
+            expect(out.emlSavedCount).toBe(2);
+            expect(out).not.toHaveProperty('emlNotSaved');
+            const [first, second] = out.threads[0].messages;
+            expect(first.eml).toEqual({
+              path: path.join(dir, 'Q3 Q4_ report (2).eml'),
+              source: 'imap',
+              mailbox: ADDRESS,
+            });
+            expect(second.eml).toEqual({
+              path: path.join(dir, 'Q3 Q4_ report (3).eml'),
+              source: 'imap',
+              mailbox: ADDRESS,
+            });
+            expect(yield* fs.readFileString(existing)).toBe('keep me');
+            expect(new Uint8Array(yield* fs.readFile(first.eml.path))).toEqual(rawBytes);
+            const stat = yield* fs.stat(first.eml.path);
+            expect(stat.mode & 0o777).toBe(0o600);
+            // Each message fetched BODY.PEEK[] exactly once (shared between save and parse).
+            const rawFetches = server.commands.filter(command => command.includes('BODY.PEEK[]'));
+            expect(rawFetches).toHaveLength(2);
+          }),
+      );
+
+      it.effect(
+        'fetches fresh SELECT on a cache hit and keeps cached body when UIDVALIDITY changed',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, homes, server, servers } = yield* makeMailWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'raw');
+            server.deliver('INBOX', mail(1, { text: 'Cached body stays readable.' }));
+
+            const warm = yield* runCli(['read', 'mid/<m1@stripe.com>'], {
+              fetch: world.fetch,
+              homes,
+              servers,
+            });
+            assert.isTrue(Exit.isSuccess(warm.exit), warm.stderr);
+
+            // Cache hit with valid UIDVALIDITY still exports raw bytes via SELECT + BODY.PEEK[].
+            const okRun = yield* runCli(['read', 'mid/<m1@stripe.com>', '--save-eml', dir], {
+              fetch: world.fetch,
+              homes,
+              servers,
+            });
+            assert.isTrue(Exit.isSuccess(okRun.exit), okRun.stderr);
+            const okOut = JSON.parse(okRun.stdout);
+            expect(okOut.emlSavedCount).toBe(1);
+            expect(okOut.threads[0].messages[0].eml.source).toBe('imap');
+
+            // Renumber INBOX on the server while cache is still fresh (< 2 min).
+            const inbox = server.folders.get('INBOX');
+            if (inbox === undefined) throw new Error('missing INBOX');
+            inbox.uidValidity += 1;
+
+            const staleRun = yield* runCli(['read', 'mid/<m1@stripe.com>', '--save-eml', dir], {
+              fetch: world.fetch,
+              homes,
+              servers,
+            });
+            assert.isTrue(Exit.isSuccess(staleRun.exit), staleRun.stderr);
+            const staleOut = JSON.parse(staleRun.stdout);
+            expect(staleOut.emlSavedCount).toBe(0);
+            expect(staleOut.threads[0].messages[0].untrusted.text).toContain(
+              'Cached body stays readable.',
+            );
+            expect(staleOut.threads[0].messages[0].emlError.code).toBe('MailServerError');
+            expect(staleOut.threads[0].messages[0].emlError.message).toContain('renumbered');
+            expect(staleOut.emlNotSaved).toHaveLength(1);
+            expect(staleOut.emlNotSaved[0]).toMatchObject({
+              id: 'mid/<m1@stripe.com>',
+              reason: 'error',
+            });
+          }),
+      );
+
+      it.effect(
+        'exports vault-held send-only copies, skips drafts, and reports legacy records unavailable',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, addSendOnly, run, sendOnlySmtp } = yield* makeComposeWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'raw');
+            const filePath = path.join(yield* fs.makeTempDirectoryScoped(), 'note.txt');
+            yield* fs.writeFileString(filePath, 'hello attachment');
+            yield* addSendOnly();
+
+            const drafted = yield* run([
+              'draft',
+              '--from',
+              SEND_ONLY,
+              '--to',
+              'kate@example.com',
+              '--subject',
+              'Vault Copy',
+              '--text',
+              'Body line.',
+              '--attach',
+              filePath,
+            ]);
+            assert.isTrue(Exit.isSuccess(drafted.exit), drafted.stderr);
+            const { draftId } = JSON.parse(drafted.stdout).draft;
+
+            // Draft alone: skipped, not counted as not-saved.
+            const draftRead = yield* run(['read', draftId, '--save-eml', dir]);
+            assert.isTrue(Exit.isSuccess(draftRead.exit), draftRead.stderr);
+            const draftOut = JSON.parse(draftRead.stdout);
+            expect(draftOut.emlSavedCount).toBe(0);
+            expect(draftOut).not.toHaveProperty('emlNotSaved');
+
+            const sent = yield* run(['send', draftId]);
+            assert.isTrue(Exit.isSuccess(sent.exit), sent.stderr);
+            const { messageId } = JSON.parse(sent.stdout);
+
+            const vaultRead = yield* run(['read', messageId, '--save-eml', dir]);
+            assert.isTrue(Exit.isSuccess(vaultRead.exit), vaultRead.stderr);
+            const vaultOut = JSON.parse(vaultRead.stdout);
+            expect(vaultOut.emlSavedCount).toBe(1);
+            expect(vaultOut.threads[0].messages[0].eml).toEqual({
+              path: path.join(dir, 'Vault Copy.eml'),
+              source: 'vault',
+            });
+            expect(yield* fs.readFileString(vaultOut.threads[0].messages[0].eml.path)).toBe(
+              `${sendOnlySmtp.delivered[0]?.data}\r\n`,
+            );
+
+            // Legacy sent record with no frozen `message`.
+            const legacyId = '<legacy-sent@fishball.test>';
+            yield* world.putRecord({
+              type: SENT_RECORD_TYPE,
+              naturalKey: legacyId,
+              revision: 1,
+              plaintext: JSON.stringify({
+                messageId: legacyId,
+                at: Temporal.Instant.from('2026-10-01T00:00:00Z').epochMilliseconds,
+                date: 'Thu, 01 Oct 2026 08:00:00 +0000',
+                from: SEND_ONLY,
+                to: 'kate@example.com',
+                cc: '',
+                subject: 'Legacy',
+                body: 'Old send.',
+              }),
+            });
+            const legacyRead = yield* run(['read', `mid/${legacyId}`, '--save-eml', dir]);
+            assert.isTrue(Exit.isSuccess(legacyRead.exit), legacyRead.stderr);
+            const legacyOut = JSON.parse(legacyRead.stdout);
+            expect(legacyOut.emlSavedCount).toBe(0);
+            expect(legacyOut.threads[0].messages[0].emlError.code).toBe('NotFound');
+            expect(legacyOut.emlNotSaved).toEqual([
+              {
+                id: `mid/${legacyId}`,
+                reason: 'unavailable',
+                message: 'No stored raw message is available for this sent copy.',
+              },
+            ]);
+          }),
+      );
+
+      it.effect(
+        'reports emlSavedCount and capped emlNotSaved even when budget truncates rows',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, homes, servers } = yield* makeMailWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'raw');
+            const sendOnly = 'out@fishball.test';
+            yield* world.putRecord({
+              type: ADDRESS_RECORD_TYPE,
+              naturalKey: sendOnly,
+              revision: 1,
+              plaintext: JSON.stringify({
+                address: sendOnly,
+                smtp: { host: 'smtp.fishball.test', port: 465, username: sendOnly, password: 'x' },
+              } satisfies AddressRecord),
+            });
+            const ids: string[] = [];
+            for (let index = 1; index <= 25; index += 1) {
+              const messageId = `<legacy-${index}@fishball.test>`;
+              ids.push(`mid/${messageId}`);
+              yield* world.putRecord({
+                type: SENT_RECORD_TYPE,
+                naturalKey: messageId,
+                revision: 1,
+                plaintext: JSON.stringify({
+                  messageId,
+                  at:
+                    Temporal.Instant.from('2026-10-01T00:00:00Z').epochMilliseconds + index * 1000,
+                  date: 'Thu, 01 Oct 2026 08:00:00 +0000',
+                  from: sendOnly,
+                  to: 'kate@example.com',
+                  cc: '',
+                  subject: `Legacy ${index}`,
+                  body: `text ${index} `.repeat(200),
+                }),
+              });
+            }
+
+            const { exit, stdout, stderr } = yield* runCli(['read', ...ids, '--save-eml', dir], {
+              fetch: world.fetch,
+              homes,
+              servers,
+            });
+            assert.isTrue(Exit.isSuccess(exit), stderr);
+            const out = JSON.parse(stdout);
+            expect(out.truncated).toBe(true);
+            expect(out.emlSavedCount).toBe(0);
+            expect(out.emlNotSaved).toHaveLength(20);
+            expect(out.omittedEmlNotSaved).toBe(5);
+          }),
+      );
+
+      it.effect(
+        'round-trips raw IMAP bytes bit-for-bit from --save-eml through draft --attach and SMTP send',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { server, smtp, run } = yield* makeComposeWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'roundtrip');
+            const encoder = new TextEncoder();
+            const headerAndBody = encoder.encode(
+              `X-Report-Token: abc.123\r\nFrom: spam@bad.example\r\nTo: <${ADDRESS}>\nSubject: Prize\r\nMessage-ID: <spam@bad.example>\r\nDate: Thu, 01 Oct 2026 08:00:00 +0000\r\n\r\n${'z'.repeat(999)}\r\n`,
+            );
+            const exact = new Uint8Array(headerAndBody.length + 4);
+            exact.set(headerAndBody);
+            exact.set([0x00, 0xfe, 0xff, 0x0a], headerAndBody.length);
+            server.deliver(
+              'INBOX',
+              mail(1, { subject: 'Prize', messageId: '<spam@bad.example>', raw: exact }),
+            );
+
+            const exported = yield* run(['read', 'mid/<spam@bad.example>', '--save-eml', dir]);
+            assert.isTrue(Exit.isSuccess(exported.exit), exported.stderr);
+            const emlPath: string = JSON.parse(exported.stdout).threads[0].messages[0].eml.path;
+
+            const drafted = yield* run([
+              'draft',
+              '--from',
+              ADDRESS,
+              '--to',
+              'abuse@example.net',
+              '--subject',
+              'Spam report',
+              '--text',
+              'Original attached.',
+              '--attach',
+              emlPath,
+            ]);
+            assert.isTrue(Exit.isSuccess(drafted.exit), drafted.stderr);
+            const { draftId } = JSON.parse(drafted.stdout).draft;
+
+            const sent = yield* run(['send', draftId]);
+            assert.isTrue(Exit.isSuccess(sent.exit), sent.stderr);
+            const wire = smtp.delivered[0]?.data ?? '';
+            expect(wire).toContain('Content-Type: application/octet-stream\r\n');
+            expect(wire).toContain('Content-Disposition: attachment; filename="Prize.eml"\r\n');
+            expect(wire).toContain('Content-Transfer-Encoding: base64\r\n');
+            const match =
+              /Content-Disposition: attachment; filename="Prize\.eml"\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+?)\r\n\r\n--/.exec(
+                wire,
+              );
+            expect(match?.[1]).toBeDefined();
+            const decoded = Uint8Array.fromBase64((match?.[1] ?? '').replace(/\s+/g, ''));
+            expect(decoded).toEqual(exact);
+          }),
+      );
+
+      it.effect(
+        'prefers the non-sent copy across collapsed mailboxes and records its mailbox',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, homes, server, second, addSecond, servers } = yield* makeMailWorld();
+            yield* addSecond();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'raw');
+            const shared = mail(1, {
+              from: ADDRESS,
+              to: SECOND,
+              subject: 'Cross account',
+              messageId: '<cross@fishball.test>',
+            });
+            const sentRaw = new TextEncoder().encode(
+              `Bcc: secret@example.org\r\nFrom: <${ADDRESS}>\r\nTo: <${SECOND}>\r\nSubject: Cross account\r\nMessage-ID: <cross@fishball.test>\r\nDate: ${shared.date}\r\n\r\nHi\r\n`,
+            );
+            const inboxRaw = new TextEncoder().encode(
+              `X-Received-By: second\r\nFrom: <${ADDRESS}>\r\nTo: <${SECOND}>\r\nSubject: Cross account\r\nMessage-ID: <cross@fishball.test>\r\nDate: ${shared.date}\r\n\r\nHi\r\n`,
+            );
+            server.deliver('Sent', { ...shared, raw: sentRaw });
+            second.deliver('INBOX', { ...shared, raw: inboxRaw });
+
+            const { exit, stdout, stderr } = yield* runCli(
+              ['read', 'mid/<cross@fishball.test>', '--save-eml', dir],
+              { fetch: world.fetch, homes, servers },
+            );
+            assert.isTrue(Exit.isSuccess(exit), stderr);
+            const out = JSON.parse(stdout);
+            expect(out.emlSavedCount).toBe(1);
+            expect(out.threads[0].messages[0].eml).toEqual({
+              path: path.join(dir, 'Cross account.eml'),
+              source: 'imap',
+              mailbox: SECOND,
+            });
+            expect(new Uint8Array(yield* fs.readFile(out.threads[0].messages[0].eml.path))).toEqual(
+              inboxRaw,
+            );
+          }),
+      );
+
+      it.effect(
+        'records a per-message write failure in emlError/emlNotSaved without aborting read',
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { world, homes, server, servers } = yield* makeMailWorld();
+            const dir = path.join(yield* fs.makeTempDirectoryScoped(), 'readonly');
+            yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+            const message = mail(1, { subject: 'Keep reading?', messageId: '<ro@fishball.test>' });
+            server.deliver('INBOX', message);
+            // Lock directory read-only after creation so saveAttachment fails with EACCES.
+            yield* fs.chmod(dir, 0o500);
+            try {
+              const { exit, stdout, stderr } = yield* runCli(
+                ['read', 'mid/<ro@fishball.test>', '--save-eml', dir],
+                { fetch: world.fetch, homes, servers },
+              );
+              assert.isTrue(Exit.isSuccess(exit), stderr);
+              const out = JSON.parse(stdout);
+              expect(out.emlSavedCount).toBe(0);
+              expect(out.emlNotSaved).toHaveLength(1);
+              expect(out.emlNotSaved[0]).toMatchObject({
+                id: 'mid/<ro@fishball.test>',
+                reason: 'error',
+              });
+              expect(out.threads[0].messages[0].emlError.code).toBe('UsageError');
+              expect(out.threads[0].messages[0].untrusted.text.length).toBeGreaterThan(0);
+            } finally {
+              yield* fs.chmod(dir, 0o700);
+            }
+          }),
       );
     });
   });

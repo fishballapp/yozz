@@ -94,6 +94,48 @@ export const savedName = (name: string): string => {
   return `${trimDotsAndSpaces(stem) || 'attachment'}${extension}`;
 };
 
+const EML_EXTENSION = '.eml';
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu;
+
+/** Removes trailing dots, spaces, and repeated `.eml` endings in O(n) time without lowering the whole string. */
+const stripTrailingEml = (text: string): string => {
+  let end = text.length;
+  for (;;) {
+    while (end > 0 && isDotOrSpace(text.charAt(end - 1))) end -= 1;
+    if (
+      end >= EML_EXTENSION.length &&
+      text.slice(end - EML_EXTENSION.length, end).toLowerCase() === EML_EXTENSION
+    ) {
+      end -= EML_EXTENSION.length;
+      continue;
+    }
+    return text.slice(0, end);
+  }
+};
+
+/**
+ * The `.eml` filename for an exported message, derived from its subject through `savedName`. Path
+ * separators become spaces so `"Q3/Q4 report"` keeps both halves, Windows-forbidden characters
+ * become `_`, Windows reserved device names get a leading `_`, repeated `.eml` endings are stripped
+ * (before and after truncation), an empty stem falls back to `"message"`, and the 192-byte cap
+ * keeps `.eml`.
+ */
+export const emlFilenameOf = (subject: string): string => {
+  const maxStemBytes = MAX_NAME_BYTES - bytesOf(EML_EXTENSION);
+  const flattened = withoutDirectionOverrides(subject.normalize('NFC'))
+    .replace(HIDING, character => (character === '\n' || character === '\t' ? ' ' : ''))
+    .replace(/[/\\]/gu, ' ')
+    .replace(/[:<>"|?*]/gu, '_');
+  // Strip `.eml` before trimming leading dots so `".eml"` yields `""`, not `"eml"`.
+  const stem = trimDotsAndSpaces(stripTrailingEml(flattened));
+  const truncated = trimDotsAndSpaces(stripTrailingEml(withinBytes(stem, maxStemBytes)));
+  const rawStem = truncated || 'message';
+  const safeStem = WINDOWS_RESERVED_NAME.test(rawStem)
+    ? trimDotsAndSpaces(stripTrailingEml(withinBytes(`_${rawStem}`, maxStemBytes))) || '_message'
+    : rawStem;
+  return savedName(`${safeStem}${EML_EXTENSION}`);
+};
+
 const ascii = (text: string) => Array.from(text, character => character.charCodeAt(0));
 
 const startsWith = (bytes: Uint8Array, signature: readonly number[], offset = 0) =>

@@ -10,6 +10,7 @@ import {
   CaretDownIcon,
   CodeIcon,
   DotsThreeIcon,
+  DownloadSimpleIcon,
   EnvelopeSimpleIcon,
   type Icon,
   MailboxIcon,
@@ -22,6 +23,7 @@ import {
 } from '@phosphor-icons/react';
 import { Link, useSearch } from '@tanstack/react-router';
 import { replyAllCc } from '@yozz.app/mail/compose/seed';
+import { emlFilenameOf } from '@yozz.app/mail/threads/attachment-content';
 import { movesOffered } from '@yozz.app/mail/threads/reconcile';
 import type { SenderCheck, ThreadState } from '@yozz.app/mail/threads/thread';
 import {
@@ -34,7 +36,7 @@ import {
 } from '@yozz.app/mail/threads/thread';
 import { fullTime } from '@yozz.app/mail/time';
 import { cn } from 'cn';
-import { Fragment, type ReactNode, useId, useState } from 'react';
+import { Fragment, type ReactNode, useId, useRef, useState } from 'react';
 import { type ComposeIntent, withCompose } from '../compose/intent';
 import { useMail } from '../store/MailProvider';
 import { Button, buttonClass } from '../ui/Button';
@@ -43,16 +45,19 @@ import { IconSwitch } from '../ui/IconSwitch';
 import { reportProblem } from '../ui/Toast';
 import { Tooltip } from '../ui/Tooltip';
 import { AttachmentList } from './AttachmentList';
+import { download } from './attachment-preview';
 import { HtmlBody } from './HtmlBody';
 import { JUNK_COPY } from './junk-copy';
 import { linkify } from './linkify';
+import { useIsMounted } from './save-attachment';
 import { unsubscribeActionOf } from './unsubscribe-action';
 import { UNSUBSCRIBE_COPY } from './unsubscribe-copy';
 
 /**
  * Every message says who it was written to under its From line, the way Gmail does: one "to me,
  * Alice" line whose caret opens the envelope. Reply, Reply all and Forward sit under the last
- * message; an earlier one offers the same three from a menu on its header line. Which one you press
+ * message; an earlier one offers the same three from a menu on its header line, which also holds
+ * `Download .eml` for any message with an exportable raw source. Which reply button you press
  * decides what is quoted, never who the mail goes to (`seedFor`).
  */
 
@@ -340,39 +345,77 @@ const repliesTo = (message: Message, canReplyAll: boolean) =>
     weight: 'regular' | 'bold';
   }[];
 
-/** An earlier message's replies: one icon on its header line, so a long thread is not a column of buttons. */
-const MoreReplies = ({ message, canReplyAll }: { message: Message; canReplyAll: boolean }) => (
-  <Menu.Root>
-    <Tooltip label="Reply or forward">
-      <Menu.Trigger
-        aria-label={`Reply to or forward the message from ${message.fromName}`}
-        className={cn(
-          buttonClass({ variant: 'ghost', size: 'icon' }),
-          'size-11 data-[popup-open]:bg-ink-hover data-[popup-open]:text-paper lg:size-7',
-        )}
-      >
-        <DotsThreeIcon size={15} weight="bold" />
-      </Menu.Trigger>
-    </Tooltip>
-    <Menu.Portal>
-      <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-30">
-        <Menu.Popup className="min-w-40 border border-rule bg-ink-raised py-1 outline-none">
-          {repliesTo(message, canReplyAll).map(({ id, intent, label, ariaLabel, Icon, weight }) => (
-            <Menu.LinkItem
-              key={id}
-              closeOnClick
-              render={<Link to="." search={withCompose(intent)} aria-label={ariaLabel} />}
-              className="flex h-11 items-center gap-2 px-3 text-base text-paper outline-none data-[highlighted]:bg-ink-hover lg:h-8"
-            >
-              <Icon size={13} weight={weight} />
-              {label}
-            </Menu.LinkItem>
-          ))}
-        </Menu.Popup>
-      </Menu.Positioner>
-    </Menu.Portal>
-  </Menu.Root>
-);
+/** Per-message actions: earlier messages hold replies here, and any exportable message offers `.eml` download. */
+const MessageMenu = ({
+  message,
+  canReplyAll,
+  hasReplyItems,
+  canDownload,
+  isDownloading,
+  onDownload,
+}: {
+  message: Message;
+  canReplyAll: boolean;
+  hasReplyItems: boolean;
+  canDownload: boolean;
+  isDownloading: boolean;
+  onDownload: () => void;
+}) => {
+  const isRepliesOnly = hasReplyItems && !canDownload;
+  return (
+    <Menu.Root>
+      <Tooltip label={isRepliesOnly ? 'Reply or forward' : 'Message actions'}>
+        <Menu.Trigger
+          aria-label={
+            isRepliesOnly
+              ? `Reply to or forward the message from ${message.fromName}`
+              : `Actions for the message from ${message.fromName}`
+          }
+          className={cn(
+            buttonClass({ variant: 'ghost', size: 'icon' }),
+            'size-11 data-[popup-open]:bg-ink-hover data-[popup-open]:text-paper lg:size-7',
+          )}
+        >
+          <DotsThreeIcon size={15} weight="bold" />
+        </Menu.Trigger>
+      </Tooltip>
+      <Menu.Portal>
+        <Menu.Positioner side="bottom" align="end" sideOffset={4} className="z-30">
+          <Menu.Popup className="min-w-40 border border-rule bg-ink-raised py-1 outline-none">
+            {hasReplyItems &&
+              repliesTo(message, canReplyAll).map(
+                ({ id, intent, label, ariaLabel, Icon, weight }) => (
+                  <Menu.LinkItem
+                    key={id}
+                    closeOnClick
+                    render={<Link to="." search={withCompose(intent)} aria-label={ariaLabel} />}
+                    className="flex h-11 items-center gap-2 px-3 text-base text-paper outline-none data-[highlighted]:bg-ink-hover lg:h-8"
+                  >
+                    <Icon size={13} weight={weight} />
+                    {label}
+                  </Menu.LinkItem>
+                ),
+              )}
+            {hasReplyItems && canDownload && (
+              <Menu.Separator className="my-1 border-t border-rule-soft" />
+            )}
+            {canDownload && (
+              <Menu.Item
+                disabled={isDownloading}
+                closeOnClick
+                onClick={onDownload}
+                className="flex h-11 cursor-default items-center gap-2 px-3 text-base text-paper outline-none data-[disabled]:text-paper-faint data-[highlighted]:bg-ink-hover lg:h-8"
+              >
+                <DownloadSimpleIcon size={13} />
+                {isDownloading ? 'Downloading…' : 'Download .eml'}
+              </Menu.Item>
+            )}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+};
 
 /**
  * `sm` on a pointer, full 44px on touch. Only the last message carries Reply, Reply all and
@@ -540,10 +583,13 @@ const READING_MODES = [
 
 export const ThreadReader = ({
   thread,
+  preferredMailbox,
   onClose,
   onTriaged,
 }: {
   thread: ThreadState;
+  /** The mailbox of an address view, so `.eml` export fetches that mailbox's copy when collapsed across accounts. */
+  preferredMailbox?: string | undefined;
   onClose: () => void;
   /** After a move the store accepted, the next thread in the list is up. */
   onTriaged: () => void;
@@ -558,8 +604,44 @@ export const ThreadReader = ({
     junkFolders,
     markUnread,
     loadBody,
+    canDownloadRaw,
+    fetchRawMessage,
     readStoredFile,
   } = useMail();
+  const isMounted = useIsMounted();
+  const inFlightDownloadsRef = useRef(new Set<string>());
+  const [downloadingKeys, setDownloadingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const downloadKeyOf = (messageId: string) =>
+    `${thread.id}\0${messageId}\0${preferredMailbox ?? ''}`;
+  const downloadMessage = async (messageId: string) => {
+    const downloadKey = downloadKeyOf(messageId);
+    if (inFlightDownloadsRef.current.has(downloadKey)) return;
+    inFlightDownloadsRef.current.add(downloadKey);
+    setDownloadingKeys(current => new Set(current).add(downloadKey));
+    try {
+      const outcome = await fetchRawMessage(thread.id, messageId, preferredMailbox);
+      if (!isMounted() || (!outcome.ok && outcome.reason === 'stale')) return;
+      if (!outcome.ok) {
+        reportProblem('Message not downloaded', outcome.message);
+        return;
+      }
+      download({
+        name: emlFilenameOf(thread.subject),
+        size: outcome.bytes.byteLength,
+        kind: 'other',
+        content: outcome.bytes,
+      });
+    } finally {
+      inFlightDownloadsRef.current.delete(downloadKey);
+      if (isMounted()) {
+        setDownloadingKeys(current => {
+          const next = new Set(current);
+          next.delete(downloadKey);
+          return next;
+        });
+      }
+    }
+  };
   // One choice for every HTML body, kept across reloads like the pane widths.
   const [mode, setMode] = useChromePref<ReadingMode>('yozz:reading-mode', 'html', raw =>
     raw === 'text' ? 'text' : 'html',
@@ -580,8 +662,6 @@ export const ThreadReader = ({
     };
   // A star, an unread mark and a move all act on server copies, so a conversation with none offers none.
   const canMark = isOnServer(thread);
-  const hasMenu = (index: number) =>
-    index < thread.messages.length - 1 && thread.messages[index]?.isDraft !== true;
   const hasHtml = thread.messages.some(message => message.html !== undefined);
   const isWide = useMediaQuery('(min-width: 64rem)');
   // From `lg` an open composer sits beside the reader (a docked reply) or over it, so nothing here
@@ -779,80 +859,87 @@ export const ThreadReader = ({
       </header>
 
       <div ref={setPane} className="min-h-0 flex-1 overflow-y-auto">
-        {thread.messages.map((message, index) => (
-          <div
-            key={message.id}
-            className={cn('relative px-5 pt-4 pb-6', index > 0 && 'border-t border-rule-soft')}
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <p
-                dir="auto"
-                className={cn('text-base font-medium text-paper', hasMenu(index) && 'pr-9 lg:pr-0')}
-              >
-                {/* A draft nobody has chosen a From for has neither a name nor an address. */}
-                {message.isDraft === true && message.fromAddress === '' ? (
-                  <span className="font-normal text-paper-faint">(no From address)</span>
-                ) : (
-                  <>
-                    {message.fromName}
-                    <span className="ml-2 font-mono text-2xs font-normal text-paper-faint">
-                      {message.fromAddress}
-                    </span>
-                  </>
-                )}
-              </p>
-              <div className="flex items-center gap-2">
-                <p className="font-mono text-2xs text-paper-faint">{fullTime(message.at)}</p>
-                {/* The last message's replies sit under it in full. */}
-                {hasMenu(index) && canCompose && (
-                  // Top right of the message on a phone, where the time has a line of its own; beside
-                  // the time from `lg`. Either way its glyph sits on the content edge.
-                  <div
-                    className={cn(
-                      'absolute top-1 right-1.5 lg:static lg:-my-1 lg:-mr-1.5',
-                      message.bodyStatus !== undefined && 'invisible',
-                    )}
-                  >
-                    <MoreReplies message={message} canReplyAll={canReplyAll} />
-                  </div>
-                )}
-              </div>
-            </div>
-            {/* A draft has no envelope yet. */}
-            {message.to !== undefined && (
-              <MessageDetails message={message} ownedAddresses={ownedAddresses} pane={pane} />
-            )}
-
-            {/* Body copy is the one place in this app that is READ rather than scanned, so it
-                gets full-strength ink and a measure of about 75 letters. An HTML body is the
-                sender's own document instead: it gets the width its 600px-grid templates assume,
-                and its type is set inside the frame, not here. */}
+        {thread.messages.map((message, index) => {
+          const isEarlier = index < thread.messages.length - 1 && message.isDraft !== true;
+          const hasReplyItems = isEarlier && canCompose && message.bodyStatus === undefined;
+          const canDownload = message.isDraft !== true && canDownloadRaw(message);
+          const showMenu = hasReplyItems || canDownload;
+          return (
             <div
-              className={cn(
-                'mt-3 space-y-3',
-                message.html !== undefined && mode === 'html' ? 'max-w-2xl' : PROSE_CLASS,
-              )}
+              key={message.id}
+              className={cn('relative px-5 pt-4 pb-6', index > 0 && 'border-t border-rule-soft')}
             >
-              <MessageBody
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <p
+                  dir="auto"
+                  className={cn('text-base font-medium text-paper', showMenu && 'pr-9 lg:pr-0')}
+                >
+                  {/* A draft nobody has chosen a From for has neither a name nor an address. */}
+                  {message.isDraft === true && message.fromAddress === '' ? (
+                    <span className="font-normal text-paper-faint">(no From address)</span>
+                  ) : (
+                    <>
+                      {message.fromName}
+                      <span className="ml-2 font-mono text-2xs font-normal text-paper-faint">
+                        {message.fromAddress}
+                      </span>
+                    </>
+                  )}
+                </p>
+                <div className="flex items-center gap-2">
+                  <p className="font-mono text-2xs text-paper-faint">{fullTime(message.at)}</p>
+                  {showMenu && (
+                    // Top right of the message on a phone, where the time has a line of its own; beside
+                    // the time from `lg`. Either way its glyph sits on the content edge.
+                    <div className="absolute top-1 right-1.5 lg:static lg:-my-1 lg:-mr-1.5">
+                      <MessageMenu
+                        message={message}
+                        canReplyAll={canReplyAll}
+                        hasReplyItems={hasReplyItems}
+                        canDownload={canDownload}
+                        isDownloading={downloadingKeys.has(downloadKeyOf(message.id))}
+                        onDownload={() => void downloadMessage(message.id)}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+              {/* A draft has no envelope yet. */}
+              {message.to !== undefined && (
+                <MessageDetails message={message} ownedAddresses={ownedAddresses} pane={pane} />
+              )}
+
+              {/* Body copy is the one place in this app that is READ rather than scanned, so it
+                  gets full-strength ink and a measure of about 75 letters. An HTML body is the
+                  sender's own document instead: it gets the width its 600px-grid templates assume,
+                  and its type is set inside the frame, not here. */}
+              <div
+                className={cn(
+                  'mt-3 space-y-3',
+                  message.html !== undefined && mode === 'html' ? 'max-w-2xl' : PROSE_CLASS,
+                )}
+              >
+                <MessageBody
+                  message={message}
+                  mode={mode}
+                  onRetry={() => loadBody(thread.id, message.id)}
+                />
+              </div>
+
+              {message.attachments !== undefined && message.attachments.length > 0 && (
+                <AttachmentList attachments={message.attachments} loadFile={readStoredFile} />
+              )}
+
+              <MessageActions
                 message={message}
-                mode={mode}
-                onRetry={() => loadBody(thread.id, message.id)}
+                thread={thread}
+                canReplyAll={canReplyAll}
+                isLast={index === thread.messages.length - 1}
+                canCompose={canCompose}
               />
             </div>
-
-            {message.attachments !== undefined && message.attachments.length > 0 && (
-              <AttachmentList attachments={message.attachments} loadFile={readStoredFile} />
-            )}
-
-            <MessageActions
-              message={message}
-              thread={thread}
-              canReplyAll={canReplyAll}
-              isLast={index === thread.messages.length - 1}
-              canCompose={canCompose}
-            />
-          </div>
-        ))}
+          );
+        })}
       </div>
     </article>
   );

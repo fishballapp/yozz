@@ -300,9 +300,11 @@ export const createLiveManager = (deps: {
         quietFor(SUMMARIES_QUIET_LIMIT_MS, () => client.fetchSummariesBySeq(seqSet)),
       fetchAttachmentNames: uidSet =>
         quietFor(SUMMARIES_QUIET_LIMIT_MS, () => client.fetchAttachmentNames(uidSet)),
-      ensureSelected: async name => {
+      ensureSelected: async (name, options) => {
         const known = socket().selectedInfo;
-        if (socket().selected === name && known !== null) return { ok: true, value: known };
+        if (options?.isFresh !== true && socket().selected === name && known !== null) {
+          return { ok: true, value: known };
+        }
         const res = await select(name);
         if (res.ok && name === 'INBOX') noticeInbox(conn, res.value);
         return res;

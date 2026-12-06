@@ -18,6 +18,9 @@ const {
   setFlag,
   syncMailbox,
   fetchOpenBodyAt,
+  fetchRawAt,
+  sentRecords,
+  storedFiles,
   thread,
   shown,
 } = vi.hoisted(() => {
@@ -29,11 +32,23 @@ const {
       plaintext: JSON.stringify({ address, smtp: host, imap: host }),
     };
   });
+  const sentRecords: { naturalKey: string; plaintext: string }[] = [];
+  const storedFiles = new Map<string, Uint8Array<ArrayBuffer>>();
   return {
     session: {
       userId: 'user',
-      files: {},
-      store: { list: async (type: string) => (type === 'address' ? records : []) },
+      files: {
+        get: async (fileId: string) => storedFiles.get(fileId) ?? null,
+        list: async () => ({ files: [], usedBytes: 0, capBytes: 1024 }),
+        remove: async () => {},
+      },
+      store: {
+        list: async (type: string) => {
+          if (type === 'address') return records;
+          if (type === 'sent') return sentRecords;
+          return [];
+        },
+      },
     },
     /** What the store told the live manager to call when INBOX changes. */
     live: { onMailboxChanged: (_address: string) => {} },
@@ -42,6 +57,9 @@ const {
     setFlag: vi.fn(),
     syncMailbox: vi.fn(),
     fetchOpenBodyAt: vi.fn(),
+    fetchRawAt: vi.fn(),
+    sentRecords,
+    storedFiles,
     // One conversation in both mailboxes' inboxes, so a move is one command per mailbox.
     thread: {
       id: 't1',
@@ -95,6 +113,7 @@ vi.mock('@yozz.app/mail/threads/sync', () => ({
 vi.mock('@yozz.app/mail/threads/bodies', async importOriginal => ({
   ...(await importOriginal<typeof import('@yozz.app/mail/threads/bodies')>()),
   fetchOpenBodyAt,
+  fetchRawAt,
 }));
 vi.mock('@yozz.app/mail/threads/summaries', () => ({
   threadsFromMailboxes: () => (shown.threads.length > 0 ? shown.threads : [thread]),
@@ -120,6 +139,9 @@ afterEach(async () => {
   prefetchBodies.mockReset();
   setFlag.mockReset();
   fetchOpenBodyAt.mockReset();
+  fetchRawAt.mockReset();
+  sentRecords.length = 0;
+  storedFiles.clear();
   shown.threads = [];
   // A sync that never lands, so nothing but the write under test changes the threads.
   syncMailbox.mockReset().mockReturnValue(new Promise(() => {}));
@@ -876,6 +898,203 @@ describe('MailProvider opening a message a move took somewhere unsaid', () => {
 
     const outcome = await act(async () => mail().loadBody('t1', 'm1'));
     expect(outcome).toMatchObject({ status: 'loaded', body: ['Lunch at one?'] });
+  });
+});
+
+describe('MailProvider raw .eml export', () => {
+  const twoMailboxThread = (): ThreadState => ({
+    ...thread,
+    messages: [
+      {
+        ...thread.messages[0]!,
+        locations: [
+          { mailbox: 'a@example.com', folder: 'sent', uidValidity: 1, uid: 7, rawSize: 111 },
+          { mailbox: 'b@example.com', folder: 'inbox', uidValidity: 1, uid: 9, rawSize: 222 },
+        ],
+      },
+    ],
+  });
+
+  it('prefers the address-view mailbox copy (with its own rawSize and fresh SELECT) and non-sent in unified', async () => {
+    shown.threads = [twoMailboxThread()];
+    const rawA = new Uint8Array([1, 2, 3]);
+    const rawB = new Uint8Array([4, 5, 6]);
+    fetchRawAt
+      .mockResolvedValueOnce({ ok: true, value: rawB })
+      .mockResolvedValueOnce({ ok: true, value: rawA });
+    await mount();
+
+    const unifiedOutcome = await act(async () => mail().fetchRawMessage('t1', 'm1'));
+    expect(unifiedOutcome).toEqual({ ok: true, bytes: rawB });
+    expect(fetchRawAt.mock.calls[0]?.[2]).toMatchObject({
+      mailbox: 'b@example.com',
+      folder: 'inbox',
+      uid: 9,
+      rawSize: 222,
+    });
+    expect(fetchRawAt.mock.calls[0]?.[3]).toBe(222);
+    expect(fetchRawAt.mock.calls[0]?.[4]).toEqual({ isFreshSelect: true });
+
+    const addressOutcome = await act(async () =>
+      mail().fetchRawMessage('t1', 'm1', 'A@EXAMPLE.COM'),
+    );
+    expect(addressOutcome).toEqual({ ok: true, bytes: rawA });
+    expect(fetchRawAt.mock.calls[1]?.[2]).toMatchObject({
+      mailbox: 'a@example.com',
+      folder: 'sent',
+      uid: 7,
+      rawSize: 111,
+    });
+    expect(fetchRawAt.mock.calls[1]?.[3]).toBe(111);
+  });
+
+  it('follows UIDPLUS moves preserving original rawSize, and refuses fallback when preferred copy moved without UIDPLUS', async () => {
+    shown.threads = [
+      {
+        ...thread,
+        messages: [
+          {
+            ...thread.messages[0]!,
+            locations: [
+              { mailbox: 'a@example.com', folder: 'inbox', uidValidity: 1, uid: 7, rawSize: 333 },
+              { mailbox: 'b@example.com', folder: 'inbox', uidValidity: 1, uid: 7, rawSize: 444 },
+            ],
+          },
+        ],
+      },
+    ];
+    moveMessages.mockImplementation((_run: unknown, targets: readonly FlagTarget[], to: Folder) => {
+      const isFirstMailbox = moveMessages.mock.calls.length === 1;
+      return Promise.resolve({
+        ok: true,
+        value: targets.flatMap(target =>
+          target.uids.map(uid => ({
+            from: { folder: target.folder, uidValidity: target.uidValidity, uid },
+            to: isFirstMailbox ? { folder: to, uidValidity: 3, uid: 107 } : null,
+          })),
+        ),
+      });
+    });
+    fetchRawAt.mockResolvedValue({ ok: true, value: new Uint8Array([9]) });
+    await mount();
+    syncMailbox.mockClear();
+
+    await act(async () => {
+      mail().moveThreads(['t1'], 'archive');
+    });
+    await vi.waitFor(() => expect(moveMessages).toHaveBeenCalledTimes(2));
+
+    const movedWithUidplus = await act(async () =>
+      mail().fetchRawMessage('t1', 'm1', 'a@example.com'),
+    );
+    expect(movedWithUidplus).toEqual({ ok: true, bytes: new Uint8Array([9]) });
+    expect(fetchRawAt.mock.calls[0]?.[2]).toMatchObject({
+      mailbox: 'a@example.com',
+      folder: 'archive',
+      uidValidity: 3,
+      uid: 107,
+      rawSize: 333,
+    });
+    expect(fetchRawAt.mock.calls[0]?.[3]).toBe(333);
+
+    fetchRawAt.mockClear();
+    const pendingPreferred = await act(async () =>
+      mail().fetchRawMessage('t1', 'm1', 'b@example.com'),
+    );
+    expect(pendingPreferred).toMatchObject({ ok: false, reason: 'failed' });
+    if (!pendingPreferred.ok && pendingPreferred.reason === 'failed') {
+      expect(pendingPreferred.message).toContain('Still confirming');
+    }
+    expect(fetchRawAt).not.toHaveBeenCalled();
+  });
+
+  it('returns stale when the session ends mid-fetch', async () => {
+    const pendingRaw = Promise.withResolvers<{
+      readonly ok: true;
+      readonly value: Uint8Array<ArrayBuffer>;
+    }>();
+    fetchRawAt.mockReturnValue(pendingRaw.promise);
+    await mount();
+
+    const inFlight = mail().fetchRawMessage('t1', 'm1', 'a@example.com');
+    await vi.waitFor(() => expect(fetchRawAt).toHaveBeenCalledTimes(1));
+
+    const root = roots.pop();
+    await act(async () => root?.unmount());
+    pendingRaw.resolve({ ok: true, value: new Uint8Array([1, 2]) });
+    expect(await inFlight).toEqual({ ok: false, reason: 'stale' });
+  });
+
+  it('checks canDownloadRaw and assembles exact bytes for vault-held sent records with a frozen message', async () => {
+    const headBytes = new TextEncoder().encode(
+      'From: sendonly@example.com\r\nTo: you@example.org\r\nSubject: Hi\r\n\r\n',
+    );
+    const tailBytes = new TextEncoder().encode('\r\n');
+    const wholeHead = new Uint8Array(headBytes.length + tailBytes.length);
+    wholeHead.set(headBytes);
+    wholeHead.set(tailBytes, headBytes.length);
+    storedFiles.set('file-1', new Uint8Array([1, 2, 3]));
+    sentRecords.push(
+      {
+        naturalKey: '<with-msg@example.com>',
+        plaintext: JSON.stringify({
+          messageId: '<with-msg@example.com>',
+          at: 1,
+          date: 'Thu, 01 Oct 2026 08:00:00 +0000',
+          from: 'sendonly@example.com',
+          to: 'you@example.org',
+          cc: '',
+          subject: 'Hi',
+          body: 'Hello',
+          message: {
+            head: wholeHead.toBase64(),
+            splices: [{ at: headBytes.length, fileId: 'file-1' }],
+          },
+          attachments: [{ id: 'file-1', name: 'a.bin', size: 3, kind: 'other' }],
+        }),
+      },
+      {
+        naturalKey: '<legacy@example.com>',
+        plaintext: JSON.stringify({
+          messageId: '<legacy@example.com>',
+          at: 2,
+          date: 'Thu, 01 Oct 2026 08:01:00 +0000',
+          from: 'sendonly@example.com',
+          to: 'you@example.org',
+          cc: '',
+          subject: 'Old',
+          body: 'Legacy',
+        }),
+      },
+    );
+    const withMsg = {
+      ...thread.messages[0]!,
+      id: 'm-vault',
+      messageId: '<with-msg@example.com>',
+      locations: [
+        { mailbox: 'sendonly@example.com', folder: 'sent' as const, uidValidity: 0, uid: 1 },
+      ],
+    };
+    const legacy = {
+      ...withMsg,
+      id: 'm-legacy',
+      messageId: '<legacy@example.com>',
+    };
+    const draft = { ...thread.messages[0]!, id: 'm-draft', isDraft: true };
+    shown.threads = [{ ...thread, messages: [withMsg, legacy, draft] }];
+    await mount();
+
+    await vi.waitFor(() => expect(mail().canDownloadRaw(withMsg)).toBe(true));
+    expect(mail().canDownloadRaw(legacy)).toBe(false);
+    expect(mail().canDownloadRaw(draft)).toBe(false);
+
+    const outcome = await act(async () => mail().fetchRawMessage('t1', 'm-vault'));
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(new TextDecoder().decode(outcome.bytes)).toBe(
+        'From: sendonly@example.com\r\nTo: you@example.org\r\nSubject: Hi\r\n\r\nAQID\r\n',
+      );
+    }
   });
 });
 

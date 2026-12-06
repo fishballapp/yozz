@@ -144,6 +144,8 @@ export type Location = {
   readonly folder: Folder;
   readonly uidValidity: number;
   readonly uid: number;
+  /** `RFC822.SIZE` of this physical copy when the summary supplied it. */
+  readonly rawSize?: number;
 };
 
 /** The IMAP folders a sync reads. A closed set, so an id can carry one. */
@@ -247,6 +249,40 @@ export const VAULT_UID_VALIDITY = 0;
 
 /** A copy a server holds, so a flag write or a move has something there to change. */
 export const isServerCopy = ({ uidValidity }: Location) => uidValidity !== VAULT_UID_VALIDITY;
+
+/**
+ * Picks the deterministic physical server copy to read or export raw bytes from. When
+ * `preferredMailbox` holds a copy (an address view), only its copies compete; otherwise every
+ * mailbox does. Non-`sent` copies win over `sent`, then `FOLDERS` order, then physical id.
+ */
+export const selectRawCopy = (
+  locations: readonly Location[],
+  preferredMailbox?: string,
+): Location | undefined => {
+  const serverCopies = locations.filter(isServerCopy);
+  if (serverCopies.length === 0) return undefined;
+  const exactCopies =
+    preferredMailbox === undefined
+      ? []
+      : serverCopies.filter(({ mailbox }) => mailbox === preferredMailbox);
+  const preferredCopies =
+    exactCopies.length > 0 || preferredMailbox === undefined
+      ? exactCopies
+      : serverCopies.filter(
+          ({ mailbox }) => mailbox.toLowerCase() === preferredMailbox.toLowerCase(),
+        );
+  const candidates = preferredCopies.length > 0 ? preferredCopies : serverCopies;
+  return candidates.toSorted((left, right) => {
+    const bySent = Number(left.folder === 'sent') - Number(right.folder === 'sent');
+    if (bySent !== 0) return bySent;
+    const byFolder = FOLDERS.indexOf(left.folder) - FOLDERS.indexOf(right.folder);
+    if (byFolder !== 0) return byFolder;
+    const leftId = physicalIdOf(left);
+    const rightId = physicalIdOf(right);
+    if (leftId < rightId) return -1;
+    return leftId > rightId ? 1 : 0;
+  })[0];
+};
 
 /**
  * Some copy of it is on a server. A conversation of drafts, vault-held sent mail or a message whose

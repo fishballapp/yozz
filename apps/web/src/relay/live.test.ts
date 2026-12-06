@@ -1012,7 +1012,7 @@ describe('createLiveManager', () => {
     expect(order).toEqual(['u1', 'u2', 'b1']);
   });
 
-  it('ensureSelected skips a second SELECT of the same folder', async () => {
+  it('ensureSelected skips a second SELECT of the same folder unless isFresh is true', async () => {
     const manager = createManager();
     await manager.run(MAILBOX, {
       priority: 'user',
@@ -1021,12 +1021,13 @@ describe('createLiveManager', () => {
       run: async client => {
         await client.ensureSelected('INBOX');
         await client.ensureSelected('INBOX');
+        await client.ensureSelected('INBOX', { isFresh: true });
         await client.select('Sent');
         await client.ensureSelected('INBOX');
         return { ok: true, value: undefined };
       },
     });
-    expect(clients[0]?.selects).toEqual(['INBOX', 'Sent', 'INBOX']);
+    expect(clients[0]?.selects).toEqual(['INBOX', 'INBOX', 'Sent', 'INBOX']);
   });
 
   it('enters idle after the queue drains and done() runs before the next task', async () => {
@@ -1420,6 +1421,28 @@ describe('createLiveManager', () => {
       );
       await flush();
       await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ idling: true }));
+      expect(mailboxChanges).toEqual([MAILBOX.address]);
+    });
+
+    it('fresh ensureSelected notifies of new mail in INBOX instead of swallowing it as a sync read', async () => {
+      const manager = createManager();
+      await manager.run(
+        MAILBOX,
+        task(async mail => {
+          client().folders.INBOX = { exists: 3, uidNext: 4 };
+          await mail.select('INBOX');
+          await mail.select('Sent');
+          client().folders.INBOX = { exists: 4, uidNext: 5 };
+          return { ok: true, value: undefined };
+        }),
+      );
+      await manager.run(
+        MAILBOX,
+        task(async mail => {
+          await mail.ensureSelected('INBOX', { isFresh: true });
+          return { ok: true, value: undefined };
+        }),
+      );
       expect(mailboxChanges).toEqual([MAILBOX.address]);
     });
 

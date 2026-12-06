@@ -24,6 +24,7 @@ export const saveAttachment = Effect.fn('mail.saveAttachment')(function* (
   dir: string,
   name: string,
   content: Uint8Array,
+  label = 'attachments',
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -37,8 +38,7 @@ export const saveAttachment = Effect.fn('mail.saveAttachment')(function* (
       Effect.as(file),
       Effect.catchReason('PlatformError', 'AlreadyExists', () => attempt(n + 1)),
       Effect.mapError(
-        ({ message }) =>
-          new UsageError({ message: `Can't save attachments in ${dir}: ${message}` }),
+        ({ message }) => new UsageError({ message: `Can't save ${label} in ${dir}: ${message}` }),
       ),
     );
   };

@@ -10,7 +10,10 @@ import { useAdvancePast } from './use-advance';
 export const ThreadPage = () => {
   const { view, _splat: threadId } = useParams({ from: '/_app/m/$view/t/$' });
   const navigate = useNavigate({ from: '/m/$view/t/$' });
-  const { threads, markRead, loadBody } = useMail();
+  const { mailboxes, threads, markRead, loadBody } = useMail();
+  const preferredMailbox =
+    mailboxes.find(mailbox => mailbox.address === view)?.address ??
+    mailboxes.find(mailbox => mailbox.address.toLowerCase() === view.toLowerCase())?.address;
   const advancePast = useAdvancePast();
   // The root can change under a URL (paging, a move), so the id is tried as a message of a thread before it is called missing.
   const thread = threadByHandle(threads, threadId ?? '');
@@ -37,6 +40,7 @@ export const ThreadPage = () => {
   return (
     <ThreadReader
       thread={thread}
+      preferredMailbox={preferredMailbox}
       onTriaged={() => advancePast(thread.id)}
       // Closing keeps the search.
       onClose={() => navigate({ to: '/m/$view', params: { view }, search: previous => previous })}

@@ -31,6 +31,8 @@ export type FakeMessage = {
   readonly dkimSignature?: string;
   /** The value of a `List-Unsubscribe` field. */
   readonly listUnsubscribe?: string;
+  /** Exact raw RFC 5322 bytes to serve verbatim for `BODY.PEEK[]` instead of synthesizing them. */
+  readonly raw?: Uint8Array;
 };
 
 type Stored = {
@@ -314,7 +316,7 @@ export const makeFakeImapServer = ({
     if (box === undefined) throw new Error(`no mailbox ${name}`);
     const uid = box.uidNext;
     box.uidNext += 1;
-    box.messages.push({ uid, flags: new Set(flags), message, raw: rawOf(message) });
+    box.messages.push({ uid, flags: new Set(flags), message, raw: message.raw ?? rawOf(message) });
     for (const idler of idlers) idler(name);
     return uid;
   };

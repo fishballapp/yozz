@@ -6,20 +6,27 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThreadPage } from './ThreadPage';
 
-const route = vi.hoisted(() => ({ threadId: 't1' }));
+const route = vi.hoisted(() => ({ view: 'unified', threadId: 't1' }));
 const mail = vi.hoisted(() => ({
+  mailboxes: [] as { address: string }[],
   threads: [] as Thread[],
   markRead: vi.fn(),
   loadBody: vi.fn(),
 }));
+const readerProps = vi.hoisted(() => ({ preferredMailbox: undefined as string | undefined }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ view: 'unified', _splat: route.threadId }),
+  useParams: () => ({ view: route.view, _splat: route.threadId }),
   useNavigate: () => vi.fn(),
   Link: () => null,
 }));
 vi.mock('./use-advance', () => ({ useAdvancePast: () => vi.fn() }));
-vi.mock('./ThreadReader', () => ({ ThreadReader: () => null }));
+vi.mock('./ThreadReader', () => ({
+  ThreadReader: ({ preferredMailbox }: { preferredMailbox?: string }) => {
+    readerProps.preferredMailbox = preferredMailbox;
+    return null;
+  },
+}));
 vi.mock('../store/MailProvider', () => ({ useMail: () => mail }));
 
 /** A fresh object each time, as every store render hands out. */
@@ -50,6 +57,9 @@ const show = async (threadId: string, ...threads: Thread[]) => {
 afterEach(async () => {
   await act(async () => root.render(null));
   mail.markRead.mockReset();
+  mail.mailboxes = [];
+  route.view = 'unified';
+  readerProps.preferredMailbox = undefined;
 });
 
 describe('ThreadPage marking read', () => {
@@ -82,5 +92,18 @@ describe('ThreadPage marking read', () => {
   it('leaves a read thread alone', async () => {
     await show('t1', { ...unread('t1', ['m1']), isUnread: false });
     expect(mail.markRead).not.toHaveBeenCalled();
+  });
+
+  it('passes preferredMailbox in an address view and leaves it unset in named views', async () => {
+    mail.mailboxes = [{ address: 'work@example.com' }];
+    await show('t1', { ...unread('t1', ['m1']), isUnread: false });
+    expect(readerProps.preferredMailbox).toBeUndefined();
+    route.view = 'WORK@example.com';
+    await show('t1', { ...unread('t1', ['m1']), isUnread: false });
+    expect(readerProps.preferredMailbox).toBe('work@example.com');
+    mail.mailboxes = [{ address: 'User@example.com' }, { address: 'user@example.com' }];
+    route.view = 'user@example.com';
+    await show('t1', { ...unread('t1', ['m1']), isUnread: false });
+    expect(readerProps.preferredMailbox).toBe('user@example.com');
   });
 });

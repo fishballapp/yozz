@@ -860,12 +860,18 @@ export const createImapClient = (
         if (!res.ok) return res;
 
         for (const item of res.value.untagged) {
-          if (item.kind === 'fetch') {
-            for (const fItem of item.items) {
-              if (fItem.kind === 'body' && fItem.bytes !== null) {
-                return { ok: true, value: fItem.bytes };
-              }
-            }
+          if (item.kind !== 'fetch') continue;
+          const uidItem = item.items.find(entry => entry.kind === 'uid');
+          if (uidItem?.kind !== 'uid' || uidItem.uid !== uid) continue;
+          const bodyItem = item.items.find(
+            entry =>
+              entry.kind === 'body' &&
+              entry.section === '' &&
+              entry.origin === undefined &&
+              entry.bytes !== null,
+          );
+          if (bodyItem?.kind === 'body' && bodyItem.bytes !== null) {
+            return { ok: true, value: bodyItem.bytes };
           }
         }
 
@@ -880,11 +886,17 @@ export const createImapClient = (
           ok: true,
           value: res.value.untagged.flatMap(item => {
             if (item.kind !== 'fetch') return [];
-            const uid = item.items.find(({ kind }) => kind === 'uid');
-            const body = item.items.find(({ kind }) => kind === 'body');
-            // A FETCH that carries no body (an unsolicited flag change) is not one of these.
-            return uid?.kind === 'uid' && body?.kind === 'body' && body.bytes !== null
-              ? [{ uid: uid.uid, bytes: body.bytes }]
+            const uidItem = item.items.find(entry => entry.kind === 'uid');
+            const bodyItem = item.items.find(
+              entry =>
+                entry.kind === 'body' &&
+                entry.section === '' &&
+                entry.origin === undefined &&
+                entry.bytes !== null,
+            );
+            // Skip FETCHes without a whole message literal (flags, sub-sections, or partial origins).
+            return uidItem?.kind === 'uid' && bodyItem?.kind === 'body' && bodyItem.bytes !== null
+              ? [{ uid: uidItem.uid, bytes: bodyItem.bytes }]
               : [];
           }),
         };

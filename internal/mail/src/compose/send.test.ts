@@ -1,3 +1,4 @@
+import PostalMime from 'postal-mime';
 import { describe, expect, it } from 'vitest';
 import type { AddressRecord } from '../addresses/record.ts';
 import type { RunTask } from '../connection.ts';
@@ -421,5 +422,113 @@ describe('storeSentCopy', () => {
     });
     expect(await storeSentCopy(run, BYTES, '<m@x>')).toMatchObject({ ok: true });
     expect(calls.append).toBe(1);
+  });
+});
+
+describe('outgoing .eml and message/rfc822 MIME normalization', () => {
+  const buildHead = (attachments: readonly FileReference[]) => {
+    const built = buildOutgoing(IDENTITY, {
+      to: ['abuse@example.com'],
+      cc: [],
+      bcc: [],
+      subject: 'Report',
+      text: 'Attached.',
+      messageId: '<report@fishball.ltd>',
+      attachments,
+    });
+    if (!built.ok) throw new Error('expected outgoing message');
+    return text(built.value.head);
+  };
+
+  it('normalizes message/rfc822 (ignoring case and parameters) and .eml filenames to application/octet-stream', () => {
+    const head = buildHead([
+      { id: '1', name: 'spam.eml', size: 10, mimeType: 'message/rfc822', kind: 'other' },
+      {
+        id: '2',
+        name: 'raw.msg',
+        size: 10,
+        mimeType: 'MESSAGE/RFC822; charset=utf-8',
+        kind: 'other',
+      },
+      { id: '3', name: 'copy.EML... ', size: 10, mimeType: 'text/plain', kind: 'other' },
+      {
+        id: '6',
+        name: 'commented.bin',
+        size: 10,
+        mimeType: 'message/rfc822 (forwarded; copy)',
+        kind: 'other',
+      },
+      {
+        id: '7',
+        name: 'spaced.bin',
+        size: 10,
+        mimeType: '(outer (nested)) MESSAGE / RFC822; name="("',
+        kind: 'other',
+      },
+      { id: '4', name: 'utf8.msg', size: 10, mimeType: 'message/global', kind: 'other' },
+      { id: '5', name: 'invoice.pdf', size: 10, mimeType: 'application/pdf', kind: 'pdf' },
+    ]);
+    expect(head).not.toMatch(/Content-Type:\s*message\/rfc822/i);
+    expect(head).not.toMatch(/Content-Type:.*RFC822/i);
+    expect(head).toContain(
+      'Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="spam.eml"\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(head).toContain(
+      'Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="raw.msg"\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(head).toContain(
+      'Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="copy.EML... "\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(head).toContain(
+      'Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="commented.bin"\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(head).toContain(
+      'Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="spaced.bin"\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(head).toContain('Content-Type: message/global\r\n');
+    expect(head).toContain('Content-Type: application/pdf\r\n');
+  });
+
+  it('round-trips arbitrary raw RFC 5322 bytes (bare LF, 999-octet line, NUL, 0xff) bit-for-bit through PostalMime', async () => {
+    const encoder = new TextEncoder();
+    const prefix = encoder.encode(
+      `From: sender@example.org\r\nTo: jason@fishball.ltd\nSubject: Edge\r\n\r\n${'a'.repeat(999)}\r\n`,
+    );
+    const tail = new Uint8Array([0x00, 0xff, 0x0d, 0x0a]);
+    const original = new Uint8Array(prefix.length + tail.length);
+    original.set(prefix);
+    original.set(tail, prefix.length);
+
+    const claim = claimOf(
+      IDENTITY,
+      'key',
+      {
+        ...draftFields,
+        attachments: [
+          {
+            id: 'eml-1',
+            name: 'Edge.eml',
+            size: original.byteLength,
+            mimeType: 'message/rfc822',
+            kind: 'other',
+          },
+        ],
+      },
+      7,
+    );
+    if (!claim.ok || claim.value.message === undefined) throw new Error('refused');
+    const assembled = await assembleMessage(
+      claim.value.message,
+      async () => original,
+      () => 'Edge.eml',
+    );
+    if (!assembled.ok) throw new Error('not assembled');
+    const parsed = await PostalMime.parse(assembled.value);
+    expect(parsed.attachments).toHaveLength(1);
+    const attached = parsed.attachments[0]!;
+    expect(attached.filename).toBe('Edge.eml');
+    expect(attached.disposition).toBe('attachment');
+    expect(attached.mimeType).toBe('application/octet-stream');
+    expect(new Uint8Array(attached.content as ArrayBuffer)).toEqual(original);
   });
 });

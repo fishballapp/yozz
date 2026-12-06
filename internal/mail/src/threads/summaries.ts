@@ -251,7 +251,13 @@ export const threadsFromMailboxes = (
         return read === undefined
           ? []
           : read.summaries.map(summary => ({
-              location: { mailbox, folder, uidValidity: read.uidValidity, uid: summary.uid },
+              location: {
+                mailbox,
+                folder,
+                uidValidity: read.uidValidity,
+                uid: summary.uid,
+                ...(summary.size !== null && { rawSize: summary.size }),
+              },
               summary,
               mailbox,
               folder,

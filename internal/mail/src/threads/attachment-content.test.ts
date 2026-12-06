@@ -3,6 +3,7 @@ import {
   attachmentFactsOf,
   decodeText,
   detectedTypeOf,
+  emlFilenameOf,
   MAX_TEXT_PREVIEW_BYTES,
   noteText,
   previewOf,
@@ -199,6 +200,49 @@ describe('savedName', () => {
       expect(bytes(cut)).toBeLessThanOrEqual(192);
       expect(isWhole(cut)).toBe(true);
       expect(cut.endsWith('.pdf')).toBe(true);
+    }
+  });
+});
+
+describe('emlFilenameOf', () => {
+  it('derives a safe .eml name keeping subject segments and bounded UTF-8 length', () => {
+    expect(emlFilenameOf('Deploy failed on main')).toBe('Deploy failed on main.eml');
+    expect(emlFilenameOf('Q3/Q4\\report')).toBe('Q3 Q4 report.eml');
+    expect(emlFilenameOf('Re: Invoice #42')).toBe('Re_ Invoice #42.eml');
+    expect(emlFilenameOf('Where are we? <a|b> "c"*')).toBe('Where are we_ _a_b_ _c__.eml');
+    expect(emlFilenameOf('NUL')).toBe('_NUL.eml');
+    expect(emlFilenameOf('con.report')).toBe('_con.report.eml');
+    expect(emlFilenameOf('COM1')).toBe('_COM1.eml');
+    expect(emlFilenameOf('report.eml')).toBe('report.eml');
+    expect(emlFilenameOf('report.EML.eml')).toBe('report.eml');
+    expect(emlFilenameOf('report... .eml ')).toBe('report.eml');
+    expect(emlFilenameOf(`${'a'.repeat(184)}.eml extra text`)).toBe(`${'a'.repeat(184)}.eml`);
+    expect(emlFilenameOf('')).toBe('message.eml');
+    expect(emlFilenameOf('   ...   ')).toBe('message.eml');
+    expect(emlFilenameOf('.eml')).toBe('message.eml');
+    expect(emlFilenameOf('eml')).toBe('eml.eml');
+    expect(emlFilenameOf('\u200e\u200f\u202e\u0000')).toBe('message.eml');
+    expect(emlFilenameOf('a\u202egpj.exe')).toBe('agpj.exe.eml');
+    expect(emlFilenameOf('a\tb\nc')).toBe('a b c.eml');
+    const byteLength = (value: string) => new TextEncoder().encode(value).length;
+    const isValidUtf8 = (value: string) =>
+      new TextDecoder().decode(new TextEncoder().encode(value)) === value;
+    for (const unit of ['x', '\u00e9', '\u{1F600}', '\u4E2D']) {
+      const result = emlFilenameOf(unit.repeat(250));
+      expect(byteLength(result)).toBeLessThanOrEqual(192);
+      expect(isValidUtf8(result)).toBe(true);
+      expect(result.endsWith('.eml')).toBe(true);
+    }
+    expect(emlFilenameOf(`${'x'.repeat(250)}...`)).toBe(`${'x'.repeat(188)}.eml`);
+  });
+
+  it('stays linear on hostile dot and .eml runs', () => {
+    for (const hostile of [
+      `${'.'.repeat(50_000)}subject`,
+      `subject${'. '.repeat(25_000)}`,
+      `${'.EML'.repeat(50_000)}`,
+    ]) {
+      expect(timed(() => emlFilenameOf(hostile))).toBeLessThan(100);
     }
   });
 });

@@ -417,8 +417,8 @@ describe('syncMailbox', () => {
     expect(threads.map(t => t.messages.map(m => m.id))).toEqual([['mid/<m2@x>', 'mid/<reply@x>']]);
     // Two folders, two uid spaces, each copy carrying its own folder's UIDVALIDITY.
     expect(threads[0]?.messages.map(m => m.locations?.[0])).toEqual([
-      { mailbox: 'me@x', folder: 'inbox', uidValidity: 5, uid: 2 },
-      { mailbox: 'me@x', folder: 'sent', uidValidity: 8, uid: 2 },
+      { mailbox: 'me@x', folder: 'inbox', uidValidity: 5, uid: 2, rawSize: 100 },
+      { mailbox: 'me@x', folder: 'sent', uidValidity: 8, uid: 2, rawSize: 100 },
     ]);
   });
 

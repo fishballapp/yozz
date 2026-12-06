@@ -1595,5 +1595,5 @@ export const useComposerStore = ({
   // One list for the thread graph: either kind collapses into a server copy by fingerprint.
   const sentHere = useMemo(() => [...vaultSent, ...justSent], [vaultSent, justSent]);
 
-  return { composer, shared, load, reset, vaultSent: sentHere };
+  return { composer, shared, load, reset, vaultSent: sentHere, storedSent: vaultSent };
 };

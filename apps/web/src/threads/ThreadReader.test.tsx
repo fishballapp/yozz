@@ -22,6 +22,8 @@ vi.mock('../store/MailProvider', () => ({
     junkFolders: { 'me@example.com': true },
     markUnread: vi.fn(),
     loadBody: vi.fn(),
+    canDownloadRaw: () => true,
+    fetchRawMessage: vi.fn(),
   }),
 }));
 

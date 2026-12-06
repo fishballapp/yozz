@@ -1,5 +1,5 @@
 import { parseBodyStructure } from './body-structure.ts';
-import { asciiToString, stringToBytes } from './bytes.ts';
+import { asciiToString } from './bytes.ts';
 import { decodeRfc2047 } from './rfc2047.ts';
 import type { ImapToken } from './tokenizer.ts';
 
@@ -29,7 +29,13 @@ export type ImapFetchItem =
   | { readonly kind: 'internalDate'; readonly date: string }
   | { readonly kind: 'size'; readonly size: number }
   | { readonly kind: 'uid'; readonly uid: number }
-  | { readonly kind: 'body'; readonly section: string; readonly bytes: Uint8Array | null }
+  | {
+      readonly kind: 'body';
+      readonly section: string;
+      /** Byte offset from `BODY[...]<origin>` for a partial literal; absent for a whole body. */
+      readonly origin?: number;
+      readonly bytes: Uint8Array | null;
+    }
   | { readonly kind: 'bodyStructure'; readonly attachmentNames: readonly string[] }
   /** Gmail's `X-GM-THRID` is 64-bit, so it stays decimal digits. */
   | { readonly kind: 'gmailThreadId'; readonly id: string }
@@ -278,9 +284,12 @@ export const parseFetchItems = (
 
           const section = sectionParts.join(' ');
 
-          // An optional `<origin.size>` partial, e.g. `<0.1024>`.
-          const originTok = tokens[idx];
-          if (originTok?.kind === 'atom' && /^<\d+(\.\d+)?>$/.test(originTok.value)) {
+          // An optional `<origin>` (or `<origin.size>`) partial, e.g. `<0>` or `<0.1024>`.
+          const originToken = tokens[idx];
+          const originMatch =
+            originToken?.kind === 'atom' ? /^<(\d+)(?:\.\d+)?>$/.exec(originToken.value) : null;
+          const origin = originMatch?.[1] === undefined ? undefined : Number(originMatch[1]);
+          if (origin !== undefined) {
             idx++;
           }
 
@@ -290,13 +299,15 @@ export const parseFetchItems = (
           let bytes: Uint8Array | null = null;
           if (bodyTok?.kind === 'literal') {
             bytes = bodyTok.value;
-          } else if (bodyTok?.kind === 'quoted' || bodyTok?.kind === 'atom') {
-            bytes = stringToBytes(bodyTok.value);
+          } else if (bodyTok?.kind === 'quoted') {
+            // `tokenizer.ts` maps each quoted wire byte 1:1 via `String.fromCharCode`, so decode
+            // back to raw octets without UTF-8 re-encoding. Bare atoms are not valid RFC 9051 nstring.
+            bytes = Uint8Array.from(bodyTok.value, character => character.charCodeAt(0) & 0xff);
           } else if (bodyTok?.kind === 'nil') {
             bytes = null;
           }
 
-          items.push({ kind: 'body', section, bytes });
+          items.push({ kind: 'body', section, ...(origin !== undefined && { origin }), bytes });
         } else {
           idx++;
         }

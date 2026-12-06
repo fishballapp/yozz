@@ -320,6 +320,68 @@ export const parseBody = async (
   return { body: { ...body, dkim }, isFinal };
 };
 
+const validateExpectedRawSize = (
+  expectedRawSize: number | undefined,
+): MailConnectionFailure | null => {
+  if (
+    expectedRawSize !== undefined &&
+    (!Number.isSafeInteger(expectedRawSize) || expectedRawSize < 0)
+  ) {
+    return { kind: 'error', detail: 'Message size is unavailable' };
+  }
+  if (expectedRawSize !== undefined && expectedRawSize > MAX_RAW_MESSAGE_BYTES) {
+    return { kind: 'error', detail: 'Message is too large to open safely' };
+  }
+  return null;
+};
+
+const fetchRawFromFolder = async (
+  run: RunTask,
+  folderName: string,
+  uid: number,
+  expectedRawSize: number | undefined,
+  options: {
+    readonly expectedUidValidity?: { readonly folder: Location['folder']; readonly value: number };
+    readonly isFreshSelect?: boolean;
+  } = {},
+): Promise<Result<Uint8Array<ArrayBuffer>, MailConnectionFailure>> => {
+  const sizeError = validateExpectedRawSize(expectedRawSize);
+  if (sizeError !== null) return { ok: false, error: sizeError };
+  const raw = await run({
+    priority: 'user',
+    effect: 'read',
+    retry: true,
+    run: async client => {
+      const selectRes =
+        options.isFreshSelect === true
+          ? await client.ensureSelected(folderName, { isFresh: true })
+          : await client.ensureSelected(folderName);
+      if (!selectRes.ok) return { ok: false, error: { kind: 'imap', reason: selectRes.reason } };
+      if (
+        options.expectedUidValidity !== undefined &&
+        selectRes.value.uidValidity !== options.expectedUidValidity.value
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'error', detail: renumberedText(options.expectedUidValidity.folder) },
+        };
+      }
+      const rawRes = await client.fetchRaw(uid);
+      if (!rawRes.ok) return { ok: false, error: { kind: 'imap', reason: rawRes.reason } };
+      return rawRes;
+    },
+  });
+  if (!raw.ok) return raw;
+  if (raw.value.byteLength > MAX_RAW_MESSAGE_BYTES) {
+    return {
+      ok: false,
+      error: { kind: 'error', detail: 'Message is too large to open safely' },
+    };
+  }
+  // `slice()` gives an `ArrayBuffer`-backed copy that `Blob` can take directly.
+  return { ok: true, value: raw.value.slice() };
+};
+
 /** Fetch one message on the mailbox's live connection and open it: the body now, its check to follow. */
 export const fetchOpenBody = async (
   run: RunTask,
@@ -329,33 +391,7 @@ export const fetchOpenBody = async (
   expectedRawSize: number | undefined,
   lookupTxt: TxtLookup,
 ): Promise<Result<OpenedBody, MailConnectionFailure>> => {
-  if (
-    expectedRawSize !== undefined &&
-    (!Number.isSafeInteger(expectedRawSize) || expectedRawSize < 0)
-  ) {
-    return {
-      ok: false,
-      error: { kind: 'error', detail: 'Message size is unavailable' },
-    };
-  }
-  if (expectedRawSize !== undefined && expectedRawSize > MAX_RAW_MESSAGE_BYTES) {
-    return {
-      ok: false,
-      error: { kind: 'error', detail: 'Message is too large to open safely' },
-    };
-  }
-  const raw = await run({
-    priority: 'user',
-    effect: 'read',
-    retry: true,
-    run: async client => {
-      const selectRes = await client.ensureSelected(folderName);
-      if (!selectRes.ok) return { ok: false, error: { kind: 'imap', reason: selectRes.reason } };
-      const rawRes = await client.fetchRaw(uid);
-      if (!rawRes.ok) return { ok: false, error: { kind: 'imap', reason: rawRes.reason } };
-      return rawRes;
-    },
-  });
+  const raw = await fetchRawFromFolder(run, folderName, uid, expectedRawSize);
   if (!raw.ok) return raw;
   // After the task: the connection is not held while DNS answers.
   try {
@@ -391,8 +427,31 @@ type BodyFolderCache = {
   readonly putBody: (uid: number, body: FetchedBody) => Promise<void>;
 };
 
-const isCacheable = (expectedRawSize: number | undefined) =>
-  (expectedRawSize ?? Number.POSITIVE_INFINITY) <= MAX_CACHED_BODY_BYTES;
+export const isCacheableBodySize = (
+  rawByteLength: number,
+  expectedRawSize: number | undefined,
+): boolean =>
+  rawByteLength <= MAX_CACHED_BODY_BYTES &&
+  (expectedRawSize ?? rawByteLength) <= MAX_CACHED_BODY_BYTES;
+
+/**
+ * Fetches the untouched raw RFC 5322 bytes (`BODY.PEEK[]`) of one server copy under both its cached
+ * folder mark and the live `SELECT` `UIDVALIDITY` (rejecting null or mismatched validity).
+ */
+export const fetchRawAt = async (
+  run: RunTask,
+  folderCache: Pick<BodyFolderCache, 'getSync'>,
+  copy: Omit<Location, 'mailbox'>,
+  expectedRawSize: number | undefined = copy.rawSize,
+  options: { readonly isFreshSelect?: boolean } = {},
+): Promise<Result<Uint8Array<ArrayBuffer>, MailConnectionFailure>> => {
+  const folderName = await folderNameOf(folderCache, copy);
+  if (!folderName.ok) return folderName;
+  return fetchRawFromFolder(run, folderName.value, copy.uid, expectedRawSize, {
+    expectedUidValidity: { folder: copy.folder, value: copy.uidValidity },
+    ...(options.isFreshSelect !== undefined && { isFreshSelect: options.isFreshSelect }),
+  });
+};
 
 /**
  * Fetches the body of one copy, off its folder's sync mark, waits for its sender check and caches
@@ -408,17 +467,22 @@ export const fetchBodyAt = async (
   /** The cache this was fetched for has been cleared since (a lock, an address removed): keep nothing. */
   isStale: () => boolean = () => false,
 ): Promise<Result<FetchedBody, MailConnectionFailure>> => {
-  const folderName = await folderNameOf(folderCache, copy);
-  if (!folderName.ok) return folderName;
-  const opened = await fetchOpenBody(run, folderName.value, copy.uid, expectedRawSize, lookupTxt);
-  if (!opened.ok) return opened;
-  const { dkim, isFinal } = await opened.value.check;
-  const body = { ...opened.value.body, dkim };
-  if (isFinal && !isStale() && isCacheable(expectedRawSize)) {
-    // Best effort: a body that did not cache is fetched again next time.
-    await folderCache.putBody(copy.uid, body).catch(() => {});
+  const sizeHint = copy.rawSize ?? expectedRawSize;
+  const raw = await fetchRawAt(run, folderCache, copy, sizeHint);
+  if (!raw.ok) return raw;
+  try {
+    const { body, isFinal } = await parseBody(raw.value, lookupTxt);
+    if (isFinal && !isStale() && isCacheableBodySize(raw.value.byteLength, sizeHint)) {
+      // Best effort: a body that did not cache is fetched again next time.
+      await folderCache.putBody(copy.uid, body).catch(() => {});
+    }
+    return { ok: true, value: body };
+  } catch (error) {
+    return {
+      ok: false,
+      error: { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
+    };
   }
-  return { ok: true, value: body };
 };
 
 /**
@@ -434,18 +498,26 @@ export const fetchOpenBodyAt = async (
   lookupTxt: TxtLookup,
   isStale: () => boolean = () => false,
 ): Promise<Result<OpenedBody, MailConnectionFailure>> => {
-  const folderName = await folderNameOf(folderCache, copy);
-  if (!folderName.ok) return folderName;
-  const res = await fetchOpenBody(run, folderName.value, copy.uid, expectedRawSize, lookupTxt);
-  if (res.ok && isCacheable(expectedRawSize)) {
-    const { body, check } = res.value;
-    void (async () => {
-      const { dkim, isFinal } = await check;
-      // Best effort, and judged when the check lands: the cache may have been cleared meanwhile.
-      if (isFinal && !isStale()) {
-        await folderCache.putBody(copy.uid, { ...body, dkim }).catch(() => {});
-      }
-    })();
+  const sizeHint = copy.rawSize ?? expectedRawSize;
+  const raw = await fetchRawAt(run, folderCache, copy, sizeHint);
+  if (!raw.ok) return raw;
+  try {
+    const opened = await openBody(raw.value, lookupTxt);
+    if (isCacheableBodySize(raw.value.byteLength, sizeHint)) {
+      const { body, check } = opened;
+      void (async () => {
+        const { dkim, isFinal } = await check;
+        // Best effort, and judged when the check lands: the cache may have been cleared meanwhile.
+        if (isFinal && !isStale()) {
+          await folderCache.putBody(copy.uid, { ...body, dkim }).catch(() => {});
+        }
+      })();
+    }
+    return { ok: true, value: opened };
+  } catch (error) {
+    return {
+      ok: false,
+      error: { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
+    };
   }
-  return res;
 };

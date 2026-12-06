@@ -7,6 +7,7 @@ import {
   fetchBodyAt,
   fetchOpenBody,
   fetchOpenBodyAt,
+  fetchRawAt,
   htmlHasWordsTextLacks,
   htmlToText,
   openBody,
@@ -863,5 +864,139 @@ describe('fetchOpenBodyAt', () => {
       ok: false,
       error: { kind: 'error', detail: 'archive was renumbered; reopen the conversation' },
     });
+  });
+});
+
+describe('fetchRawAt and live SELECT UIDVALIDITY', () => {
+  const copy = { folder: 'archive', uidValidity: 7, uid: 1 } as const;
+  const synced = async () => {
+    const folder = memoryMailCache().folder('archive');
+    await folder.putSync({ name: 'Archive', uidValidity: 7, lastUid: 1, complete: true });
+    return folder;
+  };
+  const makeRun = ({
+    selectUidValidity,
+    bytes = new TextEncoder().encode('From: a@x.example\r\n\r\nhello\nraw'),
+    calls,
+  }: {
+    readonly selectUidValidity: number | null;
+    readonly bytes?: Uint8Array;
+    readonly calls: {
+      select: number;
+      ensureSelected: number;
+      freshEnsureSelected: number;
+      fetchRaw: number;
+    };
+  }): Parameters<typeof fetchRawAt>[0] => {
+    const selected = (name: string) => ({
+      ok: true as const,
+      value: {
+        name,
+        exists: 1,
+        uidValidity: selectUidValidity,
+        uidNext: 2,
+        flags: [],
+        permanentFlags: [],
+        readOnly: false,
+      },
+    });
+    return task =>
+      task.run({
+        ...stubImapClient({
+          select: async name => {
+            calls.select += 1;
+            return selected(name);
+          },
+          fetchRaw: async () => {
+            calls.fetchRaw += 1;
+            return { ok: true, value: bytes };
+          },
+        }),
+        ensureSelected: async (name, options) => {
+          calls.ensureSelected += 1;
+          if (options?.isFresh === true) calls.freshEnsureSelected += 1;
+          return selected(name);
+        },
+      });
+  };
+
+  it('returns exact untouched bytes and issues fresh ensureSelected when requested', async () => {
+    const raw = new Uint8Array([0x46, 0x72, 0x6f, 0x6d, 0x3a, 0x20, 0x61, 0x0a, 0x00, 0xff]);
+    const calls = { select: 0, ensureSelected: 0, freshEnsureSelected: 0, fetchRaw: 0 };
+    const result = await fetchRawAt(
+      makeRun({ selectUidValidity: 7, bytes: raw, calls }),
+      await synced(),
+      copy,
+      raw.byteLength,
+      { isFreshSelect: true },
+    );
+    expect(result).toEqual({ ok: true, value: raw });
+    if (result.ok) {
+      expect(result.value.buffer).toBeInstanceOf(ArrayBuffer);
+      expect(result.value).not.toBe(raw);
+    }
+    expect(calls).toEqual({ select: 0, ensureSelected: 1, freshEnsureSelected: 1, fetchRaw: 1 });
+  });
+
+  it('rejects mismatched or null live SELECT UIDVALIDITY before fetching raw bytes', async () => {
+    for (const liveUidValidity of [8, null]) {
+      const calls = { select: 0, ensureSelected: 0, freshEnsureSelected: 0, fetchRaw: 0 };
+      const run = makeRun({ selectUidValidity: liveUidValidity, calls });
+      const folder = await synced();
+      const expected = {
+        ok: false,
+        error: { kind: 'error', detail: 'archive was renumbered; reopen the conversation' },
+      };
+      expect(await fetchRawAt(run, folder, copy, 100)).toEqual(expected);
+      expect(await fetchBodyAt(run, folder, copy, 100, async () => [])).toEqual(expected);
+      expect(await fetchOpenBodyAt(run, folder, copy, 100, async () => [])).toEqual(expected);
+      expect(calls.fetchRaw).toBe(0);
+    }
+  });
+
+  it('rejects an oversized fetched literal even when expectedRawSize was missing or small', async () => {
+    const calls = { select: 0, ensureSelected: 0, freshEnsureSelected: 0, fetchRaw: 0 };
+    const oversized = new Uint8Array(DEFAULT_MAX_LITERAL_BYTES + 1);
+    const result = await fetchRawAt(
+      makeRun({ selectUidValidity: 7, bytes: oversized, calls }),
+      await synced(),
+      copy,
+      10,
+    );
+    expect(result).toEqual({
+      ok: false,
+      error: { kind: 'error', detail: 'Message is too large to open safely' },
+    });
+  });
+
+  it('caches a small fetched body when expectedRawSize is absent and skips caching when actual bytes exceed the cap', async () => {
+    const small = new TextEncoder().encode('From: a@x.example\r\nSubject: Hi\r\n\r\nHello.\r\n');
+    const smallFolder = await synced();
+    const smallCalls = { select: 0, ensureSelected: 0, freshEnsureSelected: 0, fetchRaw: 0 };
+    const smallRes = await fetchBodyAt(
+      makeRun({ selectUidValidity: 7, bytes: small, calls: smallCalls }),
+      smallFolder,
+      copy,
+      undefined,
+      async () => [],
+    );
+    expect(smallRes.ok).toBe(true);
+    expect(await smallFolder.getBody(1)).not.toBeNull();
+
+    const header = new TextEncoder().encode('From: a@x.example\r\nSubject: Big\r\n\r\n');
+    const large = new Uint8Array(MAX_CACHED_BODY_BYTES + 1);
+    large.fill(0x61);
+    large.set(header);
+    const largeFolder = await synced();
+    const largeCalls = { select: 0, ensureSelected: 0, freshEnsureSelected: 0, fetchRaw: 0 };
+    const largeRes = await fetchBodyAt(
+      makeRun({ selectUidValidity: 7, bytes: large, calls: largeCalls }),
+      largeFolder,
+      copy,
+      100,
+      async () => [],
+    );
+    expect(largeRes.ok).toBe(true);
+    expect(await largeFolder.getBody(1)).toBeNull();
   });
 });

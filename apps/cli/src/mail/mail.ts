@@ -167,8 +167,8 @@ export class Mail extends Context.Service<
                 quietFor(SUMMARIES_QUIET_LIMIT_MS, () => client.fetchSummariesBySeq(seqSet)),
               fetchAttachmentNames: uidSet =>
                 quietFor(SUMMARIES_QUIET_LIMIT_MS, () => client.fetchAttachmentNames(uidSet)),
-              ensureSelected: async name =>
-                selected.name === name && selected.info !== null
+              ensureSelected: async (name, options) =>
+                options?.isFresh !== true && selected.name === name && selected.info !== null
                   ? { ok: true, value: selected.info }
                   : select(name),
             },

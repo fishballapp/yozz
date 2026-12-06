@@ -7,6 +7,7 @@ import {
   isTrashed,
   type Message,
   resolveHandles,
+  selectRawCopy,
   senderCheckOf,
   signedByOf,
   toParagraphs,
@@ -202,5 +203,39 @@ describe('signedByOf', () => {
     expect(signedByOf({ status: 'verified', signedBy: 'stripe.com' })).toBe('stripe.com');
     expect(signedByOf({ status: 'unverified' })).toBeNull();
     expect(signedByOf(undefined)).toBeNull();
+  });
+});
+
+describe('selectRawCopy', () => {
+  const loc = (
+    mailbox: string,
+    folder: 'inbox' | 'sent' | 'archive' | 'trash' | 'junk',
+    uid = 1,
+    uidValidity = 1,
+    rawSize?: number,
+  ) => ({ mailbox, folder, uidValidity, uid, ...(rawSize !== undefined && { rawSize }) });
+
+  it('ignores vault-only copies and prefers non-sent copies deterministically', () => {
+    expect(selectRawCopy([loc('a@x', 'sent', 1, VAULT_UID_VALIDITY)])).toBeUndefined();
+    const sent = loc('a@x', 'sent', 1, 1, 500);
+    const archived = loc('b@x', 'archive', 2, 1, 700);
+    const inboxB = loc('b@x', 'inbox', 3, 1, 800);
+    const inboxA = loc('a@x', 'inbox', 9, 1, 900);
+    expect(selectRawCopy([sent, archived])).toEqual(archived);
+    expect(selectRawCopy([sent, archived, inboxB])).toEqual(inboxB);
+    expect(selectRawCopy([inboxB, inboxA])).toEqual(inboxA);
+  });
+
+  it('restricts to the preferred mailbox (case-insensitively) when it holds a copy', () => {
+    const inboxA = loc('alice@x.test', 'inbox', 1, 1, 500);
+    const sentB = loc('bob@x.test', 'sent', 2, 1, 600);
+    const archiveB = loc('bob@x.test', 'archive', 3, 1, 650);
+    expect(selectRawCopy([inboxA, sentB, archiveB], 'BOB@X.TEST')).toEqual(archiveB);
+    expect(selectRawCopy([inboxA, sentB], 'bob@x.test')).toEqual(sentB);
+    expect(selectRawCopy([inboxA, sentB], 'carol@x.test')).toEqual(inboxA);
+    const upper = loc('User@example.com', 'inbox', 1, 1, 500);
+    const lower = loc('user@example.com', 'inbox', 2, 1, 600);
+    expect(selectRawCopy([upper, lower], 'user@example.com')).toEqual(lower);
+    expect(selectRawCopy([lower, upper], 'User@example.com')).toEqual(upper);
   });
 });

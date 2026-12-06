@@ -4,6 +4,7 @@ import {
   isInbound,
   parseAddressRecord,
 } from '@yozz.app/mail/addresses/record';
+import type { SentRecord } from '@yozz.app/mail/compose/sent-record';
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
 import type { FetchedBody } from '@yozz.app/mail/threads/bodies';
@@ -52,11 +53,12 @@ import type {
   SyncScope,
 } from '@yozz.app/mail/threads/sync';
 import { staleMailboxes } from '@yozz.app/mail/threads/sync-staleness';
-import type { Location, SenderCheck, ThreadState } from '@yozz.app/mail/threads/thread';
+import type { Location, Message, SenderCheck, ThreadState } from '@yozz.app/mail/threads/thread';
 import {
   type Folder,
   isArchived,
   isServerCopy,
+  selectRawCopy,
   senderCheckOf,
 } from '@yozz.app/mail/threads/thread';
 import {
@@ -146,6 +148,14 @@ type MailContextValue = ComposerShared & {
   toggleStar: (threadId: string) => boolean;
   /** Fetches a body, joining a fetch in flight, and resolves with the outcome itself. */
   loadBody: (threadId: string, messageId: string) => Promise<BodyOutcome>;
+  /** True when the message has an exportable IMAP copy or a vault-held frozen claim (`SentRecord.message`). */
+  canDownloadRaw: (message: Message) => boolean;
+  /** Fetches the exact raw RFC 5322 bytes for one message on demand without caching them. */
+  fetchRawMessage: (
+    threadId: string,
+    messageId: string,
+    preferredMailbox?: string,
+  ) => Promise<RawMessageOutcome>;
   /**
    * These three are a person's own moves: each says what it did in a toast that offers Undo.
    */
@@ -185,6 +195,12 @@ type MailContextValue = ComposerShared & {
   /** Every piece of mail work in flight, for whatever shows it. */
   activity: ActivityTracker;
 };
+
+/** Result of fetching a message's untouched RFC 5322 bytes for `.eml` download. */
+export type RawMessageOutcome =
+  | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
+  | { readonly ok: false; readonly reason: 'stale' }
+  | { readonly ok: false; readonly reason: 'failed'; readonly message: string };
 
 const MailContext = createContext<MailContextValue | null>(null);
 const ComposerContext = createContext<Composer | null>(null);
@@ -929,7 +945,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
 
   /** Read by the draft writes, which run outside a render. */
   const threadsRef = useRef<readonly ThreadState[]>([]);
-  const { composer, shared, load, reset, vaultSent } = useComposerStore({
+  const { composer, shared, load, reset, vaultSent, storedSent } = useComposerStore({
     session,
     identities,
     mailboxes,
@@ -941,7 +957,18 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
     demo,
     activity,
   });
-  const { drafts } = shared;
+  const { drafts, readStoredFile } = shared;
+  const vaultRawRecordsById = useMemo(
+    () =>
+      new Map<string, SentRecord>(
+        storedSent.flatMap(record =>
+          record.message === undefined ? [] : [[record.messageId, record]],
+        ),
+      ),
+    [storedSent],
+  );
+  const vaultRawRecordsByIdRef = useRef(vaultRawRecordsById);
+  vaultRawRecordsByIdRef.current = vaultRawRecordsById;
 
   // Keyed on the store, not the session object: a mode switch in Settings hands out a new session
   // over the same store and user, and that must not restart the mail session or clear its cache.
@@ -1562,9 +1589,13 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       // Any copy will do for a body, where it is now: a move this session made has taken it from
       // where the base, until a sync, still says it is. ponytail: a move still on its way is not
       // followed, so the fetch, queued behind it, fails with Retry. Un-park when seen.
-      const placed = (message.locations ?? [])
-        .map(location => whereNow(movedRef.current, location))
-        .find(location => location !== null);
+      const serverCopies = (message.locations ?? []).map(original => {
+        const resolved = whereNow(movedRef.current, original);
+        return resolved === null
+          ? null
+          : { ...resolved, ...(original.rawSize !== undefined && { rawSize: original.rawSize }) };
+      });
+      const placed = serverCopies.find(location => location !== null);
       // Moved, and the server did not say where (no UIDPLUS): only a body cached before the move
       // can be shown until the sync says where it went.
       const [original] = message.locations ?? [];
@@ -1645,7 +1676,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
             runOn(mailbox),
             cache,
             copy,
-            message.rawSize,
+            copy.rawSize ?? message.rawSize,
             lookupTxt,
             isStale,
           );
@@ -1701,6 +1732,161 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       return promise;
     },
     [bindRunOn, isCurrentMailbox, lookupTxt, requestSync, threads],
+  );
+
+  const canDownloadRaw = useCallback(
+    (message: Message): boolean => {
+      if (demo || message.isDraft === true) return false;
+      if ((message.locations ?? []).some(isServerCopy)) return true;
+      return message.messageId !== undefined && vaultRawRecordsById.has(message.messageId);
+    },
+    [demo, vaultRawRecordsById],
+  );
+
+  const fetchRawMessage = useCallback(
+    async (
+      threadId: string,
+      messageId: string,
+      preferredMailbox?: string,
+    ): Promise<RawMessageOutcome> => {
+      if (demo) return { ok: false, reason: 'failed', message: 'Unavailable in demo mode.' };
+      const thread = threads.find(candidate => candidate.id === threadId);
+      const message = thread?.messages.find(candidate => candidate.id === messageId);
+      if (thread === undefined || message === undefined || message.isDraft === true) {
+        return { ok: false, reason: 'failed', message: 'Message not found.' };
+      }
+
+      const userId = userIdRef.current;
+      const generation = sessionGeneration.current;
+      const serverLocations = (message.locations ?? []).filter(isServerCopy);
+
+      if (serverLocations.length > 0) {
+        const trackedCopies = serverLocations.map(original => {
+          const moved = whereNow(movedRef.current, original);
+          return {
+            original,
+            resolved:
+              moved === null
+                ? null
+                : {
+                    ...moved,
+                    ...(original.rawSize !== undefined && { rawSize: original.rawSize }),
+                  },
+          };
+        });
+        const exactEntries =
+          preferredMailbox === undefined
+            ? []
+            : trackedCopies.filter(({ original }) => original.mailbox === preferredMailbox);
+        const preferredEntries =
+          exactEntries.length > 0 || preferredMailbox === undefined
+            ? exactEntries
+            : trackedCopies.filter(
+                ({ original }) => original.mailbox.toLowerCase() === preferredMailbox.toLowerCase(),
+              );
+        const scopedEntries = preferredEntries.length > 0 ? preferredEntries : trackedCopies;
+        const resolvedCopies = scopedEntries.flatMap(({ resolved }) =>
+          resolved === null ? [] : [resolved],
+        );
+        if (resolvedCopies.length === 0) {
+          const pendingAddress = scopedEntries[0]?.original.mailbox;
+          const pendingMailbox = mailboxesRef.current.find(
+            candidate => candidate.address === pendingAddress,
+          );
+          if (pendingMailbox !== undefined) void requestSync(pendingMailbox);
+          return { ok: false, reason: 'failed', message: MOVE_PENDING };
+        }
+        const selectedCopy = selectRawCopy(resolvedCopies, preferredMailbox);
+        if (selectedCopy === undefined || userId === null) {
+          return { ok: false, reason: 'failed', message: 'That mailbox is not connected.' };
+        }
+        const mailbox = mailboxesRef.current.find(
+          candidate => candidate.address === selectedCopy.mailbox,
+        );
+        if (mailbox === undefined) {
+          return { ok: false, reason: 'failed', message: 'That mailbox is not connected.' };
+        }
+        const isStale = () =>
+          generation !== sessionGeneration.current || !isCurrentMailbox(mailbox);
+        const runOn = bindRunOn();
+        try {
+          const [{ fetchRawAt }, { createMailCache }] = await Promise.all([
+            import('@yozz.app/mail/threads/bodies'),
+            import('../threads/cache'),
+          ]);
+          if (isStale()) return { ok: false, reason: 'stale' };
+          const folderCache = createMailCache(userId, selectedCopy.mailbox).folder(
+            selectedCopy.folder,
+          );
+          const result = await fetchRawAt(
+            runOn(mailbox),
+            folderCache,
+            selectedCopy,
+            selectedCopy.rawSize,
+            { isFreshSelect: true },
+          );
+          if (isStale()) return { ok: false, reason: 'stale' };
+          if (!result.ok) {
+            return {
+              ok: false,
+              reason: 'failed',
+              message: describeMailFailure(result.error, mailbox.imap.host),
+            };
+          }
+          return { ok: true, bytes: result.value };
+        } catch (error) {
+          if (isStale()) return { ok: false, reason: 'stale' };
+          return {
+            ok: false,
+            reason: 'failed',
+            message: describeMailFailure(
+              { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
+              mailbox.imap.host,
+            ),
+          };
+        }
+      }
+
+      const sentRecord =
+        message.messageId === undefined
+          ? undefined
+          : vaultRawRecordsByIdRef.current.get(message.messageId);
+      if (sentRecord?.message === undefined || userId === null) {
+        return { ok: false, reason: 'failed', message: 'No .eml copy is stored for this message.' };
+      }
+      const frozenMessage = sentRecord.message;
+      const isStale = () => generation !== sessionGeneration.current;
+      try {
+        const { assembleMessage } = await import('@yozz.app/mail/compose/send');
+        if (isStale()) return { ok: false, reason: 'stale' };
+        const assembled = await assembleMessage(
+          frozenMessage,
+          readStoredFile,
+          fileId =>
+            sentRecord.attachments?.find(({ id }) => id === fileId)?.name ?? 'an attached file',
+        );
+        if (isStale()) return { ok: false, reason: 'stale' };
+        if (!assembled.ok) {
+          return {
+            ok: false,
+            reason: 'failed',
+            message: describeMailFailure(assembled.error, sentRecord.from),
+          };
+        }
+        return { ok: true, bytes: assembled.value.slice() };
+      } catch (error) {
+        if (isStale()) return { ok: false, reason: 'stale' };
+        return {
+          ok: false,
+          reason: 'failed',
+          message: describeMailFailure(
+            { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
+            sentRecord.from,
+          ),
+        };
+      }
+    },
+    [bindRunOn, demo, isCurrentMailbox, readStoredFile, requestSync, threads],
   );
 
   const markRead = useCallback(
@@ -1820,6 +2006,8 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       markUnread,
       toggleStar,
       loadBody,
+      canDownloadRaw,
+      fetchRawMessage,
       toggleArchive,
       trashThread,
       restoreThread,
@@ -1857,6 +2045,8 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       markUnread,
       toggleStar,
       loadBody,
+      canDownloadRaw,
+      fetchRawMessage,
       toggleArchive,
       trashThread,
       restoreThread,

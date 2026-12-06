@@ -9,6 +9,7 @@ import { MAX_CIPHERTEXT_BYTES } from '@yozz.app/vault-contract';
 import { resolveFolders } from '../addresses/folder-names.ts';
 import { type AddressRecord, isInbound } from '../addresses/record.ts';
 import type { MailConnectionFailure, Result, RunTask } from '../connection.ts';
+import { savedName } from '../threads/attachment-content.ts';
 import { addressList, MAX_ATTACHMENT_BYTES } from './draft.ts';
 import type { DraftRecord, FileReference, FrozenMessage } from './draft-record.ts';
 import { MAIL_MARKDOWN } from './markdown.ts';
@@ -47,6 +48,47 @@ export type OutgoingMessage = {
   readonly splices: FrozenMessage['splices'];
 };
 
+/** Strips RFC 2045 parenthesized comments linearly (respecting `\` escapes inside comments). */
+const withoutMimeComments = (value: string): string => {
+  let depth = 0;
+  let result = '';
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value.charAt(index);
+    if (depth > 0 && character === '\\') {
+      index += 1;
+      continue;
+    }
+    if (character === '(') {
+      depth += 1;
+      continue;
+    }
+    if (character === ')' && depth > 0) {
+      depth -= 1;
+      continue;
+    }
+    if (depth === 0) result += character;
+  }
+  return result;
+};
+
+/**
+ * RFC 2046 §5.2.1 forbids base64 on `message/rfc822`, and `@yozz.app/smtp` base64-encodes every
+ * attachment part. Sending `.eml` files and `message/rfc822` claims as `application/octet-stream`
+ * preserves exact wire bytes without violating MIME or changing frozen send claims.
+ */
+const outgoingMimeTypeOf = (name: string, declared: string | undefined): string => {
+  const mimeType = declared ?? 'application/octet-stream';
+  const beforeParams = withoutMimeComments(mimeType).split(';', 1)[0] ?? '';
+  const bareType = beforeParams
+    .trim()
+    .replace(/\s*\/\s*/gu, '/')
+    .toLowerCase();
+  if (bareType === 'message/rfc822' || savedName(name).toLowerCase().endsWith('.eml')) {
+    return 'application/octet-stream';
+  }
+  return mimeType;
+};
+
 /** Built once and stored: a rebuild would mint a fresh Date header and boundary, and the recipient would see two messages. */
 export const buildOutgoing = (
   record: AddressRecord,
@@ -72,7 +114,7 @@ export const buildOutgoing = (
     references: mail.references,
     attachments: mail.attachments.map(({ name, mimeType }) => ({
       filename: name,
-      mimeType: mimeType ?? 'application/octet-stream',
+      mimeType: outgoingMimeTypeOf(name, mimeType),
     })),
   });
   return {

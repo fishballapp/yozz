@@ -25,10 +25,14 @@ export type MailConnectionFailure =
 
 export type MailClient = ImapClient & {
   /**
-   * SELECT only if `name` is not already the selected folder. Sync calls `client.select` directly
-   * because it wants fresh UIDVALIDITY/UIDNEXT; body fetches and flag writes use this.
+   * SELECT `name` when not already selected, or always when `options.isFresh` is true. Unlike
+   * `client.select` (which sync uses to record its own inbox read), `ensureSelected` still fires
+   * change notices if INBOX advanced or changed UIDVALIDITY.
    */
-  readonly ensureSelected: (name: string) => Promise<ImapResult<ImapSelected>>;
+  readonly ensureSelected: (
+    name: string,
+    options?: { readonly isFresh?: boolean },
+  ) => Promise<ImapResult<ImapSelected>>;
 };
 
 export type MailTask<T> = {
