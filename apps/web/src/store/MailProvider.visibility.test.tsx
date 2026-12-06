@@ -84,7 +84,10 @@ beforeEach(() => {
   vi.setSystemTime('2026-10-12T10:00:00Z');
 });
 
-afterEach(() => {
+const unmounts: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+  for (const unmount of unmounts.splice(0)) await unmount();
   vi.useRealTimers();
   Reflect.deleteProperty(document, 'hidden');
 });
@@ -96,6 +99,7 @@ it('a tab return syncs an address whose last sync is stale, and skips one that s
     return null;
   };
   const root = createRoot(document.createElement('div'));
+  unmounts.push(() => act(async () => root.unmount()));
   mocks.session = { userId: 'user-1', files: noFiles, store: await vaultHolding([ALICE, BOB]) };
   await act(async () =>
     root.render(
@@ -119,9 +123,10 @@ it('a tab return syncs an address whose last sync is stale, and skips one that s
   await setHidden(true);
   await setHidden(false);
   await vi.waitFor(() => expect(mocks.runs).toEqual([ALICE]));
-  // Bob's skip is an absence, so give any sync it wrongly started time to show itself.
-  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  // Both mailboxes are checked synchronously in visibilitychange; draining microtasks lets any
+  // wrongly started Bob sync reach `run`.
+  await act(async () => {
+    for (let turn = 0; turn < 25; turn += 1) await Promise.resolve();
+  });
   expect(mocks.runs).toEqual([ALICE]);
-
-  await act(async () => root.unmount());
 });

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import {
   changePasswordUnlock,
@@ -12,6 +12,8 @@ import { settledRequest } from './settled-request.ts';
 
 /** base64 of 32 bytes, the shape of `authValue`. */
 const AUTH_VALUE = 'q0dGZ0Z0RGZnZGZnZGZnZGZnZGZnZGZnZGZnZGZnZGY=';
+const PINNED_NOW = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const PINNED_NOW_MS = PINNED_NOW.epochMilliseconds;
 
 describe('Worker unlock and finalisation routes', () => {
   const loginWithMagicLink = async (
@@ -56,7 +58,13 @@ describe('Worker unlock and finalisation routes', () => {
   };
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(PINNED_NOW_MS);
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('GET /api/v1/vault/unlock returns mode: null initially', async () => {
@@ -207,12 +215,7 @@ describe('Worker unlock and finalisation routes', () => {
 
     const makeStale = (userId: string) =>
       env.DB.prepare('UPDATE session SET createdAt = ? WHERE userId = ?')
-        .bind(
-          Temporal.Instant.fromEpochMilliseconds(Date.now())
-            .subtract({ hours: 48 })
-            .toString({ fractionalSecondDigits: 3 }),
-          userId,
-        )
+        .bind(PINNED_NOW.subtract({ hours: 48 }).toString({ fractionalSecondDigits: 3 }), userId)
         .run();
 
     it('changes the password and the wrapped DEK together, and the new password signs in', async () => {
@@ -313,7 +316,7 @@ describe('Worker unlock and finalisation routes', () => {
         newHash: 'new-hash',
         wrappedDek: 'dek-2',
         keepSessionId: await sessionIdOf(account.userId),
-        now: Date.now(),
+        now: PINNED_NOW_MS,
       });
 
       expect(isChanged).toBe(false);
@@ -427,7 +430,7 @@ describe('Worker unlock and finalisation routes', () => {
         wrappedDek,
         passwordHash,
         sessionId,
-        now: Date.now(),
+        now: PINNED_NOW_MS,
       });
 
     it('lets one of two switches through and answers the other that the account moved', async () => {
@@ -483,7 +486,7 @@ describe('Worker unlock and finalisation routes', () => {
           wrappedDek: 'dek-late',
           passwordHash: 'hash-late',
           sessionId,
-          now: Date.now(),
+          now: PINNED_NOW_MS,
         }),
       ).toBe(false);
 
@@ -502,7 +505,7 @@ describe('Worker unlock and finalisation routes', () => {
         newHash: 'new-hash',
         wrappedDek: 'dek-late',
         keepSessionId: sessionId,
-        now: Date.now(),
+        now: PINNED_NOW_MS,
       });
 
       expect(isChanged).toBe(false);
@@ -711,7 +714,7 @@ describe('Worker unlock and finalisation routes', () => {
     const sessions = await env.DB.prepare('SELECT id FROM session WHERE userId = ?')
       .bind(userId)
       .all();
-    expect(sessions.results.length).toBeGreaterThan(0);
+    expect(sessions.results).toHaveLength(1);
   });
 
   it('PUT /api/v1/vault/unlock with isNewVault refuses a second creator, atomically', async () => {
@@ -904,17 +907,20 @@ describe('Worker unlock and finalisation routes', () => {
     });
 
     it.each([
-      ['the last passkey', 'cred-only'],
-      ['a passkey that is not there', 'cred-nothing'],
-    ])('signs no one out for a refused removal of %s', async (_label, credentialId) => {
-      const email = `remove-refused-${credentialId}@example.com`;
-      const account = await passkeyVault(email, { wrapped: ['only'] });
-      const { sessions, before } = await withOtherDevice(account, email);
+      ['the last passkey', 'cred-only', 409],
+      ['a passkey that is not there', 'cred-nothing', 404],
+    ])(
+      'signs no one out for a refused removal of %s',
+      async (_label, credentialId, expectedStatus) => {
+        const email = `remove-refused-${credentialId}@example.com`;
+        const account = await passkeyVault(email, { wrapped: ['only'] });
+        const { sessions, before } = await withOtherDevice(account, email);
 
-      expect((await remove(account.headers, credentialId)).status).not.toBe(200);
+        expect((await remove(account.headers, credentialId)).status).toBe(expectedStatus);
 
-      expect(await sessions()).toEqual(before);
-    });
+        expect(await sessions()).toEqual(before);
+      },
+    );
 
     it("signs no one out for another user's passkey", async () => {
       const alice = await passkeyVault('remove-sessions-a@example.com', { wrapped: ['a1', 'a2'] });
@@ -1059,9 +1065,7 @@ describe('Worker unlock and finalisation routes', () => {
       const account = await passkeyVault('remove-stale@example.com', { wrapped: ['one', 'two'] });
       await env.DB.prepare('UPDATE session SET createdAt = ? WHERE userId = ?')
         .bind(
-          Temporal.Instant.fromEpochMilliseconds(Date.now())
-            .subtract({ hours: 48 })
-            .toString({ fractionalSecondDigits: 3 }),
+          PINNED_NOW.subtract({ hours: 48 }).toString({ fractionalSecondDigits: 3 }),
           account.userId,
         )
         .run();

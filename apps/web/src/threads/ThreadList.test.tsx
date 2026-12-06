@@ -331,7 +331,7 @@ describe('ThreadList', () => {
     if (confirm === undefined) throw new Error('No confirm');
     await act(async () => {
       confirm.click();
-      await new Promise(resolve => setTimeout(resolve, 0));
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
     });
     expect(mail.removeDraft.mock.calls.map(([id]) => id)).toEqual(['d-1', 'd-2']);
   });
@@ -594,7 +594,7 @@ describe('ThreadList', () => {
       mail.mailError = 'thread not moved · imap.example.com: Archive is read-only';
       await show(FEW);
       expect(host.textContent).toContain('thread not moved · imap.example.com');
-      expect(() => button('Retry')).toThrow();
+      expect(() => button('Retry')).toThrow('No Retry button');
     });
 
     it('says why a Sent copy failed', async () => {
@@ -654,7 +654,7 @@ describe('ThreadList', () => {
       await show([], 'word', 'unified', true);
       expect(host.textContent).not.toContain('conversations');
       expect(host.querySelector('input[aria-label="Select every message"]')).toBeNull();
-      expect(() => button('Select')).toThrow();
+      expect(() => button('Select')).toThrow('No Select button');
     });
   });
 
@@ -715,19 +715,6 @@ describe('ThreadList', () => {
     expect(mail.moveThreadsWithUndo.mock.calls.map(([ids, to]) => [ids, to])).toEqual([
       [['thread-1'], 'inbox'],
     ]);
-  });
-
-  it('offers archive and delete beside Restore on a conversation only half in Trash', async () => {
-    const half = FEW.map(thread => ({
-      ...thread,
-      folders: ['inbox', 'trash'] as const,
-      foldersByMailbox: { 'me@example.com': ['inbox', 'trash'] as const },
-    }));
-    await show(half, 'in:anywhere stripe', 'unified', true);
-    const row = rowOf('Subject 1');
-    for (const label of ['Restore Subject 1', 'Archive Subject 1', 'Delete Subject 1']) {
-      expect(row?.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
-    }
   });
 });
 

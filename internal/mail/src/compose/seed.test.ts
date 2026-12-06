@@ -91,9 +91,13 @@ describe('seedFor — reply', () => {
     expect(seed(`reply:${DAD_INBOUND}`).identityId).toBe(arrivedOn?.address);
   });
 
-  it('does not double the Re: prefix on an already-prefixed subject', () => {
-    const subject = seed(`reply:${DAD_INBOUND}`).subject ?? '';
-    expect(subject.match(/Re: /g)).toHaveLength(1);
+  it('adds Re: once and does not double it on an already-prefixed subject', () => {
+    expect(seed(`reply:${DAD_INBOUND}`).subject).toBe('Re: Photos from the weekend');
+    const alreadyPrefixed = { ...DAD, subject: 'Re: Photos from the weekend' };
+    expect(
+      seedFor(request(`reply:${DAD_INBOUND}`), [alreadyPrefixed], ADDRESSES, ownedAddresses)
+        .subject,
+    ).toBe('Re: Photos from the weekend');
   });
 
   it('prefixes every line of a multiline quoted paragraph so it stays inside one blockquote', () => {
@@ -127,9 +131,14 @@ describe('seedFor — forward', () => {
     expect(seed(`forward:${DAD_INBOUND}`).to).toBeUndefined();
   });
 
-  it('quotes the message you pressed', () => {
+  it('quotes the message you pressed and does not double Fwd:', () => {
     expect(seed(`forward:${DAD_OWN_REPLY}`).body).toContain('Jason Yu');
-    expect(seed(`forward:${DAD_OWN_REPLY}`).subject).toMatch(/^Fwd: /);
+    expect(seed(`forward:${DAD_OWN_REPLY}`).subject).toBe('Fwd: Photos from the weekend');
+    const alreadyForwarded = { ...DAD, subject: 'Fwd: Photos from the weekend' };
+    expect(
+      seedFor(request(`forward:${DAD_OWN_REPLY}`), [alreadyForwarded], ADDRESSES, ownedAddresses)
+        .subject,
+    ).toBe('Fwd: Photos from the weekend');
   });
 });
 
@@ -339,18 +348,14 @@ const unsubscribeSeed = (thread: Thread, messageId: string) =>
   seedFor({ kind: 'unsubscribe', messageId }, [thread], ADDRESSES, ownedAddresses);
 
 describe('seedFor — unsubscribe', () => {
-  it('writes to the mailto: address with its subject and body, quoting nothing', () => {
+  it('writes to the mailto: address from the delivery address (not the first), quoting nothing', () => {
+    // jyu is the first identity; the newsletter arrived on northlane.
     expect(unsubscribeSeed(NEWSLETTER, 'm-news-1')).toEqual({
       identityId: 'jason@northlane.example',
       to: 'leave-1@picks.example',
       subject: 'Unsubscribe',
       body: 'Remove me.',
     });
-  });
-
-  it('is sent from the address the message was delivered to, not the first address', () => {
-    // jyu is the first identity; the newsletter arrived on northlane.
-    expect(unsubscribeSeed(NEWSLETTER, 'm-news-1').identityId).toBe('jason@northlane.example');
   });
 
   it('leaves From blank, as a reply does, when the delivery address is not one of yours', () => {

@@ -13,11 +13,15 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { pinnedValidator, publicKeyPin } from './pinning.ts';
 
+const TEST_TIME = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const VALID_FROM = Temporal.Instant.from('2026-01-01T00:00:00Z');
+const VALID_TO = Temporal.Instant.from('2027-01-01T00:00:00Z');
+
 const REQUEST: PathValidationRequest = {
   peerCertificateDer: Uint8Array.of(),
   untrustedIntermediateDer: [],
   trustAnchors: { findCandidates: () => [] },
-  validationTime: Temporal.Now.instant(),
+  validationTime: TEST_TIME,
   expectedPeerName: null,
   requiredKeyUsages: [],
   requiredExtendedKeyUsages: [],
@@ -55,12 +59,19 @@ describe('publicKeyPin', () => {
 
   /** A reissue is a different document with the same key, and the pin does not move. */
   it('is unchanged by a reissue over the same key, and changes when the key does', async () => {
-    const root = await issueCertificate({ commonName: 'pin test root', isCa: true });
+    const root = await issueCertificate({
+      commonName: 'pin test root',
+      isCa: true,
+      notBefore: VALID_FROM,
+      notAfter: VALID_TO,
+    });
     const first = await issueCertificate({
       commonName: 'mail.example',
       issuer: root,
       dnsNames: ['mail.example'],
       extendedKeyUsages: [SERVER_AUTH],
+      notBefore: VALID_FROM,
+      notAfter: VALID_TO,
     });
     const renewed = await issueCertificate({
       commonName: 'mail.example',
@@ -68,13 +79,16 @@ describe('publicKeyPin', () => {
       dnsNames: ['mail.example'],
       extendedKeyUsages: [SERVER_AUTH],
       keyPair: first.keyPair,
-      notAfter: Temporal.Now.instant().add({ hours: 90 * 24 }),
+      notBefore: VALID_FROM,
+      notAfter: TEST_TIME.add({ hours: 90 * 24 }),
     });
     const rotated = await issueCertificate({
       commonName: 'mail.example',
       issuer: root,
       dnsNames: ['mail.example'],
       extendedKeyUsages: [SERVER_AUTH],
+      notBefore: VALID_FROM,
+      notAfter: VALID_TO,
     });
 
     // Otherwise "the pin did not move" would be reading the same certificate twice.

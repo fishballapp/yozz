@@ -49,6 +49,8 @@ const expired = (chain: 'peer-sent' | 'session-stored') => ({
   } as unknown as TlsFailure,
 });
 
+const PINNED_INSTANT = Temporal.Instant.from('2026-08-24T00:00:00Z');
+
 const session = (): TlsSession => ({
   serverName: HOST.host,
   expectedPeerName: { kind: 'dns', value: HOST.host },
@@ -56,9 +58,9 @@ const session = (): TlsSession => ({
   ticket: new Uint8Array([1]),
   preSharedKey: new Uint8Array(32),
   ticketAgeAdd: 0,
-  receivedAt: Temporal.Now.instant(),
+  receivedAt: PINNED_INSTANT,
   lifetimeSeconds: 3600,
-  authenticatedAt: Temporal.Now.instant(),
+  authenticatedAt: PINNED_INSTANT,
   peerSignatureScheme: 'ecdsa_secp256r1_sha256',
   peerCertificateChain: { leafDer: new Uint8Array([0x30]), intermediateDer: [] },
 });
@@ -72,6 +74,10 @@ const optionsOf = (call: number): StartTlsOptions => {
 beforeEach(() => {
   startTls.mockReset();
   vi.stubGlobal('indexedDB', new IDBFactory());
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('connectSmtp', () => {
@@ -143,7 +149,7 @@ describe('openTlsDuplex', () => {
     const res = await openTlsDuplex(HOST, 993, 'IMAPS');
     expect(res.ok).toBe(true);
     expect(startTls).toHaveBeenCalledTimes(2);
-    expect(optionsOf(0).session).toBeDefined();
+    expect(optionsOf(0).session?.ticket).toEqual(new Uint8Array([1]));
     expect(optionsOf(1).session).toBeUndefined();
   });
 

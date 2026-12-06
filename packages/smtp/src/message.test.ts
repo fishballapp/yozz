@@ -11,13 +11,13 @@ import {
 } from './message.ts';
 
 const decoder = new TextDecoder();
+const FIXED_DATE = Temporal.ZonedDateTime.from('2026-06-15T12:00:00[UTC]');
+const BOUNDARY_PATTERN = /^=_yozz_[0-9a-f-]{36}$/;
 
 describe('message builder', () => {
   it('keeps ASCII headers plain and encodes the rest', () => {
     expect(encodeHeaderText('Plain subject')).toBe('Plain subject');
-    expect(encodeHeaderText('Café ☕')).toBe(
-      `=?utf-8?B?${btoa(unescape(encodeURIComponent('Café ☕')))}?=`,
-    );
+    expect(encodeHeaderText('Café ☕')).toBe('=?utf-8?B?Q2Fmw6kg4piV?=');
     expect(formatMailbox({ address: 'a@x' })).toBe('a@x');
     expect(formatMailbox({ address: 'a@x', name: 'Ann Lee' })).toBe('Ann Lee <a@x>');
     expect(formatMailbox({ address: 'a@x', name: 'Lee, Ann' })).toBe('"Lee, Ann" <a@x>');
@@ -104,7 +104,7 @@ describe('message builder', () => {
         from: { address: 'me@x.test' },
         to: ['you@y.test'],
         subject: 's',
-        date: Temporal.Now.zonedDateTimeISO(),
+        date: FIXED_DATE,
         messageId: '<i@x>',
         text: 'Café',
       }),
@@ -118,7 +118,7 @@ describe('message builder', () => {
         from: { address: 'me@x.test', name: 'Me' },
         to: ['you@y.test'],
         subject: 'Re: hi',
-        date: Temporal.Now.zonedDateTimeISO(),
+        date: FIXED_DATE,
         messageId: '<b@x.test>',
         inReplyTo: '<a@y.test>',
         text: '**bold**',
@@ -127,7 +127,7 @@ describe('message builder', () => {
     );
     expect(raw).toContain('In-Reply-To: <a@y.test>\r\nReferences: <a@y.test>\r\n');
     const boundary = /boundary="([^"]+)"/.exec(raw)?.[1];
-    expect(boundary).toBeDefined();
+    expect(boundary).toMatch(BOUNDARY_PATTERN);
     expect(raw.split(`--${boundary}`)).toHaveLength(4);
     expect(raw).toContain('Content-Type: text/html; charset=utf-8');
     expect(raw.endsWith(`--${boundary}--\r\n`)).toBe(true);
@@ -139,7 +139,7 @@ describe('message builder', () => {
         from: { address: 'me@x.test' },
         to: ['you@y.test'],
         subject: 'files',
-        date: Temporal.Now.zonedDateTimeISO(),
+        date: FIXED_DATE,
         messageId: '<c@x.test>',
         text: 'see attached',
         html: '<p>see attached</p>',
@@ -159,8 +159,8 @@ describe('message builder', () => {
     );
     const mixed = /multipart\/mixed; boundary="([^"]+)"/.exec(raw)?.[1];
     const alternative = /multipart\/alternative; boundary="([^"]+)"/.exec(raw)?.[1];
-    expect(mixed).toBeDefined();
-    expect(alternative).toBeDefined();
+    expect(mixed).toMatch(BOUNDARY_PATTERN);
+    expect(alternative).toMatch(BOUNDARY_PATTERN);
     expect(raw.split(`--${mixed}`)).toHaveLength(5);
     expect(raw.indexOf(`--${alternative}`)).toBeGreaterThan(raw.indexOf(`--${mixed}`));
     expect(raw).toContain('Content-Disposition: attachment; filename="a \\"b\\".bin"');
@@ -265,7 +265,7 @@ describe('message builder', () => {
         from: { address: 'me@x.test' },
         to: ['you@y.test\r\nBcc: spy@z.test'],
         subject: 's',
-        date: Temporal.Now.zonedDateTimeISO(),
+        date: FIXED_DATE,
         messageId: '<i@x>',
         text: '',
       }),

@@ -206,17 +206,24 @@ describe('collectFiles', () => {
       });
     };
     let hasSendCompleted = false;
+    let hasSentStarted = false;
+    const sentDone = Promise.withResolvers<void>();
     const racing: RecordStore = {
       ...records,
       list: async type => {
-        // The slower of the two reads, so one started alongside it finishes first.
-        if (type === DRAFT_RECORD_TYPE) await new Promise(resolve => setTimeout(resolve));
+        // Yield once on drafts; if sent starts alongside it (concurrent listing), let sent finish first.
+        if (type === DRAFT_RECORD_TYPE) {
+          await Promise.resolve();
+          if (hasSentStarted) await sentDone.promise;
+        }
+        if (type === SENT_RECORD_TYPE) hasSentStarted = true;
         const rows = await records.list(type);
         // Device A's writes land straight after whichever list answers first.
         if (!hasSendCompleted) {
           hasSendCompleted = true;
           await sendCompletes();
         }
+        if (type === SENT_RECORD_TYPE) sentDone.resolve();
         return rows;
       },
     };

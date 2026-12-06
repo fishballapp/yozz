@@ -283,7 +283,10 @@ describe('HtmlBody remembered consent', () => {
   const html = '<img src="https://cdn.example/hero.png" width="600" height="200">';
   const loaded = (srcdoc: string) => srcdoc.includes('https://cdn.example/hero.png');
   /** Lets the provider's vault reads and the consent's background write settle. */
-  const settle = () => act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+  const settle = () =>
+    act(async () => {
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    });
 
   it('loads a consented message again on the next open, on any device, and on no other message', async () => {
     const { store, rows, key } = fakeRecordStore();

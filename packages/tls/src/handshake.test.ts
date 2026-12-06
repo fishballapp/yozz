@@ -31,7 +31,7 @@ import {
 import { type ReplayHooks, startTlsForReplay } from './replay.ts';
 import type { TlsSession } from './session.ts';
 import { Transcript } from './transcript.ts';
-import { type ByteDuplex, createMemoryDuplex } from './transport.ts';
+import { type ByteDuplex, createMemoryDuplex, type MemoryDuplexPair } from './transport.ts';
 import {
   type ContentType,
   DOWNGRADE_SENTINEL_TLS_1_1,
@@ -43,6 +43,8 @@ import {
   type SignatureScheme,
   TLS_VERSION,
 } from './wire.ts';
+
+const TEST_TIME = Temporal.Instant.from('2026-06-15T12:00:00Z');
 
 const bytesOf = (step: Rfc8448Step, label: string): Uint8Array | undefined =>
   step.fields.find(field => field.label === label)?.bytes;
@@ -230,18 +232,14 @@ const splitHandshakeMessages = (payload: Uint8Array): Uint8Array[] => {
   return messages;
 };
 
-const drainClientWrites = async (server: ByteDuplex): Promise<Uint8Array[]> => {
+/** Called only after `startTls` resolves, so closing appends EOF behind every queued client write. */
+const drainClientWrites = async (duplex: MemoryDuplexPair): Promise<Uint8Array[]> => {
+  duplex.close();
   const writes: Uint8Array[] = [];
   while (true) {
-    const raced = await Promise.race([
-      server.read().then(chunk => ({ kind: 'chunk' as const, chunk })),
-      new Promise<{ kind: 'timeout' }>(resolve => {
-        setTimeout(() => resolve({ kind: 'timeout' }), 20);
-      }),
-    ]);
-    if (raced.kind === 'timeout') break;
-    if (raced.chunk === null) break;
-    writes.push(raced.chunk);
+    const chunk = await duplex.server.read();
+    if (chunk === null) break;
+    writes.push(chunk);
   }
   return writes;
 };
@@ -537,14 +535,16 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       }
 
       expect(clientResult.reason.kind).not.toBe('truncated');
+      expect(clientResult.reason.kind).not.toBe('alert-received-unknown');
       if (
-        clientResult.reason.kind !== 'truncated' &&
-        clientResult.reason.kind !== 'alert-received-unknown'
+        clientResult.reason.kind === 'truncated' ||
+        clientResult.reason.kind === 'alert-received-unknown'
       ) {
-        expect(clientResult.reason.alert.description).toBe(expectedAlert);
+        return;
       }
+      expect(clientResult.reason.alert.description).toBe(expectedAlert);
 
-      const writes = await drainClientWrites(duplex.server);
+      const writes = await drainClientWrites(duplex);
       const wireAlert = await findAlertDescriptionOnWire(
         writes,
         inputs.clientHsWriteKey,
@@ -696,7 +696,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -727,16 +727,10 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       })();
 
       const [clientResult] = await Promise.all([clientPromise, serverPromise]);
-      expect(clientResult.ok).toBe(false);
-      if (!clientResult.ok) {
-        expect(clientResult.reason.kind).not.toBe('truncated');
-        if (
-          clientResult.reason.kind !== 'truncated' &&
-          clientResult.reason.kind !== 'alert-received-unknown'
-        ) {
-          expect(clientResult.reason.alert.description).toBe('unexpected_message');
-        }
-      }
+      expect(clientResult).toMatchObject({
+        ok: false,
+        reason: { alert: { description: 'unexpected_message' } },
+      });
     });
 
     /** RFC 9846 §4.3.8; BoGo covers neither condition against a TLS 1.3 client. */
@@ -750,7 +744,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           transport: duplex.client,
           serverName: 'mail.example.com',
           trustAnchors: dummyTrustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: {
             name: 'dummy',
             validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -808,7 +802,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           transport: duplex.client,
           serverName: 'mail.example.com',
           trustAnchors: dummyTrustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: {
             name: 'dummy',
             validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -843,7 +837,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             transport: createMemoryDuplex().client,
             serverName: 'mail.example.com',
             trustAnchors: dummyTrustAnchors,
-            validationTime: Temporal.Now.instant(),
+            validationTime: TEST_TIME,
             validator: {
               name: 'dummy',
               validatePath: async () => ({
@@ -914,11 +908,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         duplex.close();
       })();
 
-      const [clientResult] = await Promise.all([clientPromise, serverPromise]);
-      expect(clientResult.ok).toBe(false);
-      if (!clientResult.ok) {
-        expect(clientResult.reason.kind).toBe('truncated');
-      }
+      const [clientResult] = await Promise.all([clientPromise, serverPromise]).finally(() =>
+        setAeadObserver(null),
+      );
+      expect(sealed).not.toContain('application_data');
+      expect(clientResult).toEqual({ ok: false, reason: { kind: 'truncated' } });
     });
 
     it('validatePath failure -> unknown_ca / certificate failure', async () => {
@@ -1204,7 +1198,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1364,7 +1358,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1410,14 +1404,10 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       })();
 
       const [clientResult] = await Promise.all([clientPromise, serverPromise]);
-      expect(clientResult.ok).toBe(false);
-      if (
-        !clientResult.ok &&
-        clientResult.reason.kind !== 'truncated' &&
-        clientResult.reason.kind !== 'alert-received-unknown'
-      ) {
-        expect(clientResult.reason.alert.description).toBe('illegal_parameter');
-      }
+      expect(clientResult).toMatchObject({
+        ok: false,
+        reason: { alert: { description: 'illegal_parameter' } },
+      });
     });
 
     it('zero-length X25519 share -> illegal_parameter (typed, not rejected)', async () => {
@@ -1445,7 +1435,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1608,10 +1598,10 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         setAeadObserver(null),
       );
       expect(sealed).not.toContain('application_data');
-      expect(clientResult.ok).toBe(false);
-      if (!clientResult.ok && clientResult.reason.kind === 'alert-sent') {
-        expect(clientResult.reason.alert.description).toBe('bad_record_mac');
-      }
+      expect(clientResult).toEqual({
+        ok: false,
+        reason: { kind: 'alert-sent', alert: { level: 'fatal', description: 'bad_record_mac' } },
+      });
     });
 
     /** The only AEAD record under `TLS_AES_256_GCM_SHA384` driven through the state machine here; `interop.test.ts` gates the transcript rebind. */
@@ -1690,7 +1680,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1753,7 +1743,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1786,7 +1776,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1822,7 +1812,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
+        now: () => TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -1834,8 +1825,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           ticket,
           preSharedKey: new Uint8Array(32),
           ticketAgeAdd: 0,
-          receivedAt: Temporal.Now.instant(),
-          authenticatedAt: Temporal.Now.instant(),
+          receivedAt: TEST_TIME,
+          authenticatedAt: TEST_TIME,
           peerSignatureScheme: 'ecdsa_secp256r1_sha256',
           peerCertificateChain: { leafDer: Uint8Array.of(0x30, 0x00), intermediateDer: [] },
           lifetimeSeconds: 600,
@@ -1878,8 +1869,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       ticket: Uint8Array.of(1, 2, 3, 4),
       preSharedKey: new Uint8Array(32),
       ticketAgeAdd: 0,
-      receivedAt: Temporal.Now.instant(),
-      authenticatedAt: Temporal.Now.instant(),
+      receivedAt: TEST_TIME,
+      authenticatedAt: TEST_TIME,
       peerSignatureScheme: 'ecdsa_secp256r1_sha256',
       peerCertificateChain: { leafDer: Uint8Array.of(0x30, 0x00), intermediateDer: [] },
       lifetimeSeconds: 600,
@@ -1894,7 +1885,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
+        now: () => TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2007,7 +1999,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2065,7 +2057,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2129,7 +2121,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2186,7 +2178,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         transport: duplex.client,
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2618,8 +2610,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         ticket: Uint8Array.of(1, 2, 3, 4),
         preSharedKey: new Uint8Array(32),
         ticketAgeAdd: 0,
-        receivedAt: Temporal.Now.instant(),
-        authenticatedAt: Temporal.Now.instant(),
+        receivedAt: TEST_TIME,
+        authenticatedAt: TEST_TIME,
         peerSignatureScheme: 'ecdsa_secp256r1_sha256',
         peerCertificateChain: { leafDer: Uint8Array.of(0x30, 0x00), intermediateDer: [] },
         lifetimeSeconds: 600,
@@ -2641,7 +2633,8 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         },
         serverName: 'mail.example.com',
         trustAnchors: dummyTrustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
+        now: () => TEST_TIME,
         validator: {
           name: 'dummy',
           validatePath: async () => ({ ok: false, reason: { code: 'no-path-to-trust-anchor' } }),
@@ -2687,29 +2680,35 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
   });
 
   describe('Three invariants', () => {
-    const runFragmentedFlight = async (
-      section: '3' | '5',
-      split: (allBytes: Uint8Array, prefixLen: number) => Uint8Array[],
-    ) => {
+    const prepareTraceFlight = (section: '3' | '5') => {
       const trace = RFC_8448_TRACES.find(t => t.section === section)!;
       const inputs = extractTraceInputs(trace);
-      const allServerBytes = concat(...inputs.serverRecords);
-      const prefixLen = inputs.serverRecords[0]!.length + inputs.serverRecords[1]!.length;
+      return {
+        inputs,
+        allServerBytes: concat(...inputs.serverRecords),
+        prefixLen: inputs.serverRecords[0]!.length + inputs.serverRecords[1]!.length,
+        validator: createTestValidator(inputs.serverLeafDer),
+      };
+    };
 
+    const runFragmentedFlight = async (
+      prepared: ReturnType<typeof prepareTraceFlight>,
+      chunks: readonly Uint8Array[],
+    ) => {
       const duplex = createMemoryDuplex();
       const clientPromise = startTlsForReplay({
         transport: duplex.client,
         serverName: 'server',
         trustAnchors: dummyTrustAnchors,
         validationTime: Temporal.Instant.from('2026-01-01T00:00:00Z'),
-        validator: createTestValidator(inputs.serverLeafDer),
+        validator: prepared.validator,
         replay: {
-          clientHelloMessages: inputs.clientHellos,
-          clientEphemeralPrivateKeys: inputs.clientPrivKeys,
+          clientHelloMessages: prepared.inputs.clientHellos,
+          clientEphemeralPrivateKeys: prepared.inputs.clientPrivKeys,
         },
       });
 
-      for (const chunk of split(allServerBytes, prefixLen)) {
+      for (const chunk of chunks) {
         await duplex.server.write(chunk);
       }
       const res = await clientPromise;
@@ -2717,25 +2716,25 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
     };
 
     it('8.1 Fragmentation is invisible', async () => {
-      const trace3 = RFC_8448_TRACES.find(t => t.section === '3')!;
-      const inputs3 = extractTraceInputs(trace3);
-      const all3 = concat(...inputs3.serverRecords);
+      const flight3 = prepareTraceFlight('3');
+      const flight5 = prepareTraceFlight('5');
+      const inputs3 = flight3.inputs;
 
       // (a) all records as one coalesced chunk — §3 and §5
-      await runFragmentedFlight('3', bytes => [bytes]);
-      await runFragmentedFlight('5', bytes => [bytes]);
+      await runFragmentedFlight(flight3, [flight3.allServerBytes]);
+      await runFragmentedFlight(flight5, [flight5.allServerBytes]);
 
       // Every short-prefix offset for the first two records (§3 and §5)
-      for (const section of ['3', '5'] as const) {
-        const trace = RFC_8448_TRACES.find(t => t.section === section)!;
-        const inputs = extractTraceInputs(trace);
-        const allBytes = concat(...inputs.serverRecords);
-        const prefixLen = inputs.serverRecords[0]!.length + inputs.serverRecords[1]!.length;
+      for (const [section, prepared] of [
+        ['3', flight3],
+        ['5', flight5],
+      ] as const) {
+        const { allServerBytes, prefixLen } = prepared;
         for (let offset = 1; offset < prefixLen; offset += 1) {
-          await runFragmentedFlight(section, (bytes, prefix) => {
-            void prefix;
-            return [bytes.subarray(0, offset), bytes.subarray(offset)];
-          });
+          await runFragmentedFlight(prepared, [
+            allServerBytes.subarray(0, offset),
+            allServerBytes.subarray(offset),
+          ]);
         }
         // 32 fixed-seed offsets across the whole flight
         let seed = section === '3' ? 0x12345678 : 0x87654321;
@@ -2743,19 +2742,17 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
           return seed;
         };
-        const offsets = Array.from({ length: 32 }, () => 1 + (next() % (allBytes.length - 1)))
+        const offsets = Array.from({ length: 32 }, () => 1 + (next() % (allServerBytes.length - 1)))
           .filter((v, i, arr) => arr.indexOf(v) === i)
           .sort((a, b) => a - b);
-        await runFragmentedFlight(section, bytes => {
-          const chunks: Uint8Array[] = [];
-          let prev = 0;
-          for (const off of offsets) {
-            chunks.push(bytes.subarray(prev, off));
-            prev = off;
-          }
-          chunks.push(bytes.subarray(prev));
-          return chunks;
-        });
+        const chunks: Uint8Array[] = [];
+        let prev = 0;
+        for (const off of offsets) {
+          chunks.push(allServerBytes.subarray(prev, off));
+          prev = off;
+        }
+        chunks.push(allServerBytes.subarray(prev));
+        await runFragmentedFlight(prepared, chunks);
       }
 
       // (b) §3 handshake payload re-sealed across three records
@@ -2807,7 +2804,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         expect((await clientPromise).ok).toBe(true);
       }
 
-      expect(all3.length).toBeGreaterThan(0);
+      expect(flight3.allServerBytes.length).toBeGreaterThan(0);
     }, 30_000);
 
     it('8.2 (key, nonce) is globally unique including KeyUpdate', async () => {

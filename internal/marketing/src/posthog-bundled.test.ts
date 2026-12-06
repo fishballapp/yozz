@@ -1,6 +1,6 @@
-import { setConsent } from '@internal/cookie-consent';
+import { COOKIE_CONSENT_KEY, setConsent } from '@internal/cookie-consent';
 import type { PostHogConfig } from 'posthog-js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const posthog = vi.hoisted(() => ({
   init: vi.fn(),
@@ -10,19 +10,26 @@ const posthog = vi.hoisted(() => ({
 }));
 vi.mock('posthog-js/dist/module.slim.no-external', () => ({ default: posthog }));
 
-const { initBundledPostHog } = await import('./posthog-bundled');
+const { initBundledPostHog, startBundledPostHog } = await import('./posthog-bundled');
 
 const storage = new Map<string, string>();
 
 beforeEach(() => {
   vi.resetAllMocks();
   storage.clear();
-  globalThis.window = Object.assign(new EventTarget(), {
-    localStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-    },
-  }) as unknown as Window & typeof globalThis;
+  vi.stubGlobal(
+    'window',
+    Object.assign(new EventTarget(), {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 /** The config `init` was given, after a start under the stored choice. */
@@ -38,21 +45,58 @@ describe('initBundledPostHog', () => {
     expect(start().cross_subdomain_cookie).toBe(false);
   });
 
-  it('counts a visitor who has not chosen, cookieless, and keeps counting one who rejects', () => {
+  it('counts cookieless by default and disables external script loading and flags for CSP', () => {
     const config = start();
 
     expect(config).toMatchObject({
       cookieless_mode: 'on_reject',
       opt_out_capturing_by_default: true,
+      disable_external_dependency_loading: true,
+      advanced_disable_flags: true,
     });
     expect(config.before_send).toBeUndefined();
   });
 
   it("drops an earlier Accept's cookie when the visitor rejects", () => {
+    storage.set(COOKIE_CONSENT_KEY, 'granted');
     start();
+    expect(posthog.opt_in_capturing).toHaveBeenCalledExactlyOnceWith({ captureEventName: false });
 
     setConsent('denied');
 
     expect(posthog.opt_out_capturing).toHaveBeenCalledOnce();
+  });
+});
+
+describe('startBundledPostHog', () => {
+  it('skips localhost and 127.0.0.1 so dev visits stay out of analytics', () => {
+    for (const hostname of ['localhost', '127.0.0.1']) {
+      vi.stubGlobal('location', { hostname });
+      startBundledPostHog();
+    }
+    expect(posthog.init).not.toHaveBeenCalled();
+  });
+
+  it('reads api key and host from meta tags and throws when one is missing', () => {
+    vi.stubGlobal('location', { hostname: 'example.com' });
+    const metaValues: Record<string, string> = {
+      'meta[name="posthog-api-key"]': 'phc_live',
+      'meta[name="posthog-host"]': 'https://eu.i.posthog.com',
+    };
+    vi.stubGlobal('document', {
+      querySelector: (selector: string) => {
+        const content = metaValues[selector];
+        return content === undefined ? null : { content };
+      },
+    });
+
+    startBundledPostHog();
+    expect(posthog.init).toHaveBeenCalledWith(
+      'phc_live',
+      expect.objectContaining({ api_host: 'https://eu.i.posthog.com' }),
+    );
+
+    vi.stubGlobal('document', { querySelector: () => null });
+    expect(() => startBundledPostHog()).toThrow('PostHogBundled: no <meta name="posthog-api-key">');
   });
 });

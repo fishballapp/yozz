@@ -1,6 +1,6 @@
 import { z } from 'astro/zod';
 import { describe, expect, it } from 'vitest';
-import { articleHref, formatPublishedDate, nextArticle, sortArticles } from './articles.ts';
+import { formatPublishedDate, nextArticle, sortArticles } from './articles.ts';
 import { blogPosting } from './json-ld.ts';
 import { blogFields, guideFields } from './schema.ts';
 import { fillValues } from './values.ts';
@@ -15,12 +15,6 @@ describe('sortArticles', () => {
       article('b', '2026-11-27'),
     ]);
     expect(sorted.map(({ id }) => id)).toEqual(['b', 'a', 'old']);
-  });
-});
-
-describe('articleHref', () => {
-  it('builds the URL from the blog path', () => {
-    expect(articleHref({ id: 'introducing-yozz' })).toBe('/blog/introducing-yozz');
   });
 });
 
@@ -115,7 +109,16 @@ describe('blogFields & guideFields', () => {
   });
 
   it('rejects non-ISO dates and empty answer arrays', () => {
-    expect(() => schema.parse({ ...base, publishedOn: '30 November 2026' })).toThrow();
-    expect(() => schema.parse({ ...base, kind: 'guide', answer: [] })).toThrow();
+    const badDate = schema.safeParse({ ...base, publishedOn: '30 November 2026' });
+    expect(badDate.success).toBe(false);
+    if (!badDate.success) {
+      expect(badDate.error.issues.map(issue => issue.path)).toEqual([['publishedOn']]);
+    }
+
+    const emptyAnswer = schema.safeParse({ ...base, kind: 'guide', answer: [] });
+    expect(emptyAnswer.success).toBe(false);
+    if (!emptyAnswer.success) {
+      expect(emptyAnswer.error.issues.map(issue => issue.path)).toEqual([['answer']]);
+    }
   });
 });

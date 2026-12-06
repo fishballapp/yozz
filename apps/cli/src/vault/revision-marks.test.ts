@@ -4,7 +4,7 @@ import { freshVault, type Vault } from '@yozz.app/vault';
 import * as Effect from 'effect/Effect';
 import * as FileSystem from 'effect/FileSystem';
 import * as Path from 'effect/Path';
-import { UsageError } from '../errors.ts';
+import { UsageError, VaultUnreadable } from '../errors.ts';
 import { fileRevisionMarks } from './revision-marks.ts';
 
 /** A vault whose every record opens at `revision`, so only the marks decide. */
@@ -109,6 +109,23 @@ layer(NodeServices.layer)(it => {
         assert.strictEqual(yield* Effect.promise(() => reread.highWaterMark('a')), 5);
         assert.strictEqual(yield* Effect.promise(() => reread.highWaterMark('b')), 1);
       }),
+    );
+
+    it.effect(
+      'refuse corrupt or negative revision marks up front instead of resetting to empty',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          for (const bad of ['{not json', '{"record_1": -1}', '{"record_1": 1.5}']) {
+            const dir = yield* fs.makeTempDirectoryScoped();
+            const file = path.join(dir, 'revision-marks.json');
+            yield* fs.writeFileString(file, bad);
+            const error = yield* Effect.flip(fileRevisionMarks(dir));
+            assert.instanceOf(error, VaultUnreadable, bad);
+            assert.include(error.message, file);
+          }
+        }),
     );
   });
 });

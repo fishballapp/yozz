@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   cachedFor: {} as Record<string, object>,
   /** Folders no sync has read on this device; every other has a mark. */
   unread: new Set<string>(),
+  unreadChecked: null as PromiseWithResolvers<void> | null,
   syncMailbox: vi.fn(),
   loadOlder: vi.fn(),
   searchMailbox: vi.fn(),
@@ -42,10 +43,13 @@ vi.mock('../threads/cache', () => ({
     address,
     folder: (folder: string) => ({
       address,
-      getSync: async () =>
-        mocks.unread.has(folder)
-          ? null
-          : { name: folder, uidValidity: 1, lastUid: 5, complete: false },
+      getSync: async () => {
+        if (mocks.unread.has(folder)) {
+          mocks.unreadChecked?.resolve();
+          return null;
+        }
+        return { name: folder, uidValidity: 1, lastUid: 5, complete: false };
+      },
     }),
     clear: async () => {},
   }),
@@ -168,6 +172,7 @@ beforeEach(() => {
   mocks.cached = INBOX_HELD;
   mocks.cachedFor = {};
   mocks.unread = new Set();
+  mocks.unreadChecked = null;
   mocks.loadOlder.mockReset();
   mocks.syncMailbox.mockReset().mockResolvedValue(synced([]));
   mocks.searchMailbox.mockReset();
@@ -330,9 +335,12 @@ describe('a search while the mailbox syncs', () => {
     await mount();
     mocks.searchMailbox.mockResolvedValue({ ok: true, value: [] });
 
+    const checked = Promise.withResolvers<void>();
+    mocks.unreadChecked = checked;
     await act(async () => mail().search.now('word'));
     await act(async () => {
-      await new Promise(settle => setTimeout(settle, 20));
+      await checked.promise;
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
     });
     expect(askedServer()).toBe(false);
 

@@ -317,17 +317,24 @@ ${'<div>'.repeat(2_000)}deep<script>garbage()</script><style>.garbage{}</style>$
     });
 
     it('parseBody waits for the check, which is what the CLI reads once', async () => {
+      const signedBytes = new TextEncoder().encode(await signed());
+      const lookupCalled = Promise.withResolvers<void>();
       const key = Promise.withResolvers<readonly string[]>();
       let isSettled = false;
-      const parsing = parse(new TextEncoder().encode(await signed()), () => key.promise).then(
-        body => {
-          isSettled = true;
-          return body;
-        },
-      );
-      await new Promise(resolve => setTimeout(resolve, 20));
+      const parsing = parse(signedBytes, () => {
+        lookupCalled.resolve();
+        return key.promise;
+      }).then(body => {
+        isSettled = true;
+        return body;
+      });
+      await lookupCalled.promise;
+      // Wait for an identical openBody parse so the MIME pass has settled too.
+      const opened = await openBody(signedBytes, () => key.promise);
+      await Promise.resolve();
       expect(isSettled).toBe(false);
       key.resolve(keys['s._domainkey.news.example'] ?? []);
+      await opened.check;
       expect((await parsing).dkim).toEqual({ from: 'digest@news.example', domain: 'news.example' });
     });
   });
@@ -781,10 +788,18 @@ describe('fetchOpenBodyAt', () => {
 
   it('hands the body over before the check lands, and caches it only once it has', async () => {
     const folder = await synced();
+    const cached = Promise.withResolvers<void>();
+    const trackedFolder = {
+      ...folder,
+      putBody: async (uid: number, body: Parameters<typeof folder.putBody>[1]) => {
+        await folder.putBody(uid, body);
+        cached.resolve();
+      },
+    };
     const signed = await signedByX();
     const res = await fetchOpenBodyAt(
       servedRun(signed.raw),
-      folder,
+      trackedFolder,
       copy,
       100,
       () => signed.answer.promise,
@@ -796,21 +811,21 @@ describe('fetchOpenBodyAt', () => {
 
     signed.publish();
     expect((await res.value.check).dkim).toEqual({ from: 'a@x.example', domain: 'x.example' });
-    await vi.waitFor(async () =>
-      expect(await folder.getBody(1)).toMatchObject({
-        paragraphs: ['Hello.'],
-        dkim: { from: 'a@x.example', domain: 'x.example' },
-      }),
-    );
+    await cached.promise;
+    expect(await folder.getBody(1)).toMatchObject({
+      paragraphs: ['Hello.'],
+      dkim: { from: 'a@x.example', domain: 'x.example' },
+    });
   });
 
   it('keeps nothing when the cache went stale while the check was pending', async () => {
     const folder = await synced();
+    const putBody = vi.fn(folder.putBody);
     const signed = await signedByX();
     let isStale = false;
     const res = await fetchOpenBodyAt(
       servedRun(signed.raw),
-      folder,
+      { ...folder, putBody },
       copy,
       100,
       () => signed.answer.promise,
@@ -820,35 +835,67 @@ describe('fetchOpenBodyAt', () => {
     isStale = true;
     signed.publish();
     await res.value.check;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await Promise.resolve();
+    expect(putBody).not.toHaveBeenCalled();
     expect(await folder.getBody(1)).toBeNull();
   });
 
   it('shows a lookup that got no answer as not verified but keeps nothing, so the next open checks again', async () => {
     const folder = await synced();
+    const putBody = vi.fn(folder.putBody);
     const signed = await signedByX();
-    const res = await fetchOpenBodyAt(servedRun(signed.raw), folder, copy, 100, async () => null);
+    const res = await fetchOpenBodyAt(
+      servedRun(signed.raw),
+      { ...folder, putBody },
+      copy,
+      100,
+      async () => null,
+    );
     if (!res.ok) throw new Error('not fetched');
     expect(await res.value.check).toEqual({ dkim: null, isFinal: false });
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await Promise.resolve();
+    expect(putBody).not.toHaveBeenCalled();
     expect(await folder.getBody(1)).toBeNull();
   });
 
   it('keeps a body whose signer has no key: that answer is final', async () => {
     const folder = await synced();
+    const cached = Promise.withResolvers<void>();
+    const trackedFolder = {
+      ...folder,
+      putBody: async (uid: number, body: Parameters<typeof folder.putBody>[1]) => {
+        await folder.putBody(uid, body);
+        cached.resolve();
+      },
+    };
     const signed = await signedByX();
-    const res = await fetchOpenBodyAt(servedRun(signed.raw), folder, copy, 100, async () => []);
+    const res = await fetchOpenBodyAt(
+      servedRun(signed.raw),
+      trackedFolder,
+      copy,
+      100,
+      async () => [],
+    );
     if (!res.ok) throw new Error('not fetched');
     await res.value.check;
-    await vi.waitFor(async () => expect(await folder.getBody(1)).toMatchObject({ dkim: null }));
+    await cached.promise;
+    expect(await folder.getBody(1)).toMatchObject({ dkim: null });
   });
 
   it('leaves a large body out of the cache', async () => {
     const folder = await synced();
-    const res = await fetchOpenBodyAt(run, folder, copy, MAX_CACHED_BODY_BYTES + 1, noKeys);
+    const putBody = vi.fn(folder.putBody);
+    const res = await fetchOpenBodyAt(
+      run,
+      { ...folder, putBody },
+      copy,
+      MAX_CACHED_BODY_BYTES + 1,
+      noKeys,
+    );
     if (!res.ok) throw new Error('not fetched');
     await res.value.check;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await Promise.resolve();
+    expect(putBody).not.toHaveBeenCalled();
     expect(await folder.getBody(1)).toBeNull();
   });
 

@@ -570,8 +570,12 @@ describe('TLS 1.2 AES-GCM records', () => {
 
   it('throws on an implicit IV that is not 4 octets, a caller bug', async () => {
     for (const iv of [new Uint8Array(0), new Uint8Array(12)]) {
-      await expect(sealTls12Aead(key, iv, 0, 'handshake', new Uint8Array(1))).rejects.toThrow();
-      await expect(openTls12Aead(key, iv, 0, await seal(0, new Uint8Array(1)))).rejects.toThrow();
+      await expect(sealTls12Aead(key, iv, 0, 'handshake', new Uint8Array(1))).rejects.toThrow(
+        /implicit IV must be 4 octets/,
+      );
+      await expect(openTls12Aead(key, iv, 0, await seal(0, new Uint8Array(1)))).rejects.toThrow(
+        /implicit IV must be 4 octets/,
+      );
     }
   });
 

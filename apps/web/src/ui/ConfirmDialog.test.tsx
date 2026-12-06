@@ -48,7 +48,9 @@ const submitFromField = async () => {
   if (form === null || form === undefined) throw new Error('no form around the field');
   await act(async () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await new Promise(resolve => setTimeout(resolve, 0));
+    for (let turn = 0; turn < 10; turn += 1) {
+      await Promise.resolve();
+    }
   });
 };
 

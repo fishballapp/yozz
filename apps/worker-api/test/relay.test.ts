@@ -54,9 +54,14 @@ describe('Relay pure target and IP validation', () => {
     it('accepts public IPv4 and IPv6 addresses', () => {
       expect(isPublicIp('8.8.8.8')).toBe(true);
       expect(isPublicIp('1.1.1.1')).toBe(true);
+      expect(isPublicIp('172.15.255.255')).toBe(true);
+      expect(isPublicIp('172.32.0.0')).toBe(true);
+      expect(isPublicIp('100.63.255.255')).toBe(true);
+      expect(isPublicIp('100.128.0.0')).toBe(true);
       expect(isPublicIp('2606:4700::1111')).toBe(true);
       expect(isPublicIp('2001:4860:4860::8888')).toBe(true);
       expect(isPublicIp('::ffff:8.8.8.8')).toBe(true);
+      expect(isPublicIp('::8.8.8.8')).toBe(true);
     });
 
     it('rejects private, loopback, link-local, multicast, and reserved IP ranges', () => {
@@ -95,6 +100,8 @@ describe('Relay pure target and IP validation', () => {
       expect(isPublicIp('::ffff:10.0.0.1')).toBe(false);
       expect(isPublicIp('::ffff:127.0.0.1')).toBe(false);
       expect(isPublicIp('::ffff:192.168.1.1')).toBe(false);
+      expect(isPublicIp('::10.0.0.1')).toBe(false);
+      expect(isPublicIp('::127.0.0.1')).toBe(false);
     });
 
     it('rejects garbage and malformed strings', () => {
@@ -118,11 +125,13 @@ describe('Relay pure target and IP validation', () => {
 
 describe('resolvePublicAddress DNS-over-HTTPS', () => {
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it('returns null when DNS answers contain only private IP addresses', async () => {
-    vi.stubGlobal('fetch', async () => {
+  it('returns null when DNS answers contain only private IP addresses without querying AAAA', async () => {
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+      fetchedUrls.push(url.toString());
       return new Response(
         JSON.stringify({
           Status: 0,
@@ -137,6 +146,8 @@ describe('resolvePublicAddress DNS-over-HTTPS', () => {
 
     const result = await resolvePublicAddress('internal.corp');
     expect(result).toBeNull();
+    expect(fetchedUrls).toHaveLength(1);
+    expect(fetchedUrls[0]).toContain('type=A');
   });
 
   it('returns public address when DNS answers contain a mix of private and public IPs', async () => {
@@ -183,11 +194,30 @@ describe('resolvePublicAddress DNS-over-HTTPS', () => {
     expect(fetchedUrls[0]).toContain('type=A');
     expect(fetchedUrls[1]).toContain('type=AAAA');
   });
+
+  it('returns null when DNS responds with an error status or malformed JSON', async () => {
+    vi.stubGlobal('fetch', async () => new Response('upstream error', { status: 503 }));
+    expect(await resolvePublicAddress('error.example.com')).toBeNull();
+
+    vi.stubGlobal(
+      'fetch',
+      async () =>
+        new Response(JSON.stringify({ Answer: 'not-an-array' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    expect(await resolvePublicAddress('malformed.example.com')).toBeNull();
+  });
 });
 
 describe('Relay route HTTP checks', () => {
   beforeEach(async () => {
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   const getSessionCookie = async () => {
@@ -306,26 +336,22 @@ describe('Relay route HTTP checks', () => {
       );
     });
 
-    try {
-      const res = await app.request(
-        'http://localhost/api/v1/relay?host=private.internal&port=993',
-        {
-          method: 'GET',
-          headers: {
-            Upgrade: 'websocket',
-            Origin: getWebOrigin(env),
-            Cookie: cookie,
-          },
+    const res = await app.request(
+      'http://localhost/api/v1/relay?host=private.internal&port=993',
+      {
+        method: 'GET',
+        headers: {
+          Upgrade: 'websocket',
+          Origin: getWebOrigin(env),
+          Cookie: cookie,
         },
-        env,
-      );
+      },
+      env,
+    );
 
-      expect(res.status).toBe(403);
-      const body = await res.json<{ error: { code: string; message: string } }>();
-      expect(body.error.code).toBe('FORBIDDEN');
-      expect(body.error.message).toBe('Host is not publicly routable');
-    } finally {
-      vi.restoreAllMocks();
-    }
+    expect(res.status).toBe(403);
+    const body = await res.json<{ error: { code: string; message: string } }>();
+    expect(body.error.code).toBe('FORBIDDEN');
+    expect(body.error.message).toBe('Host is not publicly routable');
   });
 });

@@ -118,15 +118,14 @@ describe('D1 migrations and schema invariants', () => {
       )
         .bind('user-1', 'password', null, 1000, 1000)
         .run(),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/CHECK constraint failed/);
 
-    await expect(
-      env.DB.prepare(
-        'INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-      )
-        .bind('user-1', 'password', 'wrapped-dek-value', 1000, 1000)
-        .run(),
-    ).resolves.toBeDefined();
+    const inserted = await env.DB.prepare(
+      'INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind('user-1', 'password', 'wrapped-dek-value', 1000, 1000)
+      .run();
+    expect(inserted.meta.changes).toBe(1);
   });
 
   it('enforces row check: passkey mode requires null password_wrapped_dek', async () => {
@@ -136,15 +135,14 @@ describe('D1 migrations and schema invariants', () => {
       )
         .bind('user-2', 'passkey', 'should-be-null', 1000, 1000)
         .run(),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/CHECK constraint failed/);
 
-    await expect(
-      env.DB.prepare(
-        'INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
-      )
-        .bind('user-2', 'passkey', null, 1000, 1000)
-        .run(),
-    ).resolves.toBeDefined();
+    const inserted = await env.DB.prepare(
+      'INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind('user-2', 'passkey', null, 1000, 1000)
+      .run();
+    expect(inserted.meta.changes).toBe(1);
   });
 
   it('enforces row check: invalid unlock_mode is rejected', async () => {
@@ -154,7 +152,7 @@ describe('D1 migrations and schema invariants', () => {
       )
         .bind('user-3', 'oauth', 'token', 1000, 1000)
         .run(),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/CHECK constraint failed/);
   });
 
   it('enforces uniqueness on vault_passkey_wrap (user_id, passkey_id)', async () => {
@@ -170,7 +168,7 @@ describe('D1 migrations and schema invariants', () => {
       )
         .bind('user-1', 'pk-1', 'wrap-2', 1001, 1001)
         .run(),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/UNIQUE constraint failed/);
   });
 
   it('immutable email trigger aborts any email update on user table', async () => {
@@ -186,11 +184,10 @@ describe('D1 migrations and schema invariants', () => {
         .run(),
     ).rejects.toThrow(/user email is immutable/);
 
-    await expect(
-      env.DB.prepare('UPDATE "user" SET email = ?, name = ? WHERE id = ?')
-        .bind('initial@example.com', 'New Name', 'user-immutable')
-        .run(),
-    ).resolves.toBeDefined();
+    const updated = await env.DB.prepare('UPDATE "user" SET email = ?, name = ? WHERE id = ?')
+      .bind('initial@example.com', 'New Name', 'user-immutable')
+      .run();
+    expect(updated.meta.changes).toBe(1);
   });
 
   const foreignKeysOf = async (table: string) =>

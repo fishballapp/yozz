@@ -71,24 +71,22 @@ describe('openRelayTransport', () => {
   it('sets binaryType to arraybuffer and resolves on open', async () => {
     const promise = openRelayTransport('imap.example.com', 993);
     const ws = FakeWebSocket.instances[0];
-    expect(ws).toBeDefined();
-    if (!ws) return;
+    if (ws === undefined) throw new Error('no socket was opened');
     expect(ws.binaryType).toBe('arraybuffer');
     expect(ws.url).toContain('host=imap.example.com');
     expect(ws.url).toContain('port=993');
 
     ws.simulateOpen();
     const transport = await promise;
-    expect(transport).toBeDefined();
-    expect(typeof transport.read).toBe('function');
-    expect(typeof transport.write).toBe('function');
+    transport.close();
+    expect(ws.readyState).toBe(3);
   });
 
   it('rejects with RelayError on error before open', async () => {
     const promise = openRelayTransport('imap.example.com', 993);
     const ws = FakeWebSocket.instances[0];
-    expect(ws).toBeDefined();
-    ws?.simulateError();
+    if (ws === undefined) throw new Error('no socket was opened');
+    ws.simulateError();
 
     await expect(promise).rejects.toThrow(RelayError);
   });
@@ -96,8 +94,8 @@ describe('openRelayTransport', () => {
   it('rejects with RelayError on close before open', async () => {
     const promise = openRelayTransport('imap.example.com', 993);
     const ws = FakeWebSocket.instances[0];
-    expect(ws).toBeDefined();
-    ws?.close();
+    if (ws === undefined) throw new Error('no socket was opened');
+    ws.close();
 
     await expect(promise).rejects.toThrow(RelayError);
   });
@@ -163,12 +161,8 @@ describe('openRelayTransport', () => {
 
     expect(ws?.sent.length).toBe(1);
     const sentBuffer = ws?.sent[0];
-    expect(sentBuffer).toBeDefined();
-    if (!sentBuffer) return;
-    const sentBytes = new Uint8Array(sentBuffer);
-    expect(sentBytes[0]).toBe(10);
-    expect(sentBytes[1]).toBe(20);
-    expect(sentBytes[2]).toBe(30);
+    if (sentBuffer === undefined) throw new Error('no buffer was sent');
+    expect(new Uint8Array(sentBuffer)).toEqual(new Uint8Array([10, 20, 30]));
   });
 
   describe('flow control', () => {
@@ -188,12 +182,17 @@ describe('openRelayTransport', () => {
     };
 
     const isSettled = async (promise: Promise<unknown>) => {
-      const pending = Symbol('pending');
-      const settled = await Promise.race([
-        promise.catch(() => {}),
-        new Promise(resolve => setTimeout(resolve, 0, pending)),
-      ]);
-      return settled !== pending;
+      let hasSettled = false;
+      void promise.then(
+        () => {
+          hasSettled = true;
+        },
+        () => {
+          hasSettled = true;
+        },
+      );
+      for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+      return hasSettled;
     };
 
     it('holds a write once the window is full, until an acknowledgement frees it', async () => {
@@ -216,8 +215,9 @@ describe('openRelayTransport', () => {
         for (let i = 0; i < records; i += 1) await transport.write(RECORD);
       })();
       while (acked < records * RECORD.length) {
-        await new Promise(resolve => setTimeout(resolve, 0));
+        for (let turn = 0; turn < WINDOW_RECORDS + 4; turn += 1) await Promise.resolve();
         const sent = ws.sent.length * RECORD.length;
+        if (sent === acked) throw new Error('sender stalled before acknowledging all records');
         peak = Math.max(peak, sent - acked);
         // What the relay does: batches a backlog, and reports all of it once it has drained.
         acked = sent;

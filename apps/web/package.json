@@ -12,7 +12,7 @@
     "dev": "vite --port 5177",
     "build": "vite build",
     "preview": "vite preview --port 5177",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "html:security": "node harness/html-security.ts",
     "vault:drive": "node harness/vault-drive.ts",
     "draft:drive": "node harness/draft-open.ts",

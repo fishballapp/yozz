@@ -1,5 +1,5 @@
 import { KeyObject } from 'node:crypto';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type SignOptions, signMessage } from '../testing/dkim-signer.ts';
 import { type TxtLookup, verifySender } from './dkim.ts';
 
@@ -426,14 +426,25 @@ describe('verifySender: signatures checked at once', () => {
   /** A zone whose lookups wait to be answered, by name, in whatever order a test chooses. */
   const slowZone = (records: Readonly<Record<string, readonly string[]>>) => {
     const waiting = new Map<string, PromiseWithResolvers<readonly string[]>>();
+    const barriers: { readonly count: number; readonly resolve: () => void }[] = [];
     const lookup: TxtLookup = name => {
       const answer = Promise.withResolvers<readonly string[]>();
       waiting.set(name, answer);
+      for (const barrier of barriers) {
+        if (waiting.size >= barrier.count) barrier.resolve();
+      }
       return answer.promise;
+    };
+    const whenAsked = (count: number) => {
+      if (waiting.size >= count) return Promise.resolve();
+      const gate = Promise.withResolvers<void>();
+      barriers.push({ count, resolve: gate.resolve });
+      return gate.promise;
     };
     return {
       lookup,
       asked: () => [...waiting.keys()],
+      whenAsked,
       answer: (name: string) => waiting.get(name)?.resolve(records[name] ?? []),
     };
   };
@@ -452,12 +463,11 @@ describe('verifySender: signatures checked at once', () => {
       'up._domainkey.mail.example.com': key,
     });
     const verdict = verifySender(bytes(upper), zoned.lookup);
-    await vi.waitFor(() =>
-      expect(zoned.asked().toSorted()).toEqual([
-        'low._domainkey.example.com',
-        'up._domainkey.mail.example.com',
-      ]),
-    );
+    await zoned.whenAsked(2);
+    expect(zoned.asked().toSorted()).toEqual([
+      'low._domainkey.example.com',
+      'up._domainkey.mail.example.com',
+    ]);
     zoned.answer('low._domainkey.example.com');
     zoned.answer('up._domainkey.mail.example.com');
     expect((await verdict).status).toBe('verified');
@@ -470,10 +480,27 @@ describe('verifySender: signatures checked at once', () => {
       'low._domainkey.example.com': key,
       'up._domainkey.mail.example.com': key,
     });
-    const verdict = verifySender(bytes(upper), zoned.lookup);
-    await vi.waitFor(() => expect(zoned.asked()).toHaveLength(2));
+    const lowVerified = Promise.withResolvers<void>();
+    const realVerify = crypto.subtle.verify.bind(crypto.subtle);
+    const verifySpy = vi
+      .spyOn(crypto.subtle, 'verify')
+      .mockImplementation(async (algorithm, cryptoKey, signature, data) => {
+        const isValid = await realVerify(algorithm, cryptoKey, signature, data);
+        lowVerified.resolve();
+        return isValid;
+      });
+    onTestFinished(() => verifySpy.mockRestore());
+
+    let isVerdictSettled = false;
+    const verdict = verifySender(bytes(upper), zoned.lookup).then(result => {
+      isVerdictSettled = true;
+      return result;
+    });
+    await zoned.whenAsked(2);
     zoned.answer('low._domainkey.example.com');
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await lowVerified.promise;
+    await Promise.resolve();
+    expect(isVerdictSettled).toBe(false);
     zoned.answer('up._domainkey.mail.example.com');
     expect(await verdict).toEqual({ ...VERIFIED, domain: 'mail.example.com' });
   });
@@ -484,7 +511,7 @@ describe('verifySender: signatures checked at once', () => {
       'low._domainkey.example.com': keys['rsa._domainkey.example.com'] ?? [],
     });
     const verdict = verifySender(bytes(upper), zoned.lookup);
-    await vi.waitFor(() => expect(zoned.asked()).toHaveLength(2));
+    await zoned.whenAsked(2);
     zoned.answer('low._domainkey.example.com');
     zoned.answer('up._domainkey.mail.example.com');
     expect(await verdict).toEqual(VERIFIED);
@@ -580,7 +607,7 @@ describe('verifySender: hostile input', () => {
       const verdict = await verifySender(damaged, zone(keys).lookup);
       expect(['verified', 'unverified']).toContain(verdict.status);
     }
-    const noise = crypto.getRandomValues(new Uint8Array(4096));
+    const noise = Uint8Array.from({ length: 4096 }, (_, index) => (index * 131 + 17) & 0xff);
     expect((await verifySender(noise, zone(keys).lookup)).status).toBe('unverified');
   });
 });

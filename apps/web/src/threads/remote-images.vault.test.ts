@@ -25,7 +25,7 @@ const casVaultApi = () => {
         (precondition?.expect === 'absent' && existing !== undefined) ||
         (precondition?.expect === 'revision' && existing?.revision !== precondition.revision);
       if (isRefused) throw new VaultApiError('CONFLICT', 'Record revision is stale', 409);
-      rows.set(key, { ...record, updatedAt: Date.now(), revision });
+      rows.set(key, { ...record, updatedAt: 1_000, revision });
     },
     remove: async () => {},
   };
@@ -70,7 +70,7 @@ describe('consents over the real record store, after a write that never reached 
     const store = await open();
     await rememberConsent(store, consent(1));
     state.failNextPut = true;
-    await expect(rememberConsent(store, consent(2))).rejects.toThrow();
+    await expect(rememberConsent(store, consent(2))).rejects.toThrow('Failed to fetch');
     store.close();
 
     const reopened = await open();

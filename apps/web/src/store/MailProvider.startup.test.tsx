@@ -147,11 +147,14 @@ describe('MailProvider startup', () => {
 
     const host = await renderProvider(<Subjects />);
     await vi.waitFor(() => expect(host.textContent).toContain('Quarterly numbers'));
-    // Ample for an import that did not wait for a frame to have loaded and run.
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    });
     expect(transport.syncMailbox).not.toHaveBeenCalled();
 
-    for (const frame of frames.splice(0)) frame(performance.now());
+    for (const frame of frames.splice(0)) frame(0);
     await vi.waitFor(() => expect(transport.syncMailbox).toHaveBeenCalledOnce());
   });
 
@@ -178,18 +181,27 @@ describe('MailProvider startup', () => {
     await render();
     await vi.waitFor(() => expect(frames).toHaveLength(2));
     // The old session's sync resumes after its frame and finds itself stale.
-    await act(async () => {
-      frames[0]?.(performance.now());
-      await new Promise(resolve => setTimeout(resolve, 20));
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => {
+        frames[0]?.(0);
+        await vi.advanceTimersByTimeAsync(0);
+      });
 
-    // Joins the next session's sync, which still waits for its frame, rather than starting one.
-    act(() => {
-      void mail?.sync(ADDRESS.address);
-    });
-    await new Promise(resolve => setTimeout(resolve, 50));
-    expect(transport.syncMailbox).not.toHaveBeenCalled();
-    await act(async () => frames[1]?.(performance.now()));
+      // Joins the next session's sync, which still waits for its frame, rather than starting one.
+      await act(async () => {
+        void mail?.sync(ADDRESS.address);
+        await vi.advanceTimersByTimeAsync(0);
+        for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      });
+      expect(transport.syncMailbox).not.toHaveBeenCalled();
+      await act(async () => {
+        frames[1]?.(0);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(() => expect(transport.syncMailbox).toHaveBeenCalledOnce());
   });
 
@@ -277,96 +289,121 @@ describe('MailProvider startup', () => {
       vi.resetModules();
       const gate = Promise.withResolvers<void>();
       const runs: string[] = [];
-      vi.doMock('../relay/live', async () => {
-        await gate.promise;
-        return {
-          createLiveManager: () => ({
-            run: async (mailbox: AddressRecord) => {
-              runs.push(mailbox.address);
-              return new Promise(() => {});
-            },
-            close: async () => {},
-            closeAll: async () => {},
-            state: () => ({ status: 'closed' }),
-          }),
+      try {
+        vi.doMock('../relay/live', async () => {
+          await gate.promise;
+          return {
+            createLiveManager: () => ({
+              run: async (mailbox: AddressRecord) => {
+                runs.push(mailbox.address);
+                return new Promise(() => {});
+              },
+              close: async () => {},
+              closeAll: async () => {},
+              state: () => ({ status: 'closed' }),
+            }),
+          };
+        });
+        const { MailProvider: FreshMailProvider, useMail: useFreshMail } = await import(
+          './MailProvider'
+        );
+        const freshMail: { current: ReturnType<typeof useFreshMail> | null } = { current: null };
+        const FreshMail = () => {
+          freshMail.current = useFreshMail();
+          return null;
         };
-      });
-      const { MailProvider: FreshMailProvider, useMail: useFreshMail } = await import(
-        './MailProvider'
-      );
-      const freshMail: { current: ReturnType<typeof useFreshMail> | null } = { current: null };
-      const FreshMail = () => {
-        freshMail.current = useFreshMail();
-        return null;
-      };
-      vault.session = {
-        userId: 'u6',
-        files: noFiles,
-        store: { ...store, list: vi.fn(async () => []) },
-        isNewVault: true,
-      };
+        vault.session = {
+          userId: 'u6',
+          files: noFiles,
+          store: { ...store, list: vi.fn(async () => []) },
+          isNewVault: true,
+        };
 
-      const host = document.createElement('div');
-      const root = createRoot(host);
-      await act(async () =>
-        root.render(
-          <FreshMailProvider>
-            <FreshMail />
-          </FreshMailProvider>,
-        ),
-      );
-      unmounts.push(() => act(async () => root.unmount()));
+        const host = document.createElement('div');
+        const root = createRoot(host);
+        await act(async () =>
+          root.render(
+            <FreshMailProvider>
+              <FreshMail />
+            </FreshMailProvider>,
+          ),
+        );
+        unmounts.push(() => act(async () => root.unmount()));
 
-      await act(async () => freshMail.current?.putAddress(ADDRESS));
-      // The live manager has not arrived yet, so nothing fails with "You're logged out".
-      expect(freshMail.current?.syncStates[ADDRESS.address]).toBeUndefined();
-      expect(transport.syncMailbox).not.toHaveBeenCalled();
+        await act(async () => freshMail.current?.putAddress(ADDRESS));
+        // The live manager has not arrived yet, so nothing fails with "You're logged out".
+        expect(freshMail.current?.syncStates[ADDRESS.address]).toBeUndefined();
+        expect(transport.syncMailbox).not.toHaveBeenCalled();
 
-      gate.resolve();
-      await vi.waitFor(() => expect(runs).toEqual([ADDRESS.address]));
-      expect(freshMail.current?.syncStates[ADDRESS.address]).toEqual({ status: 'syncing' });
-      vi.doUnmock('../relay/live');
+        gate.resolve();
+        await vi.waitFor(() => expect(runs).toEqual([ADDRESS.address]));
+        expect(freshMail.current?.syncStates[ADDRESS.address]).toEqual({ status: 'syncing' });
+      } finally {
+        gate.resolve();
+        vi.doUnmock('../relay/live');
+      }
     });
 
     it('lists the vault normally if the session effect restarts after teardown on a new vault', async () => {
-      const list = vi.fn(async (type: string) =>
-        type === ADDRESS_RECORD_TYPE
-          ? [{ naturalKey: ADDRESS.address, revision: 1, plaintext: JSON.stringify(ADDRESS) }]
-          : [],
-      );
-      const sharedStore: RecordStore = { ...store, list };
-      vault.session = {
-        userId: 'u7',
-        files: noFiles,
-        store: sharedStore,
-        isNewVault: true,
-      };
-
-      const host = document.createElement('div');
-      const root = createRoot(host);
-      const render = () =>
-        act(async () =>
-          root.render(
-            <MailProvider>
-              <Mail />
-            </MailProvider>,
-          ),
+      const firstLiveReady = Promise.withResolvers<void>();
+      vi.doMock('../relay/live', () => ({
+        createLiveManager: () => {
+          firstLiveReady.resolve();
+          return {
+            run: async () => new Promise(() => {}),
+            close: async () => {},
+            closeAll: async () => {},
+            state: () => ({ status: 'closed' }),
+          };
+        },
+      }));
+      try {
+        const list = vi.fn(async (type: string) =>
+          type === ADDRESS_RECORD_TYPE
+            ? [{ naturalKey: ADDRESS.address, revision: 1, plaintext: JSON.stringify(ADDRESS) }]
+            : [],
         );
-      unmounts.push(() => act(async () => root.unmount()));
-      await render();
-      await vi.waitFor(() => expect(mail?.areAddressesLoaded).toBe(true));
-      expect(list).not.toHaveBeenCalled();
+        const sharedStore: RecordStore = { ...store, list };
+        vault.session = {
+          userId: 'u7',
+          files: noFiles,
+          store: sharedStore,
+          isNewVault: true,
+        };
 
-      // Re-run the session effect for the same store (e.g. Fast Refresh).
-      vault.session = {
-        userId: 'u7',
-        files: fakeFileStore().store,
-        store: sharedStore,
-        isNewVault: true,
-      };
-      await render();
-      await vi.waitFor(() => expect(mail?.identities).toEqual([ADDRESS]));
-      expect(list).toHaveBeenCalledWith(ADDRESS_RECORD_TYPE);
+        const host = document.createElement('div');
+        const root = createRoot(host);
+        const render = () =>
+          act(async () =>
+            root.render(
+              <MailProvider>
+                <Mail />
+              </MailProvider>,
+            ),
+          );
+        unmounts.push(() => act(async () => root.unmount()));
+        await render();
+        // Wait for the initial session's live manager so teardown records `tornDownStoreRef`
+        // rather than treating this as a pre-startup cancellation.
+        await firstLiveReady.promise;
+        await Promise.resolve();
+        await vi.waitFor(() => expect(mail?.areAddressesLoaded).toBe(true));
+        expect(list).not.toHaveBeenCalled();
+
+        // Re-run the session effect for the same store (e.g. Fast Refresh).
+        vault.session = {
+          userId: 'u7',
+          files: fakeFileStore().store,
+          store: sharedStore,
+          isNewVault: true,
+        };
+        await render();
+        await vi.waitFor(() => expect(mail?.identities).toEqual([ADDRESS]));
+        expect(list).toHaveBeenCalledWith(ADDRESS_RECORD_TYPE);
+      } finally {
+        firstLiveReady.resolve();
+        vi.doUnmock('../relay/live');
+      }
     });
   });
 });

@@ -96,11 +96,10 @@ describe('tokenizer', () => {
 
   it('fails on bare LF', () => {
     const input = stringToBytes('* OK Dovecot\nready\r\n');
-    const lineRes = readLogicalLine(input);
-    expect(lineRes.status).toBe('failure');
-    if (lineRes.status === 'failure') {
-      expect(lineRes.failure.kind).toBe('protocol');
-    }
+    expect(readLogicalLine(input)).toMatchObject({
+      status: 'failure',
+      failure: { kind: 'protocol' },
+    });
   });
 
   it('fails on unterminated quoted string', () => {
@@ -109,20 +108,18 @@ describe('tokenizer', () => {
     expect(lineRes.status).toBe('complete');
     if (lineRes.status !== 'complete') return;
 
-    const tokRes = tokenizeLogicalLine(lineRes.line);
-    expect(tokRes.ok).toBe(false);
-    if (!tokRes.ok && tokRes.reason.kind === 'protocol') {
-      expect(tokRes.reason.detail).toContain('Unterminated quoted string');
-    }
+    expect(tokenizeLogicalLine(lineRes.line)).toEqual({
+      ok: false,
+      reason: { kind: 'protocol', detail: expect.stringContaining('Unterminated quoted string') },
+    });
   });
 
   it('fails on literal longer than maxLiteralBytes', () => {
     const input = stringToBytes('* 1 FETCH (BODY {200}\r\n...\r\n');
-    const lineRes = readLogicalLine(input, 100);
-    expect(lineRes.status).toBe('failure');
-    if (lineRes.status === 'failure' && lineRes.failure.kind === 'protocol') {
-      expect(lineRes.failure.detail).toContain('exceeds maxLiteralBytes');
-    }
+    expect(readLogicalLine(input, 100)).toEqual({
+      status: 'failure',
+      failure: { kind: 'protocol', detail: expect.stringContaining('exceeds maxLiteralBytes') },
+    });
   });
 
   it('keeps a number above 2^32 - 1 as an atom of digits (Gmail X-GM-THRID is 64-bit)', () => {
@@ -140,11 +137,10 @@ describe('tokenizer', () => {
 
   it('fails on unsafe integer literal header (twenty 9s) as protocol failure', () => {
     const input = stringToBytes('* 1 FETCH (BODY {99999999999999999999}\r\n* 2 EXISTS\r\n');
-    const lineRes = readLogicalLine(input);
-    expect(lineRes.status).toBe('failure');
-    if (lineRes.status === 'failure' && lineRes.failure.kind === 'protocol') {
-      expect(lineRes.failure.detail).toContain('32-bit unsigned integer');
-    }
+    expect(readLogicalLine(input)).toEqual({
+      status: 'failure',
+      failure: { kind: 'protocol', detail: expect.stringContaining('32-bit unsigned integer') },
+    });
   });
 
   it('resumes literal parsing across chunks and yields complete line', () => {

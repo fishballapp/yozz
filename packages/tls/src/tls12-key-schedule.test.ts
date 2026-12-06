@@ -107,7 +107,9 @@ describe('tls12Prf', () => {
 
   for (const length of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     it(`refuses a length of ${length}`, async () => {
-      await expect(tls12Prf(SHA256_SUITE, random32(), 'x', random32(), length)).rejects.toThrow();
+      await expect(tls12Prf(SHA256_SUITE, random32(), 'x', random32(), length)).rejects.toThrow(
+        /TLS 1\.2 PRF cannot produce/,
+      );
     });
   }
 });

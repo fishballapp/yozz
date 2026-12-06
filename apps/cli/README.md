@@ -59,7 +59,7 @@ yozz logout     # revoke this key, delete its credentials, revision marks, draft
 
 ```sh
 yozz list [--query <query>] [--limit <1..50>] [--cursor <c>] [--wait <seconds>] [--sync]
-yozz read <id>… [--save-attachments <dir>] [--sync] [--serve-html [--remote-images]]
+yozz read <id>… [--save-attachments <dir>] [--save-eml <dir>] [--sync] [--serve-html [--remote-images]]
 yozz update <id>… [--read | --unread] [--star | --unstar] [--move inbox|archive|trash|junk]
 ```
 
@@ -98,6 +98,10 @@ yozz update <id>… [--read | --unread] [--star | --unstar] [--move inbox|archiv
   and `draft --reply` fetch it from there instead of searching again.
 - `read` prints plain text, never HTML, and marks nothing read. `--save-attachments <dir>` writes each
   attachment under a cleaned-up name, readable by you only, never over a file that is there.
+  `--save-eml <dir>` writes each non-draft message's untouched RFC 5322 bytes (from a fresh IMAP
+  `SELECT` and `BODY.PEEK[]`, or assembled from the stored sent copy for vault-held send-only mail),
+  readable by you only (`0600`), never over a file that is there, reporting per-message failures via
+  `emlError` and `emlNotSaved` without aborting the read.
 
 ### See a mail as it looks
 

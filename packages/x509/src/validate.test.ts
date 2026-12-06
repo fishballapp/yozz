@@ -6,12 +6,16 @@ import { type IssuedCertificate, issueCertificate, SERVER_AUTH } from './certifi
 import { YOZZ_VALIDATOR } from './validate.ts';
 import type { PathValidationResult } from './validator.ts';
 
+const TEST_TIME = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const VALID_FROM = Temporal.Instant.from('2026-01-01T00:00:00Z');
+const VALID_TO = Temporal.Instant.from('2027-01-01T00:00:00Z');
+
 const validate = async ({
   leaf,
   intermediates = [],
   root,
   host = 'mail.example.com',
-  at = Temporal.Now.instant(),
+  at = TEST_TIME,
   serverDistrustAfter = null,
 }: {
   leaf: IssuedCertificate;
@@ -37,7 +41,20 @@ const failureOf = (result: PathValidationResult): string =>
   result.ok ? 'ACCEPTED' : result.reason.code;
 
 const newRoot = (commonName = 'Test Root'): Promise<IssuedCertificate> =>
-  issueCertificate({ commonName, isCa: true });
+  issueCertificate({ commonName, isCa: true, notBefore: VALID_FROM, notAfter: VALID_TO });
+
+const newIntermediate = (
+  issuer: IssuedCertificate,
+  overrides: Parameters<typeof issueCertificate>[0] extends infer T ? Partial<T> : never = {},
+): Promise<IssuedCertificate> =>
+  issueCertificate({
+    commonName: 'Test Intermediate',
+    issuer,
+    isCa: true,
+    notBefore: VALID_FROM,
+    notAfter: VALID_TO,
+    ...overrides,
+  });
 
 const newLeaf = (
   issuer: IssuedCertificate,
@@ -48,6 +65,8 @@ const newLeaf = (
     issuer,
     dnsNames: ['mail.example.com'],
     extendedKeyUsages: [SERVER_AUTH],
+    notBefore: VALID_FROM,
+    notAfter: VALID_TO,
     ...overrides,
   });
 
@@ -59,11 +78,7 @@ describe('a chain that should validate', () => {
 
   it('accepts root -> intermediate -> leaf', async () => {
     const root = await newRoot();
-    const intermediate = await issueCertificate({
-      commonName: 'Test Intermediate',
-      issuer: root,
-      isCa: true,
-    });
+    const intermediate = await newIntermediate(root);
     const leaf = await newLeaf(intermediate);
     expect((await validate({ leaf, intermediates: [intermediate], root })).ok).toBe(true);
   });
@@ -96,10 +111,7 @@ describe('the checks that make it a validator', () => {
 
   it('compares validity to the second, as it is encoded', async () => {
     const root = await newRoot();
-    // Inside the root's own validity, which is a year either side of now.
-    const notAfter = Temporal.Now.instant()
-      .round({ smallestUnit: 'second', roundingMode: 'floor' })
-      .add({ hours: 1 });
+    const notAfter = TEST_TIME.add({ hours: 1 });
     const leaf = await newLeaf(root, { notAfter });
     expect(decodeCertificate(leaf.der).notAfter.equals(notAfter)).toBe(true);
     expect(failureOf(await validate({ leaf, root, at: notAfter.add({ milliseconds: 999 }) }))).toBe(
@@ -129,10 +141,8 @@ describe('the checks that make it a validator', () => {
 describe('the constrained-issuer bypasses', () => {
   it('rejects a wildcard leaf reaching into a subtree its issuer excludes', async () => {
     const root = await newRoot();
-    const intermediate = await issueCertificate({
+    const intermediate = await newIntermediate(root, {
       commonName: 'Constrained CA',
-      issuer: root,
-      isCa: true,
       excludedDnsNames: ['mail.example.com'],
     });
     const leaf = await newLeaf(intermediate, {
@@ -146,10 +156,8 @@ describe('the constrained-issuer bypasses', () => {
 
   it('rejects a leaf issued by a CA restricted away from serverAuth', async () => {
     const root = await newRoot();
-    const intermediate = await issueCertificate({
+    const intermediate = await newIntermediate(root, {
       commonName: 'Client-only CA',
-      issuer: root,
-      isCa: true,
       extendedKeyUsages: ['1.3.6.1.5.5.7.3.2'],
     });
     const leaf = await newLeaf(intermediate);
@@ -160,10 +168,8 @@ describe('the constrained-issuer bypasses', () => {
 
   it('still accepts a wildcard the same issuer permits', async () => {
     const root = await newRoot();
-    const intermediate = await issueCertificate({
+    const intermediate = await newIntermediate(root, {
       commonName: 'Constrained CA',
-      issuer: root,
-      isCa: true,
       permittedDnsNames: ['example.com'],
     });
     const leaf = await newLeaf(intermediate, {
@@ -211,6 +217,20 @@ describe('a root past its server distrust-after', () => {
     expect(
       failureOf(await validate({ leaf, root, at: Temporal.Instant.from('2026-05-02T00:00:00Z') })),
     ).toBe('ACCEPTED');
+  });
+
+  it('accepts a leaf issued at the exact cutoff second and refuses one issued a second later', async () => {
+    const root = await newRoot();
+    const atCutoff = await newLeaf(root, { notBefore: CUTOFF });
+    const oneSecondAfter = await newLeaf(root, { notBefore: CUTOFF.add({ seconds: 1 }) });
+    expect(
+      failureOf(await validate({ leaf: atCutoff, root, at: AFTER, serverDistrustAfter: CUTOFF })),
+    ).toBe('ACCEPTED');
+    expect(
+      failureOf(
+        await validate({ leaf: oneSecondAfter, root, at: AFTER, serverDistrustAfter: CUTOFF }),
+      ),
+    ).toBe('certificate-authority-distrusted');
   });
 
   it('leaves a root with no cutoff alone', async () => {

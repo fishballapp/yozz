@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { deleteAccount as deleteAccountRows } from '../src/db/account.ts';
 import { fileObjectKey, reserveFile } from '../src/db/files.ts';
@@ -142,9 +142,17 @@ const mentionsOf = async ({ userId, email }: Person) => {
   return mentions;
 };
 
+const PINNED_NOW = Temporal.Instant.from('2026-06-15T12:00:00Z');
+
 describe('DELETE /api/v1/account', () => {
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(PINNED_NOW.epochMilliseconds);
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   const deleteAccount = async (
@@ -161,7 +169,7 @@ describe('DELETE /api/v1/account', () => {
     });
 
   const makeSessionsStale = async (userId: string) => {
-    const twoDaysAgo = Temporal.Instant.fromEpochMilliseconds(Date.now()).subtract({ hours: 48 });
+    const twoDaysAgo = PINNED_NOW.subtract({ hours: 48 });
     await env.DB.prepare('UPDATE session SET createdAt = ? WHERE userId = ?')
       .bind(twoDaysAgo.toString({ fractionalSecondDigits: 3 }), userId)
       .run();

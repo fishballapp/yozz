@@ -13,16 +13,23 @@ import {
 } from './remote-images';
 import { RemoteImagesStoreProvider, useRemoteImages } from './remote-images-context';
 
+const flushMicrotasks = async () => {
+  for (let turn = 0; turn < 15; turn += 1) await Promise.resolve();
+};
+
 it('writes one consent change at a time, forgetting included, so a device never reads past its own write in flight', async () => {
   const { store } = fakeRecordStore();
   let inFlight = 0;
   let mostInFlight = 0;
+  const writes: PromiseWithResolvers<void>[] = [];
   const slow: RecordStore = {
     ...store,
     put: async input => {
       inFlight += 1;
       mostInFlight = Math.max(mostInFlight, inFlight);
-      await new Promise(resolve => setTimeout(resolve, 5));
+      const gate = Promise.withResolvers<void>();
+      writes.push(gate);
+      await gate.promise;
       await store.put(input);
       inFlight -= 1;
     },
@@ -41,13 +48,24 @@ it('writes one consent change at a time, forgetting included, so a device never 
       </RemoteImagesStoreProvider>,
     ),
   );
+  let unconsentDone: Promise<void> | undefined;
   await act(async () => {
     remoteImages?.consent({ messageId: 'mid/<1@x>', sender: 'a@x.example' });
     remoteImages?.consent({ messageId: 'mid/<2@x>', sender: 'a@x.example' });
     remoteImages?.consent({ messageId: 'mid/<3@x>', sender: 'a@x.example' });
     // Queued behind the three consents, so once the vault has it, so have they.
-    await remoteImages?.unconsent({ messageId: 'mid/<3@x>', sender: 'a@x.example' });
+    unconsentDone = remoteImages?.unconsent({ messageId: 'mid/<3@x>', sender: 'a@x.example' });
+    await flushMicrotasks();
   });
+  for (let step = 0; step < 4; step += 1) {
+    expect(writes).toHaveLength(step + 1);
+    expect(inFlight).toBe(1);
+    await act(async () => {
+      writes[step]?.resolve();
+      await flushMicrotasks();
+    });
+  }
+  await act(async () => unconsentDone);
   expect(mostInFlight).toBe(1);
   expect((await readConsents(store)).consents.map(consent => consent.messageId)).toEqual([
     'mid/<1@x>',
@@ -78,7 +96,7 @@ const mount = async (store: RecordStore) => {
   return { remoteImages, unmount: () => act(async () => root.unmount()) };
 };
 
-const settle = () => act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+const settle = () => act(flushMicrotasks);
 const consentTo = (n: number) => ({ messageId: `mid/<${n}@x>`, sender: 'a@x.example' });
 
 it("takes another device's removal from the vault's answer, not this tab's memory", async () => {

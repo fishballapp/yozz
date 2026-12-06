@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { AddressRecord } from '../addresses/record.ts';
 import type { RunTask } from '../connection.ts';
 import { stubImapClient } from '../testing/fake-imap-client.ts';
+import { fakeRecordStore } from '../testing/fake-record-store.ts';
+import { VaultApiError } from '../vault/api.ts';
 import type { FileReference } from './draft-record.ts';
 import {
   assembleMessage,
@@ -13,7 +15,7 @@ import {
   storeSentCopy,
   withBccLine,
 } from './send.ts';
-import { sentRecordFrom } from './sent-vault.ts';
+import { sentRecordFrom, storeSentRecord } from './sent-vault.ts';
 
 /**
  * The envelope is where Bcc exists. Nothing in the message bytes names a blind recipient, so if
@@ -299,6 +301,43 @@ describe('sentRecordFrom', () => {
       9,
     );
     expect(record).toMatchObject({ message, attachments: [receipt] });
+  });
+});
+
+describe('storeSentRecord', () => {
+  const record = {
+    messageId: '<m@x>',
+    at: 9,
+    date: 'Sun, 23 Aug 2026 09:00:00 +0000',
+    from: IDENTITY.address,
+    to: 'kate@example.com',
+    cc: '',
+    subject: 'Notes',
+    body: 'First copy',
+  };
+
+  it('treats a retry conflict for the same Message-ID as success without overwriting', async () => {
+    const { store } = fakeRecordStore();
+    await storeSentRecord(store, record);
+    await expect(
+      storeSentRecord(store, { ...record, body: 'Retry copy' }),
+    ).resolves.toBeUndefined();
+    const stored = await store.get('sent', record.messageId);
+    expect(JSON.parse(stored?.plaintext ?? '{}')).toMatchObject({ body: 'First copy' });
+  });
+
+  it('rethrows non-conflict store errors so the caller keeps the draft copy-pending', async () => {
+    const { store } = fakeRecordStore();
+    const offline = {
+      ...store,
+      put: async () => {
+        throw new VaultApiError('NETWORK_ERROR', 'offline');
+      },
+    };
+    await expect(storeSentRecord(offline, record)).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+      message: 'offline',
+    });
   });
 });
 

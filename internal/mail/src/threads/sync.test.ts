@@ -106,8 +106,6 @@ const fakeCache = (seed: Partial<Record<Folder, Seed>> = {}) => {
         uids: readonly number[],
         update: (summary: ImapMessageSummary) => ImapMessageSummary,
       ) => {
-        // A transaction commits after the call returns, as IndexedDB's does.
-        await new Promise(resolve => setTimeout(resolve, 0));
         state[folder].summaries = state[folder].summaries.map(x =>
           uids.includes(x.uid) ? update(x) : x,
         );
@@ -1272,6 +1270,7 @@ describe('prefetchBodies', () => {
 
     it('writes nothing when the session ends while the check is pending', async () => {
       const cache = inbox();
+      const lookupEntered = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<readonly string[]>();
       let isStale = false;
       const onBodies = vi.fn();
@@ -1280,12 +1279,13 @@ describe('prefetchBodies', () => {
         () => {
           // The lock lands while DNS is being asked.
           isStale = true;
+          lookupEntered.resolve();
           return answer.promise;
         },
         () => isStale,
         onBodies,
       );
-      await vi.waitFor(() => expect(isStale).toBe(true));
+      await lookupEntered.promise;
       answer.resolve([]);
       await prefetching;
       expect(await cache.folder('inbox').getBody(1)).toBeNull();
@@ -1544,14 +1544,37 @@ describe('setFlag', () => {
       inbox: { summaries: [summary(3, ['\\Seen']), summary(4, ['\\Seen']), summary(5)] },
       archive: { summaries: [summary(9, ['\\seen', '\\Flagged'])] },
     });
+    const updateEntered = Promise.withResolvers<void>();
+    const commitUpdate = Promise.withResolvers<void>();
+    const deferredCache = {
+      ...cache,
+      folder: (folder: Folder) => {
+        const inner = cache.folder(folder);
+        if (folder !== 'inbox') return inner;
+        return {
+          ...inner,
+          updateSummaries: async (
+            uids: readonly number[],
+            update: (summary: ImapMessageSummary) => ImapMessageSummary,
+          ) => {
+            // A transaction commits asynchronously after being opened, as IndexedDB's does.
+            updateEntered.resolve();
+            await commitUpdate.promise;
+            await inner.updateSummaries(uids, update);
+          },
+        };
+      },
+    };
+    let isTaskEnded = false;
     let inboxWhenTaskEnded: unknown;
-    const res = await setFlag(
+    const writing = setFlag(
       async task => {
         const result = await task.run(fakeClient);
+        isTaskEnded = true;
         inboxWhenTaskEnded = cache.read('inbox').summaries.map(({ uid, flags }) => [uid, flags]);
         return result;
       },
-      cache,
+      deferredCache,
       [
         { folder: 'inbox', folderName: 'INBOX', uidValidity: 1, uids: [3, 4] },
         { folder: 'archive', folderName: 'Archive', uidValidity: 1, uids: [9] },
@@ -1559,6 +1582,11 @@ describe('setFlag', () => {
       '\\Seen',
       false,
     );
+    await updateEntered.promise;
+    await Promise.resolve();
+    expect(isTaskEnded).toBe(false);
+    commitUpdate.resolve();
+    const res = await writing;
     expect(res).toEqual({ ok: true, value: undefined });
     expect(inboxWhenTaskEnded).toEqual([
       [3, []],

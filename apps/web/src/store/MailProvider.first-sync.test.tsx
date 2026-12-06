@@ -22,6 +22,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
  */
 const mocks = vi.hoisted(() => ({
   session: null as { userId: string; files: FileStore; store: RecordStore } | null,
+  stackRequested: Promise.withResolvers<void>(),
   stack: Promise.withResolvers<void>(),
 }));
 
@@ -43,6 +44,7 @@ vi.mock('@yozz.app/mail/threads/hydrate', async importOriginal => ({
   cachedPreviews: async () => ({}),
 }));
 vi.mock('@yozz.app/mail/threads/sync', async () => {
+  mocks.stackRequested.resolve();
   await mocks.stack.promise;
   return { syncMailbox: () => new Promise(() => {}), prefetchBodies: () => {} };
 });
@@ -97,8 +99,8 @@ it("a first sync whose stack loaded after the session ended names nothing in the
   };
   await render();
   await vi.waitFor(() => expect(mail?.identities).toHaveLength(1));
-  // Past the cached list's frame, so the sync waits on the stack alone.
-  await act(() => new Promise(resolve => setTimeout(resolve, 50)));
+  // Wait until the first session's sync has passed the cached list's frame and reached the dynamic import.
+  await act(() => mocks.stackRequested.promise);
   mocks.session = {
     userId: 'user-2',
     files: noFiles,

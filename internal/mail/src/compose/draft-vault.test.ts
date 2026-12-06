@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fakeRecordStore as fakeStore } from '../testing/fake-record-store.ts';
+import { VaultApiError } from '../vault/api.ts';
 import type { RecordStore } from '../vault/record-store.ts';
+import { contentOf } from './draft.ts';
 import {
   DRAFT_RECORD_TYPE,
   type DraftRecord,
@@ -42,7 +44,7 @@ describe('draft records', () => {
     const { store } = fakeStore();
     const created = await createDraft(store, content(), 0);
     expect(created).toMatchObject({ ok: true, handle: { draftId: expect.stringMatching(/@1$/) } });
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
 
     const saved = await replaceDraft(
       store,
@@ -56,7 +58,7 @@ describe('draft records', () => {
   it('keeps the conversation a reply belongs to across a save that does not name it', async () => {
     const { store } = fakeStore();
     const created = await createDraft(store, content({ threadId: 'mid/<parent@x.co>' }), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     // The composer saves the editor's fields and nothing else, so a reply drafted by an agent
     // would lose its thread on the owner's first keystroke.
     const saved = await replaceDraft(store, created.handle.draftId, content({ body: 'edited' }), 0);
@@ -88,6 +90,45 @@ describe('draft records', () => {
         0,
       );
       expect(saved).toMatchObject({ ok: true, handle: { record: { attachments: [] } } });
+    });
+
+    it('excludes unfinished uploads in contentOf and still clears removed files', async () => {
+      const { store } = fakeStore();
+      const created = await createDraft(store, content({ attachments: [receipt] }), 0);
+      if (!created.ok) throw new Error('the fixture could not create a draft');
+      const draftFields = {
+        startedAsReply: false,
+        identityId: 'me@x.co',
+        to: 'you@x.co',
+        cc: '',
+        bcc: '',
+        subject: 'Hi',
+        body: 'Hello',
+      };
+      const mixed = contentOf(
+        {
+          ...draftFields,
+          attachments: [
+            { ...receipt, id: 'done', upload: 'uploaded' },
+            { ...receipt, id: 'in-flight', upload: 'uploading' },
+            { ...receipt, id: 'errored', upload: 'failed' },
+            { ...receipt, id: 'full', upload: 'storage-full' },
+          ],
+        },
+        undefined,
+      );
+      expect(mixed.attachments).toEqual([{ ...receipt, id: 'done' }]);
+
+      const cleared = await replaceDraft(
+        store,
+        created.handle.draftId,
+        contentOf(
+          { ...draftFields, attachments: [{ ...receipt, id: 'in-flight', upload: 'uploading' }] },
+          undefined,
+        ),
+        1,
+      );
+      expect(cleared).toMatchObject({ ok: true, handle: { record: { attachments: [] } } });
     });
 
     it('holds on to them through a discard, for the 30 days it can be revived', async () => {
@@ -129,7 +170,7 @@ describe('draft records', () => {
   it('refuses a save that names a version somebody else has moved past', async () => {
     const { store } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     const theirs = await replaceDraft(
       store,
       created.handle.draftId,
@@ -152,7 +193,7 @@ describe('draft records', () => {
   it('freezes a draft while a send is in flight, on every device', async () => {
     const { store, rows, key } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     // What phase (0) of a send writes: from here the stored bytes ARE the message.
     const sending: DraftRecord = {
       ...created.handle.record,
@@ -447,11 +488,11 @@ describe('draft records', () => {
   it('soft-deletes, hides it, and revives it by name', async () => {
     const { store } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
 
     const deleted = await deleteDraft(store, created.handle.draftId, 1_000);
     expect(deleted).toMatchObject({ outcome: 'deleted' });
-    if (deleted.outcome !== 'deleted') return;
+    if (deleted.outcome !== 'deleted') throw new Error('expected draft to delete');
     expect(await listDrafts(store)).toEqual([]);
     // Deleting a tombstone finds nothing: it is gone, not a second thing to delete.
     expect(await deleteDraft(store, deleted.draftId, 2_000)).toEqual({ outcome: 'absent' });
@@ -467,12 +508,12 @@ describe('draft records', () => {
     // has to be usable, or a sent draft stays alive and can be sent a second time.
     const { store } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     await replaceDraft(store, created.handle.draftId, content({ body: 'newer' }), 0);
 
     const stale = await deleteDraft(store, created.handle.draftId, 1_000);
     expect(stale).toMatchObject({ outcome: 'conflict' });
-    if (stale.outcome !== 'conflict') return;
+    if (stale.outcome !== 'conflict') throw new Error('expected delete conflict');
     expect(await deleteDraft(store, stale.currentDraftId, 1_000)).toMatchObject({
       outcome: 'deleted',
     });
@@ -485,7 +526,7 @@ describe('draft records', () => {
     // so no conflict banner appears and the newest text lives only in the editor.
     const { store, rows, key } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     const id = key(DRAFT_RECORD_TYPE, created.handle.draftKey);
 
     const realPut = store.put;
@@ -514,7 +555,7 @@ describe('draft records', () => {
     const { store } = fakeStore();
     const old = await createDraft(store, content({ body: 'old' }), 0);
     const recent = await createDraft(store, content({ body: 'recent' }), 0);
-    if (!old.ok || !recent.ok) return;
+    if (!old.ok || !recent.ok) throw new Error('the fixture could not create drafts');
     const day = 24 * 60 * 60 * 1000;
     await deleteDraft(store, old.handle.draftId, 0);
     await deleteDraft(store, recent.handle.draftId, 29 * day);
@@ -528,19 +569,24 @@ describe('draft records', () => {
   });
 
   it('refuses a create that would land on a key already in use', async () => {
-    // The key is random, so this is the paranoid case — and the one where being wrong means
-    // taking over somebody else's draft.
+    // The key is random, so force a collision via precondition: being wrong means taking over another draft.
     const { store, rows, key } = fakeStore();
     const created = await createDraft(store, content(), 0);
-    if (!created.ok) return;
-    await expect(
-      store.put({
-        type: DRAFT_RECORD_TYPE,
-        naturalKey: created.handle.draftKey,
-        plaintext: '{}',
-        precondition: { expect: 'absent' },
-      }),
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    if (!created.ok) throw new Error('the fixture could not create a draft');
+    const preconditions: unknown[] = [];
+    const colliding: RecordStore = {
+      ...store,
+      put: async input => {
+        preconditions.push(input.precondition);
+        throw new VaultApiError('CONFLICT', 'Record revision is stale', 409);
+      },
+    };
+    expect(await createDraft(colliding, content({ body: 'other' }), 1)).toEqual({
+      ok: false,
+      reason: 'conflict',
+      currentDraftId: null,
+    });
+    expect(preconditions).toEqual([{ expect: 'absent' }]);
     expect(rows.get(key(DRAFT_RECORD_TYPE, created.handle.draftKey))?.plaintext).toContain('Hello');
   });
 });

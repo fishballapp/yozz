@@ -572,10 +572,16 @@ describe('the send state machine', () => {
       vi.useRealTimers();
     });
 
+    const currentMs = () => {
+      const time = vi.getMockedSystemTime();
+      if (time === null) throw new Error('fake timers are not active');
+      return time.getTime();
+    };
+
     const stateOf = async (store: RecordStore) => {
       const [listed] = await listDrafts(store);
       if (listed === undefined) throw new Error('the draft should be listed');
-      return openSendStateOf(listed.record, listed.renewedAt, Date.now());
+      return openSendStateOf(listed.record, listed.renewedAt, currentMs());
     };
 
     /** A send whose SMTP attempt answers only when told. */
@@ -587,7 +593,7 @@ describe('the send state machine', () => {
           calls.submit += 1;
           return answer.promise;
         },
-        now: Date.now,
+        now: currentMs,
         ...over,
       });
       return { handle, answer, calls, driving: driveSend(effects, handle) };
@@ -598,11 +604,12 @@ describe('the send state machine', () => {
       const { handle, answer, calls, driving } = await slowSend(store);
 
       for (const minute of [1, 4, 8, 15, 20]) {
-        await vi.advanceTimersByTimeAsync(minute * MINUTE - Date.now());
+        await vi.advanceTimersByTimeAsync(minute * MINUTE - currentMs());
+        const now = currentMs();
         expect(await stateOf(store)).toBe('sending');
-        expect(await reclaimSend(store, handle.draftId, Date.now())).toBeNull();
-        expect(await unconfirmSend(store, handle.draftId, Date.now())).toBeNull();
-        expect(await deleteDraft(store, handle.draftId, Date.now())).toEqual({
+        expect(await reclaimSend(store, handle.draftId, now)).toBeNull();
+        expect(await unconfirmSend(store, handle.draftId, now)).toBeNull();
+        expect(await deleteDraft(store, handle.draftId, now)).toEqual({
           outcome: 'sending',
         });
       }
@@ -626,16 +633,16 @@ describe('the send state machine', () => {
       const { calls } = await slowSend(dying);
       await vi.advanceTimersByTimeAsync(10 * MINUTE);
       isDead = true;
-      const diedAt = Date.now();
+      const diedAt = currentMs();
 
       await vi.advanceTimersByTimeAsync(2 * MINUTE);
       expect(await stateOf(store)).toBe('sending');
       await vi.advanceTimersByTimeAsync(2 * MINUTE);
       expect(await stateOf(store)).toBe('unconfirmed');
-      expect(Date.now() - diedAt).toBeLessThanOrEqual(SEND_LEASE_MS + MINUTE);
+      expect(currentMs() - diedAt).toBeLessThanOrEqual(SEND_LEASE_MS + MINUTE);
 
       // Another device unlocking while it lapsed resumes nothing that might deliver twice.
-      const unlock = spyEffects(store, { now: Date.now });
+      const unlock = spyEffects(store, { now: currentMs });
       await resumeSends(await listDrafts(store), () => unlock.effects);
       expect(unlock.calls).toEqual({ submit: 0, copy: 0, expunge: 0 });
       expect(calls.submit).toBe(1);
@@ -743,7 +750,7 @@ describe('the send state machine', () => {
       vi.setSystemTime(SEND_LEASE_MS);
       const slowCopy = Promise.withResolvers<void>();
       const { effects, calls } = spyEffects(hung, {
-        now: Date.now,
+        now: currentMs,
         copyToSent: async () => {
           calls.copy += 1;
           if (calls.copy === 1) await slowCopy.promise;
@@ -760,10 +767,13 @@ describe('the send state machine', () => {
 
     it('still removes the row first when it can, so a list after a failed copy sees no fresh lease', async () => {
       const { store, rows, key } = fakeRecordStore();
+      const removeEntered = Promise.withResolvers<void>();
+      const finishRemove = Promise.withResolvers<void>();
       const slowly: RecordStore = {
         ...store,
         remove: async (...args) => {
-          await new Promise(resolve => setTimeout(resolve, 1_000));
+          removeEntered.resolve();
+          await finishRemove.promise;
           return store.remove(...args);
         },
       };
@@ -774,9 +784,16 @@ describe('the send state machine', () => {
       // Past the claim's own 3 minutes, so only the lease row could still say Sending.
       await vi.advanceTimersByTimeAsync(4 * MINUTE);
       expect(rows.has(key(SEND_LEASE_RECORD_TYPE, opId))).toBe(true);
-      const rowWhenItEnded = driving.then(() => rows.has(key(SEND_LEASE_RECORD_TYPE, opId)));
+      let isSettled = false;
+      const rowWhenItEnded = driving.then(() => {
+        isSettled = true;
+        return rows.has(key(SEND_LEASE_RECORD_TYPE, opId));
+      });
       answer.resolve({ ok: true, value: undefined });
-      await vi.advanceTimersByTimeAsync(1_000);
+      await removeEntered.promise;
+      await vi.advanceTimersByTimeAsync(SEND_LEASE_CLEANUP_MS - 1);
+      expect(isSettled).toBe(false);
+      finishRemove.resolve();
       expect(await rowWhenItEnded).toBe(false);
       expect(await driving).toMatchObject({ reason: 'copy-pending' });
       expect(await stateOf(store)).toBe('accepted');
@@ -799,7 +816,7 @@ describe('the send state machine', () => {
       const { store } = fakeRecordStore();
       const put = vi.fn(store.put);
       const handle = await claim(store);
-      const { effects } = spyEffects({ ...store, put }, { now: Date.now });
+      const { effects } = spyEffects({ ...store, put }, { now: currentMs });
       await driveSend(effects, handle);
       expect(put.mock.calls.map(([{ type }]) => type)).not.toContain(SEND_LEASE_RECORD_TYPE);
     });
@@ -807,17 +824,17 @@ describe('the send state machine', () => {
     const ENDINGS: readonly {
       readonly name: string;
       readonly over: Partial<SendEffects>;
-      readonly outcome: 'resolves' | 'rejects';
+      readonly expected: { readonly done: boolean; readonly reason?: string } | 'throws';
     }[] = [
       {
         name: 'it finishes',
         over: { submit: async () => ({ ok: true, value: undefined }) },
-        outcome: 'resolves',
+        expected: { done: true },
       },
       {
         name: 'SMTP refuses it',
         over: { submit: async () => ({ ok: false, error: { kind: 'error', detail: 'no' } }) },
-        outcome: 'resolves',
+        expected: { done: false, reason: 'refused' },
       },
       {
         name: "SMTP's answer is lost",
@@ -827,21 +844,21 @@ describe('the send state machine', () => {
             error: { kind: 'smtp', reason: { kind: 'unconfirmed', detail: 'x' } },
           }),
         },
-        outcome: 'resolves',
+        expected: { done: false, reason: 'unconfirmed' },
       },
       {
         name: 'the copy fails',
         over: {
           copyToSent: async () => ({ ok: false, error: { kind: 'stalled' } }),
         },
-        outcome: 'resolves',
+        expected: { done: false, reason: 'copy-pending' },
       },
       {
         name: 'there is no Sent folder',
         over: {
           copyToSent: async () => ({ ok: false, error: { kind: 'no-sent-folder' } }),
         },
-        outcome: 'resolves',
+        expected: { done: true },
       },
       {
         name: 'SMTP throws',
@@ -850,7 +867,7 @@ describe('the send state machine', () => {
             throw new Error('boom');
           },
         },
-        outcome: 'rejects',
+        expected: 'throws',
       },
       {
         name: 'the copy throws',
@@ -859,20 +876,20 @@ describe('the send state machine', () => {
             throw new Error('boom');
           },
         },
-        outcome: 'rejects',
+        expected: 'throws',
       },
     ];
 
     it.each(ENDINGS)(
       'stops the heartbeat and removes its row when $name',
-      async ({ over, outcome }) => {
+      async ({ over, expected }) => {
         const { store, rows, key } = fakeRecordStore();
         const handle = await claim(store);
         const send = handle.record.send;
         if (send === undefined) throw new Error('the fixture claims');
         const started = Promise.withResolvers<void>();
         const { effects } = spyEffects(store, {
-          now: Date.now,
+          now: currentMs,
           ...over,
           // Past a beat, so there is a row to remove.
           submit: async (...args) => {
@@ -881,7 +898,10 @@ describe('the send state machine', () => {
           },
         });
         const driving = driveSend(effects, handle);
-        const ended = expect(driving)[outcome].toBeDefined();
+        const ended =
+          expected === 'throws'
+            ? expect(driving).rejects.toThrow('boom')
+            : expect(driving).resolves.toMatchObject(expected);
         await vi.advanceTimersByTimeAsync(MINUTE);
         expect(rows.has(key(SEND_LEASE_RECORD_TYPE, send.opId))).toBe(true);
 
@@ -942,16 +962,18 @@ describe('the send state machine', () => {
       await accepted(store);
       const listed = await listDrafts(store);
       const first = spyEffects(store, { now: () => SEND_LEASE_MS });
+      const copyEntered = Promise.withResolvers<void>();
       const held = Promise.withResolvers<void>();
       const running = resumeSends(listed, () => ({
         ...first.effects,
         copyToSent: async () => {
           first.calls.copy += 1;
+          copyEntered.resolve();
           await held.promise;
           return { ok: true, value: null };
         },
       }));
-      await vi.waitFor(() => expect(first.calls.copy).toBe(1));
+      await copyEntered.promise;
       const second = spyEffects(store, { now: () => SEND_LEASE_MS });
       await resumeSends(listed, () => second.effects);
       expect(second.calls.copy).toBe(0);
@@ -985,14 +1007,14 @@ describe('the send state machine', () => {
     // so there is nothing to submit and nothing to be careful about.
     const { store } = fakeRecordStore();
     const created = await createDraft(store, content, 0);
-    if (!created.ok) return;
+    if (!created.ok) throw new Error('the fixture could not create a draft');
     const claimed = await claimSend(store, created.handle.draftId, {
       messageId: '<out@x.co>',
       opId: 'op-1',
       state: 'submitting',
       claimedAt: 0,
     });
-    if (!claimed.ok) return;
+    if (!claimed.ok) throw new Error('the fixture could not claim the draft');
     const { effects, calls } = spyEffects(store);
 
     expect(await driveSend(effects, claimed.handle)).toMatchObject({

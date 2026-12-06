@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fullDate } from '../../ui/time';
 import { listCliKeys, revokeCliKey } from '../../vault/cli-keys';
 import {
   type AccountPasskey,
@@ -181,13 +182,13 @@ const button = (label: string) =>
     candidate => candidate.textContent === label,
   );
 
-/** One tick inside the act scope, so a rejected check and the render it sets off land before reads. */
+/** Drains microtasks inside the act scope so a rejected check and its render land before reads. */
 const click = async (label: string) => {
   const found = button(label);
   if (found === undefined) throw new Error(`no "${label}" button`);
   await act(async () => {
     found.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
   });
 };
 
@@ -339,7 +340,7 @@ describe('Account', () => {
 
       await click('Confirm');
       expect(document.body.textContent).toContain('That password is wrong.');
-      expect(button('Confirm')).toBeDefined();
+      expect(button('Confirm')).not.toBeUndefined();
     });
 
     it('is not offered to the account that signed in over the session it was refused in', async () => {
@@ -359,13 +360,13 @@ describe('Account', () => {
       id: 'pk-laptop',
       credentialId: 'cred-laptop',
       name: 'MacBook',
-      addedAt: Temporal.Instant.from('2026-09-01T09:00:00Z').epochMilliseconds,
+      addedAt: Temporal.Instant.from('2026-09-01T12:00:00Z').epochMilliseconds,
     };
     const PHONE: AccountPasskey = {
       id: 'pk-phone',
       credentialId: 'cred-phone',
       name: null,
-      addedAt: Temporal.Instant.from('2026-10-05T09:00:00Z').epochMilliseconds,
+      addedAt: Temporal.Instant.from('2026-10-05T12:00:00Z').epochMilliseconds,
     };
 
     const ADDED = { outcome: 'added', passkeyId: 'pk-new', name: 'Chrome on Mac' } as const;
@@ -392,8 +393,8 @@ describe('Account', () => {
 
       const rows = [...document.body.querySelectorAll('li')].map(row => row.textContent);
       expect(rows).toEqual([
-        'MacBookAdded 1 Sept 2026RenameRemove',
-        'PasskeyAdded 5 Oct 2026RenameRemove',
+        `MacBookAdded ${fullDate(LAPTOP.addedAt)}RenameRemove`,
+        `PasskeyAdded ${fullDate(PHONE.addedAt)}RenameRemove`,
       ]);
       expect(listPasskeys).toHaveBeenCalledWith('user-alice');
     });
@@ -495,7 +496,7 @@ describe('Account', () => {
         const input = nameField();
         expect(input.value).toBe('Chrome on Mac');
         expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'Chrome on Mac'.length]);
-        expect(button('Skip')).toBeDefined();
+        expect(button('Skip')).not.toBeUndefined();
       });
 
       it('saves the typed name against the passkey that was added', async () => {
@@ -574,7 +575,7 @@ describe('Account', () => {
         vi.mocked(listPasskeys).mockResolvedValue([PHONE]);
         await mount();
 
-        expect(button('Rename')).toBeDefined();
+        expect(button('Rename')).not.toBeUndefined();
         expect(button('Remove')).toBeUndefined();
       });
 

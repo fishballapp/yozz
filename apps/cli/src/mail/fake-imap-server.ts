@@ -150,16 +150,18 @@ const appendedOf = (raw: string): FakeMessage => {
 };
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const FALLBACK_ARRIVED_AT_MS = Temporal.Instant.from('2026-10-01T00:00:00Z').epochMilliseconds;
+
 /**
- * When a message arrived, in UTC: its Date header, so a test can order its mail, or the clock where
- * the header names no real time (`mail(0)` is the 0th of October), as a real server stamps it.
+ * When a message arrived, in UTC: its Date header, so a test can order its mail, or a fixed
+ * instant where the header names no real time (`mail(0)` is the 0th of October).
  * RFC 5322's forms only `Date.parse` reads.
  */
 const arrivedAt = ({ date }: FakeMessage) => {
   // biome-ignore lint/plugin/no-date: Parses a mail Date header, which RFC 5322 writes in forms Temporal cannot read.
   const parsed = Date.parse(date);
   return Temporal.Instant.fromEpochMilliseconds(
-    Number.isNaN(parsed) ? Date.now() : parsed,
+    Number.isNaN(parsed) ? FALLBACK_ARRIVED_AT_MS : parsed,
   ).toZonedDateTimeISO('UTC');
 };
 
@@ -267,6 +269,10 @@ export type FakeImapServer = {
   readonly connections: () => number;
   /** How many of them are not closed yet, by either side. */
   readonly openConnections: () => number;
+  /** Resolves once `times` IDLE commands have acknowledged `+ idling` and registered their listener. */
+  readonly waitForIdle: (times?: number) => Promise<void>;
+  /** Resolves once `count` connections have opened. */
+  readonly waitForConnection: (count?: number) => Promise<void>;
   /** Every quiet limit a connection was given, in order. */
   readonly quietLimits: number[];
 };
@@ -288,11 +294,13 @@ export const makeFakeImapServer = ({
   readonly password: string;
   readonly capabilities?: readonly string[];
   readonly folders?: readonly { readonly name: string; readonly attributes: readonly string[] }[];
-  /** Misbehaviour to stage: a SELECT held this long, a connection dropped on a command. */
+  /** Misbehaviour to stage: a SELECT/SEARCH/command gate, silence, or a drop on a command. */
   readonly quirks?: {
-    readonly selectDelayMs?: (folderName: string, nth: number) => number;
-    /** How long a UID SEARCH takes before it answers, as Forward Email's can. */
-    readonly searchDelayMs?: number;
+    readonly onSelect?: (folderName: string, nth: number) => Promise<void> | void;
+    /** Gate awaited before a UID SEARCH replies, so tests can stage a slow search deterministically. */
+    readonly onSearch?: () => Promise<void> | void;
+    /** Gate awaited when a command arrives, before `dropsOn` and command handling run. */
+    readonly onCommand?: (command: string) => Promise<void> | void;
     /** Where the network goes dead: nothing more reaches the client, from the greeting or once idling. */
     readonly goesSilent?: 'greeting' | 'idle';
     /** True for a command (as `commands` lists it) that closes the connection, unanswered. */
@@ -307,7 +315,22 @@ export const makeFakeImapServer = ({
     ]),
   );
   const idlers = new Set<(folderName: string) => void>();
+  const idleWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = [];
+  const connectionWaiters: Array<{ readonly target: number; readonly resolve: () => void }> = [];
+  const notifyCount = (
+    waiters: Array<{ readonly target: number; readonly resolve: () => void }>,
+    current: number,
+  ) => {
+    for (let index = waiters.length - 1; index >= 0; index -= 1) {
+      const waiter = waiters[index];
+      if (waiter !== undefined && current >= waiter.target) {
+        waiters.splice(index, 1);
+        waiter.resolve();
+      }
+    }
+  };
   const selects = new Map<string, number>();
+  let idleCount = 0;
   let opened = 0;
   let closed = 0;
 
@@ -432,8 +455,7 @@ export const makeFakeImapServer = ({
           const name = unquote(rest);
           const nth = (selects.get(name) ?? 0) + 1;
           selects.set(name, nth);
-          const delay = quirks.selectDelayMs?.(name, nth) ?? 0;
-          if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+          await quirks.onSelect?.(name, nth);
           const target = boxes.get(name);
           if (target === undefined) {
             selected = null;
@@ -560,9 +582,7 @@ export const makeFakeImapServer = ({
             return true;
           }
           if (verb === 'SEARCH') {
-            if (quirks.searchDelayMs !== undefined) {
-              await new Promise(resolve => setTimeout(resolve, quirks.searchDelayMs));
-            }
+            await quirks.onSearch?.();
             // The messages that meet every key, as IMAP has it. TEXT is the body alone, as Forward
             // Email's server matches it, so a subject is found only by a SUBJECT key.
             const keys = rest.matchAll(
@@ -610,6 +630,8 @@ export const makeFakeImapServer = ({
             }
           };
           idlers.add(notify);
+          idleCount += 1;
+          notifyCount(idleWaiters, idleCount);
           const done = await readLine();
           idlers.delete(notify);
           if (done === null) return false;
@@ -638,6 +660,7 @@ export const makeFakeImapServer = ({
         const [tag = '', command = '', ...rest] = line.split(' ');
         const received = `${command.toUpperCase()} ${rest.join(' ')}`.trim();
         commands.push(received);
+        await quirks.onCommand?.(received);
         if (quirks.dropsOn?.(received) === true) break;
         if (!(await handle(tag, command.toUpperCase(), rest.join(' ')))) break;
       }
@@ -652,6 +675,7 @@ export const makeFakeImapServer = ({
     deliver,
     open: () => {
       opened += 1;
+      notifyCount(connectionWaiters, opened);
       const { client, server, close: end } = pipe();
       let isClosed = false;
       const close = () => {
@@ -670,6 +694,18 @@ export const makeFakeImapServer = ({
     },
     connections: () => opened,
     openConnections: () => opened - closed,
+    waitForIdle: (times = 1) => {
+      if (idleCount >= times) return Promise.resolve();
+      const pending = Promise.withResolvers<void>();
+      idleWaiters.push({ target: times, resolve: pending.resolve });
+      return pending.promise;
+    },
+    waitForConnection: (count = 1) => {
+      if (opened >= count) return Promise.resolve();
+      const pending = Promise.withResolvers<void>();
+      connectionWaiters.push({ target: count, resolve: pending.resolve });
+      return pending.promise;
+    },
     quietLimits,
   };
 };

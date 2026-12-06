@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { parseClientConfig, usableServer, usernameForm } from '../src/autoconfig/clientconfig.ts';
 import { lookupMailServers, mxDomains, srvTarget } from '../src/autoconfig/lookup.ts';
@@ -185,8 +185,32 @@ describe('parseHostname', () => {
 });
 
 describe('GET /api/v1/autoconfig', () => {
+  const signIn = async (email: string) => {
+    let magicUrl = '';
+    const app = createApp({
+      emailSender: async mail => {
+        magicUrl = mail.url;
+      },
+    });
+    await app.request(
+      'http://localhost/api/auth/sign-in/magic-link',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
+        body: JSON.stringify({ email, name: email }),
+      },
+      env,
+    );
+    const verified = await app.request(magicUrl, { method: 'GET' }, env);
+    return verified.headers.get('set-cookie') ?? '';
+  };
+
   beforeEach(async () => {
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('needs a session', async () => {
@@ -196,5 +220,55 @@ describe('GET /api/v1/autoconfig', () => {
       env,
     );
     expect(res.status).toBe(401);
+  });
+
+  it('rejects IP literals, localhost, single labels and missing domains before fetching', async () => {
+    const cookie = await signIn('autoconfig-bad@example.com');
+    const outbound = vi.fn();
+    vi.stubGlobal('fetch', outbound);
+
+    for (const query of ['', '?domain=127.0.0.1', '?domain=localhost', '?domain=internal']) {
+      const res = await createApp().request(
+        `http://localhost/api/v1/autoconfig${query}`,
+        { headers: { Origin: 'https://mail.yozz.app', Cookie: cookie } },
+        env,
+      );
+      expect(res.status, query).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+    }
+    expect(outbound).not.toHaveBeenCalled();
+  });
+
+  it('caches found configs privately, answers 404 when absent, and enforces rate limits', async () => {
+    const cookie = await signIn('autoconfig-ok@example.com');
+    vi.stubGlobal(
+      'fetch',
+      fakeFetch({ 'https://autoconfig.fastmail.com/mail/config-v1.1.xml': FASTMAIL_XML }),
+    );
+
+    const found = await createApp().request(
+      'http://localhost/api/v1/autoconfig?domain=fastmail.com',
+      { headers: { Origin: 'https://mail.yozz.app', Cookie: cookie } },
+      env,
+    );
+    expect(found.status).toBe(200);
+    expect(found.headers.get('Cache-Control')).toBe('private, max-age=86400');
+    expect(await found.json()).toMatchObject({ source: 'provider', sourceDomain: 'fastmail.com' });
+
+    const missing = await createApp().request(
+      'http://localhost/api/v1/autoconfig?domain=none.example',
+      { headers: { Origin: 'https://mail.yozz.app', Cookie: cookie } },
+      env,
+    );
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
+
+    const limited = await createApp().request(
+      'http://localhost/api/v1/autoconfig?domain=fastmail.com',
+      { headers: { Origin: 'https://mail.yozz.app', Cookie: cookie } },
+      { ...env, RELAY_RATE_LIMIT: { limit: async () => ({ success: false }) } },
+    );
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
   });
 });

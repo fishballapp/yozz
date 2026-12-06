@@ -29,6 +29,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActivityTracker, isUnsavedWork } from '../relay/activity';
 import { useComposerStore } from './use-composer';
 
+const PINNED_NOW = 1_000_000;
+
+const flushMicrotasks = async () => {
+  for (let turn = 0; turn < 25; turn += 1) await Promise.resolve();
+};
+
 /** A point work stops at: `reached` once something waits there, which waits until `open`. */
 type Gate = {
   readonly reached: Promise<void>;
@@ -597,8 +603,10 @@ describe("a draft's files", () => {
     expect(await listDrafts(world.vault.store)).toEqual([]);
 
     await held.reached;
-    await act(async () => held.open());
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(async () => {
+      held.open();
+      await flushMicrotasks();
+    });
 
     const [filed] = await listDrafts(world.vault.store);
     expect(filed?.record.attachments).toMatchObject([{ name: 'receipt.pdf' }]);
@@ -752,8 +760,10 @@ describe("a draft's files", () => {
       world.hook().composer.seedDraft(undefined, {});
     });
     await held.reached;
-    await act(async () => held.open());
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(async () => {
+      held.open();
+      await flushMicrotasks();
+    });
 
     expect(await listDrafts(world.vault.store)).toEqual([]);
   });
@@ -990,7 +1000,7 @@ describe('a message whose SMTP answer was lost after its end', () => {
         [MAILBOX.address]: { sent: { uidValidity: 7, summaries: [await serverCopyOf(bytes)] } },
       },
     });
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(flushMicrotasks);
     expect(await listDrafts(vault.store)).toEqual([]);
   });
 
@@ -1161,7 +1171,7 @@ describe('a claim a dead tab left at `submitting`', () => {
         [MAILBOX.address]: { sent: { uidValidity: 7, summaries: [await serverCopyOf(bytes)] } },
       },
     });
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(flushMicrotasks);
     expect(await listDrafts(vault.store)).toEqual([]);
     expect(network.submitted).toEqual([]);
   });
@@ -1186,7 +1196,7 @@ describe('the sending tab, while its send runs', () => {
 
 describe("a draft on screen while another device's send holds it", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ now: 1_000_000 });
+    vi.useFakeTimers({ now: PINNED_NOW });
   });
 
   afterEach(() => {
@@ -1194,7 +1204,7 @@ describe("a draft on screen while another device's send holds it", () => {
   });
 
   const onScreen = async () => {
-    const { vault, handle } = await leftInVault('submitting', Date.now());
+    const { vault, handle } = await leftInVault('submitting', PINNED_NOW);
     const mounted = await mount(vault.store);
     await reopenedAs(mounted, handle.draftKey);
     return { ...mounted, vault, handle };
@@ -1214,11 +1224,11 @@ describe("a draft on screen while another device's send holds it", () => {
 
   it('stays frozen past 15 minutes while its lease is renewed', async () => {
     const { hook, vault } = await onScreen();
-    for (const _minute of Array.from({ length: 20 })) {
+    for (let minute = 0; minute < 20; minute += 1) {
       await vault.store.put({
         type: SEND_LEASE_RECORD_TYPE,
         naturalKey: 'op-left',
-        plaintext: JSON.stringify({ renewedAt: Date.now() }),
+        plaintext: JSON.stringify({ renewedAt: PINNED_NOW + minute * 60_000 }),
       });
       await wait(60_000);
       expect(hook().composer.openSendState).toBe('sending');
@@ -1262,7 +1272,7 @@ describe('the draft on screen when its send ends', () => {
     await act(() => mounted.hook().composer.finishWithoutCopy());
     closedCleanly(mounted);
     await closeComposer(mounted);
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(flushMicrotasks);
     closedCleanly(mounted);
   });
 
@@ -1287,13 +1297,13 @@ describe('the draft on screen when its send ends', () => {
   });
 
   it('closes when another device finishes it, without a press', async () => {
-    vi.useFakeTimers({ now: 1_000_000 });
+    vi.useFakeTimers({ now: PINNED_NOW });
     try {
-      const { vault, handle } = await leftInVault('submitted', Date.now());
+      const { vault, handle } = await leftInVault('submitted', PINNED_NOW);
       const mounted = await mount(vault.store);
       await reopenedAs(mounted, handle.draftKey);
       expect(mounted.hook().composer.openSendState).toBe('sending');
-      await completeSend(vault.store, handle.draftId, '<left@x.test>', Date.now());
+      await completeSend(vault.store, handle.draftId, '<left@x.test>', PINNED_NOW);
       await act(async () => vi.advanceTimersByTimeAsync(60_000));
       closedCleanly(mounted);
       await closeComposer(mounted);
@@ -1312,7 +1322,7 @@ describe('the draft on screen when its send ends', () => {
         },
       },
     });
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(flushMicrotasks);
     closedCleanly(mounted);
   });
 
@@ -1415,11 +1425,16 @@ describe('Send again and Save to Sent report as Send does', () => {
   });
 
   it('stays open and says nothing new when the send is running after all', async () => {
-    const mounted = await left('submitting');
-    await reclaimSend(mounted.vault.store, mounted.handle.draftId, Date.now());
-    expect(await act(() => mounted.hook().composer.sendAgain())).toBeNull();
-    expect(network.submitted).toEqual([]);
-    expect(mounted.hook().composer.openSendState).toBe('sending');
+    vi.useFakeTimers({ now: PINNED_NOW });
+    try {
+      const mounted = await left('submitting');
+      await reclaimSend(mounted.vault.store, mounted.handle.draftId, PINNED_NOW);
+      expect(await act(() => mounted.hook().composer.sendAgain())).toBeNull();
+      expect(network.submitted).toEqual([]);
+      expect(mounted.hook().composer.openSendState).toBe('sending');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('says so when the address has gone, and leaves the draft as it was', async () => {
@@ -1435,7 +1450,7 @@ describe('Send again and Save to Sent report as Send does', () => {
 
 describe('Back to editing', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: PINNED_NOW });
   });
 
   afterEach(() => {
@@ -1478,7 +1493,7 @@ describe('Back to editing', () => {
       const { vault, handle } = await leftInVault('submitting');
       const mounted = await mount(vault.store);
       await reopenedAs(mounted, handle.draftKey);
-      const aside = await unconfirmSend(vault.store, handle.draftId, Date.now());
+      const aside = await unconfirmSend(vault.store, handle.draftId, PINNED_NOW);
       if (aside === null) throw new Error('that device could not set it aside');
       await edit(vault.store, aside.draftId);
       await act(async () => vi.advanceTimersByTimeAsync(45_000));
@@ -1488,7 +1503,7 @@ describe('Back to editing', () => {
 
     it('does not overwrite an edit made there, and leaves it to the conflict flow', async () => {
       const { hook, vault, handle } = await elsewhere((store, draftId) =>
-        replaceDraft(store, draftId, content({ body: 'Theirs' }), Date.now()),
+        replaceDraft(store, draftId, content({ body: 'Theirs' }), PINNED_NOW),
       );
       expect(hook().composer.draft?.draftId).toBe(handle.draftId);
       await act(async () => vi.advanceTimersByTimeAsync(2_000));
@@ -1665,9 +1680,10 @@ describe('an autosave refused as a conflict', () => {
     await act(async () => {
       opened.hook().composer.seedDraft('new', { identityId: MAILBOX.address });
     });
-    reread.open();
-    vi.useRealTimers();
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(async () => {
+      reread.open();
+      await flushMicrotasks();
+    });
     expect(opened.hook().shared.drafts.map(draft => draft.record.body)).toEqual(['Theirs']);
     expect(opened.hook().composer.draftConflict).toBeNull();
   });
@@ -1750,8 +1766,10 @@ describe('a write whose session ends before it reaches the vault', () => {
       mounted.hook().reset('user-1');
     });
 
-    vi.useRealTimers();
-    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await flushMicrotasks();
+    });
     expect(await listDrafts(mounted.vault.store)).toEqual([]);
   });
 });
@@ -1928,7 +1946,7 @@ describe('an answer that lands after its session ended', () => {
           target: { account: MAILBOX.address, folder: 'sent' },
         });
         if (!claimed.ok) throw new Error('no claim to leave unconfirmed');
-        await unconfirmSend(vault.store, claimed.handle.draftId, Date.now());
+        await unconfirmSend(vault.store, claimed.handle.draftId, PINNED_NOW);
         summaries.push(await serverCopyOf(bytes));
       }
       const mounted = await mount(vault.store);
@@ -1940,8 +1958,10 @@ describe('an answer that lands after its session ended', () => {
       });
       await end(mounted);
 
-      vault.release();
-      await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+      await act(async () => {
+        vault.release();
+        await flushMicrotasks();
+      });
       // The other is completed by the next unlock that finds it in Sent.
       expect(await listDrafts(vault.store)).toHaveLength(1);
     },

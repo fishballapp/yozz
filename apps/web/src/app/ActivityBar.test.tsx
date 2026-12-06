@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActivityTracker } from '../relay/activity';
 import { ActivityBar, barAt, nextShowIn } from './ActivityBar';
 
@@ -44,7 +44,13 @@ describe('nextShowIn', () => {
 });
 
 describe('ActivityBar', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("takes many tasks settling between two of the browser's tasks without React #185", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Temporal.Instant.from('2026-08-26T12:00:00Z').epochMilliseconds);
     const tracker = createActivityTracker();
     activity.tracker = tracker;
     const host = document.createElement('div');
@@ -67,11 +73,17 @@ describe('ActivityBar', () => {
     expect(thrown).toEqual([]);
 
     // And the bar still shows work that outlasts its delay.
-    const end = tracker.begin({ effect: 'write', priority: 'user' });
+    let end = () => {};
+    await act(async () => {
+      end = tracker.begin({ effect: 'write', priority: 'user' });
+    });
     const bar = host.firstElementChild;
-    await vi.waitFor(() => expect(bar?.className).toContain('opacity-100'), { timeout: 1000 });
-    end();
-    await vi.waitFor(() => expect(bar?.className).toContain('opacity-0'));
+    await act(async () => vi.advanceTimersByTime(199));
+    expect(bar?.className).toContain('opacity-0');
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(bar?.className).toContain('opacity-100');
+    await act(async () => end());
+    expect(bar?.className).toContain('opacity-0');
     await act(async () => root.unmount());
   });
 });

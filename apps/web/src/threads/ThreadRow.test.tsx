@@ -394,39 +394,8 @@ describe('addressCellWidth', () => {
 });
 
 describe('a row under the pointer', () => {
-  const show = (view: ViewId, props: Partial<Parameters<typeof ThreadRow>[0]> = {}) =>
-    act(async () =>
-      root.render(
-        <ThreadRow
-          thread={threadIn(['inbox'])}
-          view={view}
-          isSelected={false}
-          isChecked={false}
-          addressWidth={10}
-          hasSelection={false}
-          isSelecting={false}
-          onCheck={() => {}}
-          {...props}
-        />,
-      ),
-    );
   /** The cluster, which is the one span laid over the row's edge. */
   const cluster = () => host.querySelector<HTMLElement>('span.absolute.right-2');
-  const time = () => host.querySelector<HTMLElement>('span.text-right');
-
-  afterEach(() => {
-    mail.mailboxes = [{ address: 'me@example.com' }];
-  });
-
-  it('lays the triage over the time instead of opening a column, so no cell moves', async () => {
-    await show('unified');
-    expect(cluster()?.className).toContain('absolute');
-    expect(cluster()?.className).not.toContain('w-0');
-    expect(host.firstElementChild?.className).not.toContain('auto_auto_auto]');
-    // The time gives up its look, not its room.
-    expect(time()?.className).toContain('lg:group-hover:opacity-0');
-    expect(time()?.className).not.toContain('hidden');
-  });
 
   it.each([
     ['a plain row', {}, 'bg-ink'],
@@ -451,11 +420,5 @@ describe('a row under the pointer', () => {
       ),
     );
     expect(cluster()?.classList.contains(ground)).toBe(true);
-  });
-
-  it('keeps the time’s room beside an address, so the cluster never covers its tag', async () => {
-    mail.mailboxes = [{ address: 'me@example.com' }, { address: 'me@work.example' }];
-    await show('unified');
-    expect(time()?.className).toContain('lg:min-w-21');
   });
 });

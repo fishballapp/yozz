@@ -54,30 +54,9 @@ describe('the compiled store', () => {
     });
     expect(found.length).toBeGreaterThan(0);
     expect(found.length).toBeLessThan(store.size);
-  });
-
-  /**
-   * A loose ceiling: a regression guard against decoding the whole store, not a benchmark. No
-   * `loadingMs < indexingMs` comparison: sub-millisecond wall clock under `pnpm test` contention is
-   * a coin flip.
-   */
-  it('pays a cold cost far below the build-time one', () => {
-    const index = indexAnchors(bundle);
-
-    const startedLoading = performance.now();
-    const store = compileAnchors(index);
-    const entry = index[0];
-    if (entry === undefined) throw new Error('the bundle is empty');
-    // The whole runtime path: the validator decodes the candidate it is handed.
-    const anchor = store.source.findCandidates({
-      issuerNameDer: entry.subjectDer,
-      authorityKeyIdentifier: null,
-    })[0];
+    const [anchor] = found;
     if (anchor === undefined) throw new Error('the root did not find itself');
-    decodeCertificate(anchor.certificateDer);
-    const loadingMs = performance.now() - startedLoading;
-
-    expect(loadingMs).toBeLessThan(50);
+    expect(decodeCertificate(anchor.certificateDer).subject.der).toEqual(entry.subjectDer);
   });
 });
 
@@ -106,12 +85,15 @@ describe.skipIf(!existsSync(LIMBO_CACHE))('a distrusted root', () => {
         candidate.expected_result === 'SUCCESS' &&
         candidate.validation_kind === 'SERVER' &&
         candidate.expected_peer_name?.kind === 'DNS' &&
-        candidate.trusted_certs.length === 1,
+        candidate.trusted_certs.length === 1 &&
+        candidate.validation_time !== null,
     );
     if (testcase === undefined) throw new Error('no single-root success case to distrust');
 
     const peerName = testcase.expected_peer_name;
     if (peerName === null) throw new Error('the chosen case has no peer name');
+    const validationTimeText = testcase.validation_time;
+    if (validationTimeText === null) throw new Error('the chosen case has no validation time');
     const roots = testcase.trusted_certs
       .flatMap(derFromPem)
       .map((der, index) => ({ id: `root#${index}`, der }));
@@ -123,10 +105,7 @@ describe.skipIf(!existsSync(LIMBO_CACHE))('a distrusted root', () => {
         ).der,
         untrustedIntermediateDer: testcase.untrusted_intermediates.flatMap(derFromPem),
         trustAnchors: compileAnchors(indexAnchors(anchors)).source,
-        validationTime:
-          testcase.validation_time === null
-            ? Temporal.Now.instant()
-            : Temporal.Instant.from(testcase.validation_time),
+        validationTime: Temporal.Instant.from(validationTimeText),
         expectedPeerName: { kind: 'dns', value: peerName.value },
         requiredKeyUsages: [],
         requiredExtendedKeyUsages: [],

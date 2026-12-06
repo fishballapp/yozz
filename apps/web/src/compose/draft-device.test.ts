@@ -59,7 +59,10 @@ describe('draft store', () => {
       storage,
     );
     expect(loadDraft('u1', 'new', storage)?.attachments).toEqual([stored]);
-    expect(JSON.stringify([...Object.values(storage)])).not.toContain('content');
+    const serialized = storage.getItem('yozz:draft:u1');
+    expect(serialized).not.toBeNull();
+    expect(serialized).not.toContain('content');
+    expect(serialized).not.toContain('file-2');
   });
 
   it('restores which record the draft already is, so a reload cannot mint a second one', () => {

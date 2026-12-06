@@ -16,7 +16,8 @@ describe('olderFrontier', () => {
     const frontier = olderFrontier([
       window('inbox', [
         summary(5, '01-Mar-2026 09:00:00 +0000'),
-        summary(9, '01-Jun-2026 09:00:00 +0000'),
+        // Higher uid carrying an older internalDate (moved mail) must not pull the frontier back.
+        summary(9, '01-Dec-2025 09:00:00 +0000'),
       ]),
       window('archive', [summary(2, '01-Jan-2026 09:00:00 +0000')]),
     ]);

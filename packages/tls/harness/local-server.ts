@@ -50,6 +50,7 @@ export type LocalServer = {
 export const issueLocalLeaf = (
   root: IssuedCertificate,
   keyPair?: CryptoKeyPair,
+  validity?: { readonly notBefore?: Temporal.Instant; readonly notAfter?: Temporal.Instant },
 ): Promise<IssuedCertificate> =>
   issueCertificate({
     commonName: LOCAL_SERVER_NAME,
@@ -57,6 +58,8 @@ export const issueLocalLeaf = (
     dnsNames: [LOCAL_SERVER_NAME],
     extendedKeyUsages: [SERVER_AUTH],
     keyPair,
+    ...(validity?.notBefore !== undefined && { notBefore: validity.notBefore }),
+    ...(validity?.notAfter !== undefined && { notAfter: validity.notAfter }),
   });
 
 export const startLocalServer = async ({
@@ -65,6 +68,8 @@ export const startLocalServer = async ({
   curve,
   chain,
   keyPair,
+  notBefore,
+  notAfter,
   tlsVersion = 'TLSv1.3',
   minVersion,
   maxVersion,
@@ -81,6 +86,8 @@ export const startLocalServer = async ({
   readonly chain?: LocalServerChain;
   /** Optional leaf key pair (e.g. RSA or P-384) used when `chain` is omitted. */
   readonly keyPair?: CryptoKeyPair;
+  readonly notBefore?: Temporal.Instant;
+  readonly notAfter?: Temporal.Instant;
   /** Pinned protocol version when `minVersion`/`maxVersion` are omitted. Defaults to `'TLSv1.3'`. */
   readonly tlsVersion?: NodeTlsVersion;
   readonly minVersion?: NodeTlsVersion;
@@ -91,8 +98,14 @@ export const startLocalServer = async ({
   readonly onSecureConnection?: (socket: TLSSocket) => void;
 }): Promise<LocalServer> => {
   const root =
-    chain?.root ?? (await issueCertificate({ commonName: 'yozz local root', isCa: true }));
-  const leaf = chain?.leaf ?? (await issueLocalLeaf(root, keyPair));
+    chain?.root ??
+    (await issueCertificate({
+      commonName: 'yozz local root',
+      isCa: true,
+      ...(notBefore !== undefined && { notBefore }),
+      ...(notAfter !== undefined && { notAfter }),
+    }));
+  const leaf = chain?.leaf ?? (await issueLocalLeaf(root, keyPair, { notBefore, notAfter }));
 
   const alertsReceived: string[] = [];
   const server: Server = createServer({

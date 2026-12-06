@@ -1,13 +1,21 @@
 import { env } from 'cloudflare:test';
 import { ACCOUNT_HEADER, WEBAUTHN_TIMEOUT_MS } from '@yozz.app/vault-contract';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import type { EmailSender } from '../src/email.ts';
 import { applyMigrations } from './apply-migrations.ts';
 
+const PINNED_NOW = Temporal.Instant.from('2026-06-15T12:00:00Z');
+
 describe('Worker auth policies and magic link', () => {
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(PINNED_NOW.epochMilliseconds);
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   /** A magic-link sign-in, returning the app, the session cookie it set and whose session it is. */
@@ -195,6 +203,28 @@ describe('Worker auth policies and magic link', () => {
     expect(resWrongMode.status).toBe(403);
     const bodyWrongMode = await resWrongMode.json<{ code: string }>();
     expect(bodyWrongMode.code).toBe('INVALID_MODE');
+
+    await env.DB.prepare(
+      "UPDATE vault_account SET unlock_mode = 'passkey', password_wrapped_dek = NULL WHERE user_id = ?",
+    )
+      .bind('user-pk-test')
+      .run();
+
+    const resUnwrapped = await app.request(
+      'http://localhost/api/auth/passkey/verify-authentication',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
+        body: JSON.stringify({
+          response: { id: 'cred-123' },
+        }),
+      },
+      env,
+    );
+
+    expect(resUnwrapped.status).toBe(403);
+    const bodyUnwrapped = await resUnwrapped.json<{ code: string }>();
+    expect(bodyUnwrapped.code).toBe('INVALID_MODE');
   });
 
   it('gives every passkey prompt five minutes, and never mints a session from registration', async () => {
@@ -217,7 +247,7 @@ describe('Worker auth policies and magic link', () => {
       timeout: number;
       rp: { id: string };
     }>();
-    expect(registerOptions.challenge).toBeTruthy();
+    expect(registerOptions.challenge).toMatch(/^[A-Za-z0-9_-]{32,}$/u);
     expect(registerOptions.timeout).toBe(WEBAUTHN_TIMEOUT_MS);
     // The registrable domain, not mail.yozz.app: every existing passkey's PRF is bound to it.
     expect(registerOptions.rp.id).toBe('yozz.app');
@@ -231,7 +261,7 @@ describe('Worker auth policies and magic link', () => {
     );
     expect(authenticate.status).toBe(200);
     const authOptions = await authenticate.json<{ challenge: string; timeout: number }>();
-    expect(authOptions.challenge).toBeTruthy();
+    expect(authOptions.challenge).toMatch(/^[A-Za-z0-9_-]{32,}$/u);
     expect(authOptions.timeout).toBe(WEBAUTHN_TIMEOUT_MS);
 
     // A second session that outlives the first is persistence for whoever holds the first.
@@ -258,7 +288,7 @@ describe('Worker auth policies and magic link', () => {
 
   it('refuses a day-old session every change to how the vault opens', async () => {
     const { app, cookieHeader, userId } = await signedIn('stale@example.com');
-    const twoDaysAgo = Temporal.Instant.fromEpochMilliseconds(Date.now()).subtract({ hours: 48 });
+    const twoDaysAgo = PINNED_NOW.subtract({ hours: 48 });
     await env.DB.prepare('UPDATE session SET createdAt = ?')
       .bind(twoDaysAgo.toString({ fractionalSecondDigits: 3 }))
       .run();
@@ -304,49 +334,23 @@ describe('Worker auth policies and magic link', () => {
   });
 
   it('refuses passkey deletion for active wrapped passkeys and allows unwrapped ones', async () => {
-    let magicUrl = '';
-    const app = createApp({
-      emailSender: async mail => {
-        magicUrl = mail.url;
-      },
-    });
-
-    await app.request(
-      'http://localhost/api/auth/sign-in/magic-link',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://mail.yozz.app' },
-        body: JSON.stringify({
-          email: 'deltest@example.com',
-          name: 'Del Test',
-        }),
-      },
-      env,
-    );
-
-    const verifyRes = await app.request(magicUrl, { method: 'GET' }, env);
-    const cookieHeader = verifyRes.headers.get('set-cookie') ?? '';
-
-    const user = await env.DB.prepare('SELECT id FROM "user" WHERE email = ?')
-      .bind('deltest@example.com')
-      .first<{ id: string }>();
-    if (!user) throw new Error('User not found');
+    const { app, cookieHeader, userId } = await signedIn('deltest@example.com');
 
     await env.DB.prepare(
       'INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
     )
-      .bind(user.id, 'passkey', null, 1000, 1000)
+      .bind(userId, 'passkey', null, 1000, 1000)
       .run();
 
     await env.DB.prepare(
       'INSERT INTO passkey (id, name, publicKey, userId, credentialID, counter, deviceType, backedUp, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
-      .bind('pk-wrapped', 'Wrapped Key', 'pub1', user.id, 'cred-wrapped', 0, 'platform', 1, 1000)
+      .bind('pk-wrapped', 'Wrapped Key', 'pub1', userId, 'cred-wrapped', 0, 'platform', 1, 1000)
       .run();
     await env.DB.prepare(
       'INSERT INTO vault_passkey_wrap (user_id, passkey_id, wrapped_dek, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
     )
-      .bind(user.id, 'pk-wrapped', 'wrap-data', 1000, 1000)
+      .bind(userId, 'pk-wrapped', 'wrap-data', 1000, 1000)
       .run();
 
     await env.DB.prepare(
@@ -356,7 +360,7 @@ describe('Worker auth policies and magic link', () => {
         'pk-unwrapped',
         'Unwrapped Key',
         'pub2',
-        user.id,
+        userId,
         'cred-unwrapped',
         0,
         'platform',
@@ -373,7 +377,7 @@ describe('Worker auth policies and magic link', () => {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
           Origin: 'https://mail.yozz.app',
-          [ACCOUNT_HEADER]: user.id,
+          [ACCOUNT_HEADER]: userId,
         },
         body: JSON.stringify({ id: 'pk-wrapped' }),
       },
@@ -392,7 +396,7 @@ describe('Worker auth policies and magic link', () => {
           'Content-Type': 'application/json',
           Cookie: cookieHeader,
           Origin: 'https://mail.yozz.app',
-          [ACCOUNT_HEADER]: user.id,
+          [ACCOUNT_HEADER]: userId,
         },
         body: JSON.stringify({ id: 'pk-unwrapped' }),
       },

@@ -13,17 +13,26 @@ import * as ChildProcess from 'effect/process/ChildProcess';
 import * as ChildProcessSpawner from 'effect/process/ChildProcessSpawner';
 import * as Redacted from 'effect/Redacted';
 import * as TestClock from 'effect/testing/TestClock';
+import * as TestConsole from 'effect/testing/TestConsole';
+import { onTestFinished } from 'vitest';
 import { approveInBrowser, loginViaBrowser } from './index';
 
-/** Opens a raw connection to the callback server and writes `head`: what it reads back, and a promise that settles when the server closes it. */
+/** Opens a raw connection to the callback server and writes `head`: `ready` resolves once connected and flushed, and `closed` settles when the server closes it. */
 const rawConnection = (port: string, head: string) => {
   const socket = connect(Number(port), '127.0.0.1');
   const chunks: string[] = [];
   socket.setEncoding('utf8');
   socket.on('data', chunk => chunks.push(String(chunk)));
+  const ready = Promise.withResolvers<void>();
+  socket.once('error', error => ready.reject(error));
+  socket.once('connect', () => {
+    // Ignore post-connect resets (e.g. RST from server.closeAllConnections), never pre-connect errors.
+    socket.removeAllListeners('error');
+    socket.on('error', () => {});
+    socket.write(head, error => (error ? ready.reject(error) : ready.resolve()));
+  });
   const closed = new Promise<string>(resolve => socket.on('close', () => resolve(chunks.join(''))));
-  socket.write(head);
-  return { closed };
+  return { ready: ready.promise, closed };
 };
 
 layer(NodeServices.layer)(it => {
@@ -87,6 +96,7 @@ layer(NodeServices.layer)(it => {
         const { login, callback, state } = yield* startLogin;
         assert.strictEqual((yield* callback(`state=${state}&error=denied`)).status, 200);
         const error = yield* Effect.flip(Fiber.join(login));
+        assert.strictEqual(error.reason, 'Denied');
         assert.strictEqual(error.message, 'Authorization was cancelled in the browser.');
       }).pipe(Effect.provide(FetchHttpClient.layer)),
     );
@@ -139,7 +149,8 @@ layer(NodeServices.layer)(it => {
           `http://127.0.0.1:${url.searchParams.get('port')}/?state=${state}&sealed=ok`,
         );
         assert.strictEqual(yield* Fiber.join(login), 'ok');
-      }).pipe(Effect.provide(FetchHttpClient.layer)),
+        assert.deepStrictEqual(yield* TestConsole.errorLines, []);
+      }).pipe(Effect.provide(Layer.merge(FetchHttpClient.layer, Layer.fresh(TestConsole.layer)))),
     );
 
     it.effect('refuses a request that is no URL, and keeps listening', () =>
@@ -159,8 +170,12 @@ layer(NodeServices.layer)(it => {
       Effect.gen(function* () {
         const { login, callback, state, url } = yield* startLogin;
         const port = url.searchParams.get('port') ?? '';
-        // A request the browser never finished, held open by the server.
-        const { closed } = rawConnection(port, `GET /?state=${state} HTTP/1.1\r\nHost: x\r\n`);
+        // A request the browser never finished, confirmed open before the login finishes.
+        const { ready, closed } = rawConnection(
+          port,
+          `GET /?state=${state} HTTP/1.1\r\nHost: x\r\n`,
+        );
+        yield* Effect.tryPromise(() => ready).pipe(Effect.orDie);
         assert.strictEqual((yield* callback(`state=${state}&key=key_browser`)).status, 200);
         assert.strictEqual(Redacted.value(yield* Fiber.join(login)), 'key_browser');
         yield* Effect.promise(() => closed);
@@ -203,6 +218,7 @@ layer(NodeServices.layer)(it => {
             accept: () => Effect.succeedNone,
           }).pipe(Effect.provide(recordingOpener(spawned)), Effect.flip);
           assert.strictEqual(error._tag, 'CliLoginError');
+          assert.strictEqual(error.reason, 'Unavailable');
           assert.deepStrictEqual({ spawned, announced }, { spawned: [], announced: [] });
         }
       }),
@@ -213,6 +229,9 @@ layer(NodeServices.layer)(it => {
         const opened = yield* Deferred.make<{ command: string; args: readonly string[] }>();
         const platform = Object.getOwnPropertyDescriptor(process, 'platform');
         Object.defineProperty(process, 'platform', { value: 'win32' });
+        onTestFinished(() => {
+          if (platform !== undefined) Object.defineProperty(process, 'platform', platform);
+        });
         const login = yield* approveInBrowser({
           product: 'example.com',
           consentUrl: 'https://example.com/cli/approve?from=cli',
@@ -242,13 +261,7 @@ layer(NodeServices.layer)(it => {
           ),
           Effect.forkChild,
         );
-        const { command, args } = yield* Deferred.await(opened).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (platform !== undefined) Object.defineProperty(process, 'platform', platform);
-            }),
-          ),
-        );
+        const { command, args } = yield* Deferred.await(opened);
         yield* Fiber.interrupt(login);
         assert.strictEqual(command, 'rundll32');
         assert.strictEqual(args[0], 'url.dll,FileProtocolHandler');
@@ -264,6 +277,7 @@ layer(NodeServices.layer)(it => {
         const { login } = yield* startLogin;
         yield* TestClock.adjust('3 minutes');
         const error = yield* Effect.flip(Fiber.join(login));
+        assert.strictEqual(error.reason, 'TimedOut');
         assert.strictEqual(error.message, 'Timed out waiting for authorization.');
       }).pipe(Effect.provide(TestClock.layer())),
     );

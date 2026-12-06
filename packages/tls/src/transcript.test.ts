@@ -13,14 +13,14 @@ const bytesOf = (step: Rfc8448Step, label: string): Uint8Array | undefined =>
 describe('Stage 5: Transcript and RFC 9846 §4.1 HRR against RFC 8448', () => {
   for (const traceSection of ['3', '6', '7']) {
     const trace = RFC_8448_TRACES.find(t => t.section === traceSection);
-    expect(trace).toBeDefined();
+    if (trace === undefined) throw new Error(`missing RFC 8448 §${traceSection} trace`);
 
-    it(`§${traceSection}. ${trace!.title}`, async () => {
+    it(`§${traceSection}. ${trace.title}`, async () => {
       const transcript = new Transcript(SUITE);
       let hashes = 0;
       let macs = 0;
 
-      for (const step of trace!.steps) {
+      for (const step of trace.steps) {
         if (/^construct an? .+ handshake message/.test(step.title)) {
           for (const field of step.fields) {
             transcript.add(field.bytes);
@@ -103,37 +103,17 @@ describe('Stage 5: Transcript and RFC 9846 §4.1 HRR against RFC 8448', () => {
     expect({ hashes, macs }).toEqual({ hashes: 6, macs: 2 });
   });
 
-  it('CCS never enters the transcript (verified on §7)', async () => {
-    const trace7 = RFC_8448_TRACES.find(t => t.section === '7');
-    expect(trace7).toBeDefined();
+  it('refuses replaceClientHello1WithMessageHash on an empty transcript or a second call', async () => {
+    const empty = new Transcript(SUITE);
+    await expect(empty.replaceClientHello1WithMessageHash()).rejects.toThrow(
+      'No ClientHello1 in transcript to replace',
+    );
 
-    const transcript = new Transcript(SUITE);
-    let hashes = 0;
-
-    for (const step of trace7!.steps) {
-      if (step.title.includes('ChangeCipherSpec') || step.title.includes('change_cipher_spec')) {
-        continue;
-      }
-
-      if (/^construct an? .+ handshake message/.test(step.title)) {
-        for (const field of step.fields) {
-          transcript.add(field.bytes);
-        }
-        continue;
-      }
-
-      if (step.fields.length === 0) continue;
-
-      if (RUNNING_TRANSCRIPT.test(step.title)) {
-        const publishedHash = bytesOf(step, 'hash');
-        if (publishedHash !== undefined) {
-          const computed = await transcript.hash();
-          expect(computed).toEqual(publishedHash);
-          hashes += 1;
-        }
-      }
-    }
-
-    expect(hashes).toBe(6);
+    const once = new Transcript(SUITE);
+    once.add(Uint8Array.of(1, 0, 0, 0));
+    await once.replaceClientHello1WithMessageHash();
+    await expect(once.replaceClientHello1WithMessageHash()).rejects.toThrow(
+      'replaceClientHello1WithMessageHash may be called only once',
+    );
   });
 });

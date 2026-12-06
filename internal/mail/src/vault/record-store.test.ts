@@ -1,13 +1,15 @@
 import {
+  type AccountKeys,
   createVault,
   deriveAccountKeys,
   type EncryptedRecord,
   inMemoryRevisionMarks,
   type RevisionMarks,
+  VaultError,
 } from '@yozz.app/vault';
 import type { PutPrecondition, VaultRecordEnvelope } from '@yozz.app/vault-contract';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SEND_LEASE_RECORD_TYPE } from '../compose/draft-record.ts';
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { SEND_LEASE_RECORD_TYPE, SEND_LEASE_RENEW_MS } from '../compose/draft-record.ts';
 import {
   advanceSend,
   claimSend,
@@ -21,17 +23,30 @@ import {
 import { VaultApiError, type VaultRecordApi } from './api.ts';
 import { createRecordStore } from './record-store.ts';
 
+const FIXED_UPDATED_AT = 1_000;
+
+let sharedAccountKeys: AccountKeys;
+
+beforeAll(async () => {
+  sharedAccountKeys = await deriveAccountKeys({
+    email: 'user@example.com',
+    password: 'password123456',
+  });
+});
+
 class InMemoryVaultApi implements VaultRecordApi {
   private records = new Map<string, VaultRecordEnvelope>();
   /** A PUT that never reached the server. */
   isOffline = false;
+  failedPuts = 0;
+  putFailed = Promise.withResolvers<void>();
   /** A PUT the server stored, whose answer never came back. */
   isAnswerLost = false;
   /** A hostile store: answers yes and keeps what it had. */
   isDroppingWrites = false;
   /** A PUT that never comes back, as for a tab that dies while it is on the wire. */
   isHanging = false;
-  hungPuts = 0;
+  putHung = Promise.withResolvers<void>();
 
   async get(type: string, id: string): Promise<VaultRecordEnvelope | null> {
     const key = `${type}:${id}`;
@@ -51,9 +66,13 @@ class InMemoryVaultApi implements VaultRecordApi {
     revision: number,
     precondition?: PutPrecondition,
   ): Promise<void> {
-    if (this.isOffline) throw new Error('network down');
+    if (this.isOffline) {
+      this.failedPuts += 1;
+      this.putFailed.resolve();
+      throw new Error('network down');
+    }
     if (this.isHanging) {
-      this.hungPuts += 1;
+      this.putHung.resolve();
       await new Promise(() => undefined);
     }
     if (this.isDroppingWrites) return;
@@ -67,7 +86,7 @@ class InMemoryVaultApi implements VaultRecordApi {
       id: record.id,
       type: record.type,
       ciphertext: record.ciphertext,
-      updatedAt: Date.now(),
+      updatedAt: FIXED_UPDATED_AT,
       revision,
     });
     if (this.isAnswerLost) throw new Error('connection lost');
@@ -83,7 +102,7 @@ class InMemoryVaultApi implements VaultRecordApi {
       id,
       type,
       ciphertext,
-      updatedAt: Date.now(),
+      updatedAt: FIXED_UPDATED_AT,
       revision,
     });
   }
@@ -98,11 +117,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('puts, gets, and removes records with client-side encryption and freshness verification', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
 
     const store = createRecordStore({ vault, api, marks });
@@ -132,11 +147,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('rejects stale replay attacks via persistent high-water mark', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
 
     const store1 = createRecordStore({ vault, api, marks });
@@ -174,11 +185,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('lets the loser of a CAS race still read the winner', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const loser = createRecordStore({ vault, api, marks });
     const winner = createRecordStore({ vault, api, marks: inMemoryRevisionMarks() });
@@ -199,11 +206,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it("allocates a compare-and-swap write from the row, not this device's mark", async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const seen = createRecordStore({ vault, api, marks });
     const unseen = createRecordStore({ vault, api, marks: inMemoryRevisionMarks() });
@@ -220,11 +223,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('refuses a row whose clear revision disagrees with the sealed one', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const store = createRecordStore({ vault, api, marks });
 
@@ -240,11 +239,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('accepts a pre-CAS row, whose column has nothing to say', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const store = createRecordStore({ vault, api, marks });
 
@@ -258,11 +253,7 @@ describe('RecordStore with freshVault and revision marks', () => {
   });
 
   it('lets a removed record be recreated, which a caller-picked revision could not', async () => {
-    const keys = await deriveAccountKeys({
-      email: 'user@example.com',
-      password: 'password123456',
-    });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const store = createRecordStore({ vault, api, marks });
 
@@ -279,8 +270,7 @@ describe('RecordStore with freshVault and revision marks', () => {
 
 describe('a send lease on the real store', () => {
   const opened = async () => {
-    const keys = await deriveAccountKeys({ email: 'user@example.com', password: 'password123456' });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const marks = inMemoryRevisionMarks();
     // A reload: a new store over the same device's marks.
@@ -388,7 +378,7 @@ describe('a send lease on the real store', () => {
     if (row === null) throw new Error('the lease was not stored');
     const other = await vault.recordId(SEND_LEASE_RECORD_TYPE, 'op-2');
     api.setRaw(SEND_LEASE_RECORD_TYPE, other, row.ciphertext, row.revision);
-    await expect(tab.get(SEND_LEASE_RECORD_TYPE, 'op-2')).rejects.toThrow();
+    await expect(tab.get(SEND_LEASE_RECORD_TYPE, 'op-2')).rejects.toBeInstanceOf(VaultError);
   });
 
   it('survives a real heartbeat whose write fails when the send ends', async () => {
@@ -396,8 +386,16 @@ describe('a send lease on the real store', () => {
     const tab = reload();
     await claimed(tab);
     await renew(tab, 1_000);
+    vi.useFakeTimers({ now: 0 });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     api.isOffline = true;
-    const stop = keepSendLease(tab, 'op-1', () => 2_000);
+    const stop = keepSendLease(tab, 'op-1', () => 46_000);
+    await vi.advanceTimersByTimeAsync(SEND_LEASE_RENEW_MS);
+    await api.putFailed.promise;
+    expect(api.failedPuts).toBe(1);
+    expect((await listDrafts(reload()))[0]?.renewedAt).toBe(1_000);
     await stop();
     api.isOffline = false;
     expect(await listDrafts(reload())).toHaveLength(1);
@@ -418,8 +416,7 @@ describe('a write that fails, on the real store', () => {
 
   /** One device: every store it opens is a tab or a reload over the same marks. */
   const device = async () => {
-    const keys = await deriveAccountKeys({ email: 'user@example.com', password: 'password123456' });
-    const { vault } = await createVault(keys);
+    const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const marks = inMemoryRevisionMarks();
     const open = () => createRecordStore({ vault, api, marks });
@@ -483,7 +480,9 @@ describe('a write that fails, on the real store', () => {
       const id = await vault.recordId(type, 'k');
 
       api.isOffline = true;
-      await expect(tab.put({ type, naturalKey: 'k', plaintext: 'lost' })).rejects.toThrow();
+      await expect(tab.put({ type, naturalKey: 'k', plaintext: 'lost' })).rejects.toThrow(
+        'network down',
+      );
       await expect(
         tab.put({
           type,
@@ -491,7 +490,7 @@ describe('a write that fails, on the real store', () => {
           plaintext: 'lost',
           precondition: { expect: 'revision', revision: 1 },
         }),
-      ).rejects.toThrow();
+      ).rejects.toThrow('network down');
       api.isOffline = false;
 
       expect(await tab.list(type)).toMatchObject([{ plaintext: 'one', revision: 1 }]);
@@ -509,7 +508,9 @@ describe('a write that fails, on the real store', () => {
     if (before === null) throw new Error('the record was not stored');
 
     api.isAnswerLost = true;
-    await expect(tab.put({ type: 'address', naturalKey: 'k', plaintext: 'two' })).rejects.toThrow();
+    await expect(tab.put({ type: 'address', naturalKey: 'k', plaintext: 'two' })).rejects.toThrow(
+      'connection lost',
+    );
     api.isAnswerLost = false;
 
     const opened = await open().get('address', 'k');
@@ -543,7 +544,7 @@ describe('a write that fails, on the real store', () => {
 
     api.isHanging = true;
     void tab.put({ type: 'address', naturalKey: 'k', plaintext: 'never answered' });
-    await vi.waitFor(() => expect(api.hungPuts).toBe(1));
+    await api.putHung.promise;
     expect(await marks.highWaterMark(await vault.recordId('address', 'k'))).toBe(1);
     api.isHanging = false;
 
@@ -559,9 +560,9 @@ describe('a write that fails, on the real store', () => {
     if (first === null) throw new Error('the record was not stored');
 
     api.isOffline = true;
-    await expect(
-      one.put({ type: 'address', naturalKey: 'k', plaintext: 'lost' }),
-    ).rejects.toThrow();
+    await expect(one.put({ type: 'address', naturalKey: 'k', plaintext: 'lost' })).rejects.toThrow(
+      'network down',
+    );
     api.isOffline = false;
     expect(await other.get('address', 'k')).toMatchObject({ plaintext: 'first' });
 
@@ -605,7 +606,7 @@ describe('a write that fails, on the real store', () => {
         plaintext: 'lost',
         precondition: { expect: 'revision', revision: 2 },
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('network down');
     api.isOffline = false;
 
     api.setRaw('draft', id, one.ciphertext, one.revision);

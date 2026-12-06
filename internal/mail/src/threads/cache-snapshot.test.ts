@@ -1,5 +1,5 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MailClient, MailConnectionFailure, MailTask, Result } from '../connection.ts';
 import { fakeFileStore } from '../testing/fake-file-store.ts';
 import { stubImapClient } from '../testing/fake-imap-client.ts';
@@ -20,6 +20,7 @@ import {
 import { syncMailbox } from './sync.ts';
 
 const MAILBOX = { address: 'me@x.co', imap: { host: 'imap.x.co', username: 'me@x.co' } };
+const BASE_TIME = 1_000_000;
 
 const summary = (uid: number, seq: number, flags: readonly string[] = []): ImapMessageSummary => ({
   seq,
@@ -109,7 +110,11 @@ const savedWorld = async (server: ReturnType<typeof fakeServer>) => {
   const files = fakeFileStore();
   const laptop = memoryMailCache();
   await syncMailbox(server.run, laptop);
-  const writer = createSnapshotWriter({ store: records.store, files: files.store });
+  const writer = createSnapshotWriter({
+    store: records.store,
+    files: files.store,
+    now: () => BASE_TIME,
+  });
   expect(await writer.save(MAILBOX, laptop)).toBe('saved');
   return { records, files, laptop };
 };
@@ -154,7 +159,11 @@ describe('restoreSnapshot', () => {
       .folder('junk')
       .putSync({ name: 'Spam', uidValidity: 3, lastUid: 9, complete: true });
     await laptop.folder('junk').putSummaries([summary(9, 1)]);
-    const writer = createSnapshotWriter({ store: records.store, files: files.store });
+    const writer = createSnapshotWriter({
+      store: records.store,
+      files: files.store,
+      now: () => BASE_TIME,
+    });
     expect(await writer.save(MAILBOX, laptop)).toBe('saved');
     const phone = memoryMailCache();
 
@@ -512,7 +521,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     const writer = createSnapshotWriter({
       store: records.store,
       files: files.store,
-      now: () => Date.now() + SNAPSHOT_INTERVAL_MS,
+      now: () => BASE_TIME + SNAPSHOT_INTERVAL_MS,
     });
     expect(await writer.save(MAILBOX, phone)).toBe('saved');
     expect(await restore()).toBe(false);
@@ -538,7 +547,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     const writer = createSnapshotWriter({
       store: records.store,
       files: files.store,
-      now: () => Date.now() + SNAPSHOT_INTERVAL_MS,
+      now: () => BASE_TIME + SNAPSHOT_INTERVAL_MS,
     });
     expect(await writer.save(MAILBOX, phone)).toBe('skipped');
   });
@@ -546,17 +555,27 @@ describe('restoreSnapshot over a cache this device already has', () => {
   it('shows its own list when the snapshot is slow, and drops the snapshot when it lands', async () => {
     const { phone, files, restore } = await staleWorld([1, 2], server => deliver(server, [3]));
     const arrived = Promise.withResolvers<void>();
+    const readDone = Promise.withResolvers<void>();
     const slow: FileStore = {
       ...files.store,
       get: async fileId => {
         await arrived.promise;
-        return files.store.get(fileId);
+        const bytes = await files.store.get(fileId);
+        readDone.resolve();
+        return bytes;
       },
     };
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
 
-    expect(await restore({ files: slow, waitMs: 5 })).toBe(false);
+    const restoring = restore({ files: slow, waitMs: 5 });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await restoring).toBe(false);
     arrived.resolve();
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await readDone.promise;
+    await Promise.resolve();
     expect(await uidsOf(phone)).toEqual([1, 2]);
   });
 
@@ -564,28 +583,50 @@ describe('restoreSnapshot over a cache this device already has', () => {
     const server = fakeServer({ uidValidity: 7, uids: [1, 2] });
     const { records, files } = await savedWorld(server);
     const phone = memoryMailCache();
+    const getEntered = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
     const slow: FileStore = {
       ...files.store,
       get: async fileId => {
-        await new Promise(resolve => setTimeout(resolve, 20));
+        getEntered.resolve();
+        await arrived.promise;
         return files.store.get(fileId);
       },
     };
-    expect(
-      await restoreSnapshot({
-        records: listSnapshotRecords(records.store),
-        files: slow,
-        cache: phone,
-        mailbox: MAILBOX,
-        waitMs: 5,
-      }),
-    ).toBe(true);
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    let isSettled = false;
+    const restoring = restoreSnapshot({
+      records: listSnapshotRecords(records.store),
+      files: slow,
+      cache: phone,
+      mailbox: MAILBOX,
+      waitMs: 5,
+    }).then(result => {
+      isSettled = true;
+      return result;
+    });
+    await getEntered.promise;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(isSettled).toBe(false);
+    arrived.resolve();
+    expect(await restoring).toBe(true);
     expect(await uidsOf(phone)).toEqual([1, 2]);
   });
 
   it('waits for the record within the same bound as the file', async () => {
     const { phone, restore } = await staleWorld([1, 2], server => deliver(server, [3]));
-    expect(await restore({ records: new Promise(() => {}), waitMs: 5 })).toBe(false);
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const restoring = restore({ records: new Promise(() => {}), waitMs: 5 });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await restoring).toBe(false);
     expect(await uidsOf(phone)).toEqual([1, 2]);
   });
 
@@ -778,7 +819,11 @@ describe('the sync after a restore', () => {
     };
     const records = fakeRecordStore();
     const files = fakeFileStore();
-    await createSnapshotWriter({ store: records.store, files: files.store }).save(MAILBOX, racing);
+    await createSnapshotWriter({
+      store: records.store,
+      files: files.store,
+      now: () => BASE_TIME,
+    }).save(MAILBOX, racing);
     // Mail 4 arrives after the snapshot; 3 is in it under the older mark.
     server.inbox.messages.push({ uid: 4, flags: [] });
 

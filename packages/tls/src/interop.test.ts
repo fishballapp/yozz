@@ -11,9 +11,9 @@ import { YOZZ_VALIDATOR } from '@yozz.app/x509';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type CurveName,
-  issueLocalLeaf,
+  issueLocalLeaf as issueRawLocalLeaf,
   LOCAL_SERVER_NAME,
-  startLocalServer,
+  startLocalServer as startRawLocalServer,
   type Tls12SuiteName,
   type Tls13SuiteName,
 } from '../harness/local-server.ts';
@@ -21,6 +21,18 @@ import { socketTransport } from '../harness/socket-transport.ts';
 import { startTls } from './handshake.ts';
 import { pinnedValidator } from './pinning.ts';
 import type { TlsSession } from './session.ts';
+
+const TEST_TIME = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const CERT_VALIDITY = {
+  notBefore: Temporal.Instant.from('2026-01-01T00:00:00Z'),
+  notAfter: Temporal.Instant.from('2027-01-01T00:00:00Z'),
+} as const;
+
+const startLocalServer = (options: Parameters<typeof startRawLocalServer>[0]) =>
+  startRawLocalServer({ ...CERT_VALIDITY, ...options });
+
+const issueLocalLeaf = (root: Parameters<typeof issueRawLocalLeaf>[0], keyPair?: CryptoKeyPair) =>
+  issueRawLocalLeaf(root, keyPair, CERT_VALIDITY);
 
 const MATRIX: readonly { readonly suite: Tls13SuiteName; readonly curve: CurveName }[] = [
   { suite: 'TLS_AES_128_GCM_SHA256', curve: 'X25519' },
@@ -58,7 +70,7 @@ describe('a fatal alert reaches a real peer', () => {
         },
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: { findCandidates: () => [] },
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
 
@@ -92,7 +104,7 @@ describe('a real TLS 1.3 server, every group and suite', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
         });
 
@@ -141,7 +153,8 @@ describe('resumption against a real TLS 1.3 server', () => {
             transport: socketTransport(socket),
             serverName: LOCAL_SERVER_NAME,
             trustAnchors: server.trustAnchors,
-            validationTime: Temporal.Now.instant(),
+            validationTime: TEST_TIME,
+            now: () => TEST_TIME,
             validator: YOZZ_VALIDATOR,
             session,
             onSession: next => {
@@ -194,7 +207,7 @@ describe('a resumed handshake re-checks the stored chain', () => {
 
   const resumeAfterTheLeafExpires = async (reverifyOnResume: boolean | undefined) => {
     const server = await startLocalServer({ suite: 'TLS_AES_128_GCM_SHA256', curve: 'X25519' });
-    const issuedAt = Temporal.Now.instant();
+    const issuedAt = TEST_TIME;
     const sessions: TlsSession[] = [];
 
     const connectOnce = async (
@@ -278,7 +291,8 @@ describe('a resumed handshake re-checks the stored chain', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
+          now: () => TEST_TIME,
           validator: YOZZ_VALIDATOR,
           session,
           onSession: next => {
@@ -332,7 +346,7 @@ describe('trust on first use, pinned to the leaf public key', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: server.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator:
           pin === undefined ? YOZZ_VALIDATOR : pinnedValidator({ validator: YOZZ_VALIDATOR, pin }),
       });
@@ -438,7 +452,8 @@ describe('trust on first use, pinned to the leaf public key', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
+          now: () => TEST_TIME,
           validator:
             pin === undefined
               ? YOZZ_VALIDATOR
@@ -547,7 +562,7 @@ describe('a real TLS 1.2 server, every group and suite', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
         });
 
@@ -645,7 +660,7 @@ describe('TLS 1.2 signature schemes against OpenSSL', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
         });
         expect(result).toMatchObject({
@@ -684,7 +699,7 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
           transport: socketTransport(socket),
           serverName: LOCAL_SERVER_NAME,
           trustAnchors: server.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator:
             pin === undefined
               ? YOZZ_VALIDATOR
@@ -754,13 +769,13 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
   });
 
   it('matches OpenSSL exportKeyingMaterial for null, empty, and non-empty contexts', async () => {
-    let serverSocket: TLSSocket | undefined;
+    const serverSocketReady = Promise.withResolvers<TLSSocket>();
     const server = await startLocalServer({
       tlsVersion: 'TLSv1.2',
       suite: 'ECDHE-ECDSA-AES128-GCM-SHA256',
       curve: 'X25519',
       onSecureConnection: socket => {
-        serverSocket = socket;
+        serverSocketReady.resolve(socket);
       },
     });
     const socket = await openSocket(server.port);
@@ -769,14 +784,13 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: server.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
       expect(result).toMatchObject({ ok: true, protocolVersion: 'TLS 1.2' });
       if (!result.ok) return;
 
-      await vi.waitFor(() => expect(serverSocket).toBeDefined());
-      const peer = serverSocket!;
+      const peer = await serverSocketReady.promise;
       const label = 'EXPORTER-Channel-Binding';
       const nonEmpty = new TextEncoder().encode('context-value');
 
@@ -827,7 +841,7 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: server.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
       expect(result).toMatchObject({ ok: true, protocolVersion: 'TLS 1.2' });
@@ -854,7 +868,7 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: server.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
         minVersion: 'TLS 1.3',
       });
@@ -881,7 +895,7 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: server.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
         maxVersion: 'TLS 1.2',
       });
@@ -914,7 +928,7 @@ describe('TLS 1.2 features and version policy against OpenSSL', () => {
         transport: socketTransport(socket),
         serverName: LOCAL_SERVER_NAME,
         trustAnchors: { findCandidates: () => [] },
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
       expect(result).toMatchObject({

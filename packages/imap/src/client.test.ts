@@ -163,15 +163,16 @@ const runTranscriptSession = async (
 
         const decoded = decoder.decode(clientBuffer);
         const crlfIndex = decoded.indexOf('\r\n');
-        if (crlfIndex !== -1) {
-          const receivedLine = decoded.slice(0, crlfIndex + 2);
-          const lineByteLen = stringToBytes(receivedLine).length;
-          clientBuffer = clientBuffer.slice(lineByteLen);
-
-          const normReceived = receivedLine.replace(/^A\d{4}/, 'TAG');
-          const normExpected = step.raw.replace(/^A\d{4}/, 'TAG');
-          expect(normReceived).toBe(normExpected);
+        if (crlfIndex === -1) {
+          throw new Error(`EOF before expected client command: ${JSON.stringify(step.raw)}`);
         }
+        const receivedLine = decoded.slice(0, crlfIndex + 2);
+        const lineByteLen = stringToBytes(receivedLine).length;
+        clientBuffer = clientBuffer.slice(lineByteLen);
+
+        const normReceived = receivedLine.replace(/^A\d{4}/, 'TAG');
+        const normExpected = step.raw.replace(/^A\d{4}/, 'TAG');
+        expect(normReceived).toBe(normExpected);
       }
     }
   })();
@@ -203,7 +204,10 @@ describe('IMAP Client transcripts and state machine', () => {
     await runTranscriptSession(steps, async client => {
       await client.append('Drafts', stringToBytes('Subject: hi'), ['\\Draft']);
       const res = await client.uidExpunge('42');
-      expect(res.ok).toBe(false);
+      expect(res).toEqual({
+        ok: false,
+        reason: { kind: 'no', text: 'UID EXPUNGE needs UIDPLUS, which this server lacks' },
+      });
     });
   });
 
@@ -484,10 +488,10 @@ describe('IMAP Client transcripts and state machine', () => {
     const steps = parseTranscript('reply-no.txt');
     await runTranscriptSession(steps, async client => {
       const res = await client.select('NonExistentMailbox');
-      expect(res.ok).toBe(false);
-      if (!res.ok && res.reason.kind === 'no') {
-        expect(res.reason.text).toContain('Mailbox does not exist');
-      }
+      expect(res).toEqual({
+        ok: false,
+        reason: { kind: 'no', text: 'Mailbox does not exist.' },
+      });
     });
   });
 
@@ -495,10 +499,10 @@ describe('IMAP Client transcripts and state machine', () => {
     const steps = parseTranscript('midcommand-bye.txt');
     await runTranscriptSession(steps, async client => {
       const res = await client.noop();
-      expect(res.ok).toBe(false);
-      if (!res.ok && res.reason.kind === 'bye') {
-        expect(res.reason.text).toContain('Server shutting down');
-      }
+      expect(res).toEqual({
+        ok: false,
+        reason: { kind: 'bye', text: 'Server shutting down for scheduled maintenance.' },
+      });
     });
   });
 
@@ -847,13 +851,36 @@ describe('IMAP Client transcripts and state machine', () => {
     pair.close();
   });
 
+  it('refuses LOGIN without sending credentials when AUTH=PLAIN is absent and LOGINDISABLED is set', async () => {
+    const pair = createTestDuplexPair();
+    const clientWrites: string[] = [];
+    const client = createImapClient({
+      read: pair.client.read,
+      write: async bytes => {
+        clientWrites.push(new TextDecoder().decode(bytes));
+        await pair.client.write(bytes);
+      },
+    });
+    await pair.server.write(
+      stringToBytes('* OK [CAPABILITY IMAP4rev1 LOGINDISABLED] Server ready.\r\n'),
+    );
+
+    const auth = await client.authenticate('user@example.com', 'secretpassword');
+    expect(auth).toEqual({
+      ok: false,
+      reason: {
+        kind: 'unsupported',
+        detail: 'Server does not support AUTH=PLAIN and LOGIN is disabled',
+      },
+    });
+    expect(clientWrites).toEqual([]);
+    pair.close();
+  });
+
   it('IDLE delivers untagged EXISTS/FETCH, and a queued NOOP runs only after done()', async () => {
     const steps = parseTranscript('idle-exists-done.txt');
     const receivedUntagged: ImapUntagged[] = [];
-    let releaseDone: (() => void) | undefined;
-    const sawUntagged = new Promise<void>(resolve => {
-      releaseDone = resolve;
-    });
+    const { promise: sawUntagged, resolve: releaseDone } = Promise.withResolvers<void>();
 
     await runTranscriptSession(
       steps,
@@ -874,10 +901,47 @@ describe('IMAP Client transcripts and state machine', () => {
       {
         onUntagged: untagged => {
           receivedUntagged.push(untagged);
-          if (receivedUntagged.length >= 2) releaseDone?.();
+          if (receivedUntagged.length >= 2) releaseDone();
         },
       },
     );
+  });
+
+  it('IDLE waits for the continuation response before writing DONE when done() is called early', async () => {
+    const pair = createTestDuplexPair();
+    const decoder = new TextDecoder();
+    const events: string[] = [];
+    const idleSent = Promise.withResolvers<void>();
+    const client = createImapClient({
+      read: pair.client.read,
+      write: async bytes => {
+        const text = decoder.decode(bytes);
+        events.push(`C:${text}`);
+        await pair.client.write(bytes);
+        if (text === 'A0001 IDLE\r\n') idleSent.resolve();
+      },
+    });
+
+    await pair.server.write(stringToBytes('* OK [CAPABILITY IMAP4rev1 IDLE] Server ready.\r\n'));
+    await client.greeting();
+
+    const idle = client.idle();
+    await idleSent.promise;
+    const donePromise = idle.done();
+
+    // Flush microtasks; DONE must not have been written before '+' arrives.
+    await Promise.resolve();
+    expect(events).toEqual(['C:A0001 IDLE\r\n']);
+
+    events.push('S:+ idling\r\n');
+    await pair.server.write(stringToBytes('+ idling\r\n'));
+    expect(decoder.decode((await pair.server.read()) ?? new Uint8Array())).toBe('A0001 IDLE\r\n');
+    expect(decoder.decode((await pair.server.read()) ?? new Uint8Array())).toBe('DONE\r\n');
+
+    await pair.server.write(stringToBytes('A0001 OK IDLE terminated\r\n'));
+    expect(await donePromise).toEqual({ ok: true, value: undefined });
+    expect(events).toEqual(['C:A0001 IDLE\r\n', 'S:+ idling\r\n', 'C:DONE\r\n']);
+    pair.close();
   });
 
   it('IDLE BAD leaves the client usable for a following NOOP', async () => {

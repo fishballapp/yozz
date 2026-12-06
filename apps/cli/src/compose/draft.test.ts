@@ -488,7 +488,7 @@ layer(NodeServices.layer)(it => {
         }));
         const edit = yield* run(['draft', '--edit', setAside, '--subject', 'Changed']);
         expect(failureOf(edit.stderr)).toMatchObject({ code: 'DraftSending' });
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('a Conflict names the read that shows everything send would send', () =>

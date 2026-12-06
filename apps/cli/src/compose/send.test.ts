@@ -63,7 +63,7 @@ layer(NodeServices.layer)(it => {
           expect((yield* drafts)[key]).toMatchObject({
             sentMessageId: sent.messageId.slice('mid/'.length),
           });
-          expect((yield* drafts)[key]?.deletedAt).toBeDefined();
+          expect((yield* drafts)[key]?.deletedAt).toBe(0);
           expect((yield* drafts)[key]?.send).toBeUndefined();
 
           const sentList = yield* run(['list', '--query', 'in:sent']);
@@ -219,7 +219,7 @@ layer(NodeServices.layer)(it => {
 
           expect(smtp.commands).toHaveLength(commands);
           expect(smtp.delivered).toHaveLength(1);
-        }),
+        }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('a refusal releases the claim: nothing went out, and the draft sends again', () =>
@@ -307,7 +307,7 @@ layer(NodeServices.layer)(it => {
           replayed: false,
           sentCopy: 'none',
         });
-        expect((yield* drafts)[key]?.deletedAt).toBeDefined();
+        expect((yield* drafts)[key]?.deletedAt).toBe(0);
 
         const again = yield* run(['send', draft.draftId]);
         expect(JSON.parse(again.stdout)).toMatchObject({ replayed: true, sentCopy: 'none' });
@@ -317,6 +317,9 @@ layer(NodeServices.layer)(it => {
 
     it.effect('finishes a send that went out but kept no Sent copy, without SMTP', () =>
       Effect.gen(function* () {
+        // Past the UNIX epoch: releasing a pending claim dates `claimedAt` back to 0.
+        const pinnedNowMs = Temporal.Instant.from('2026-06-15T12:00:00Z').epochMilliseconds;
+        yield* TestClock.setTime(pinnedNowMs);
         const { world, homes, servers, server, smtp, run, drafts } = yield* makeComposeWorld();
         const dropsAppend = makeFakeImapServer({
           username: ADDRESS,
@@ -356,8 +359,8 @@ layer(NodeServices.layer)(it => {
         expect(smtp.commands).toHaveLength(commands);
         expect(smtp.delivered).toHaveLength(1);
         expect(server.folders.get('Sent')?.messages).toHaveLength(1);
-        expect((yield* drafts)[key]?.deletedAt).toBeDefined();
-      }),
+        expect((yield* drafts)[key]?.deletedAt).toBe(pinnedNowMs);
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('refuses a draft a send holds now, and sends nothing', () =>
@@ -443,7 +446,7 @@ layer(NodeServices.layer)(it => {
         const sentBox = server.folders.get('Sent')?.messages ?? [];
         expect(new TextDecoder().decode(sentBox[0]?.raw)).toBe(`${data}\r\n`);
         expect((yield* drafts)[key]?.attachments).toBeUndefined();
-        expect((yield* drafts)[key]?.deletedAt).toBeDefined();
+        expect((yield* drafts)[key]?.deletedAt).toBe(0);
         // Left for collection, which does not run from a send.
         expect(world.files.size).toBe(1);
       }),

@@ -93,7 +93,7 @@ layer(NodeServices.layer)(it => {
           'mid/<m1@stripe.com>',
         ]);
         assert.strictEqual(server.connections(), 3);
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('pages back with the cursor, loading older windows as Older mail does', () =>
@@ -239,100 +239,103 @@ layer(NodeServices.layer)(it => {
     );
 
     it.effect('waits for mail that arrives after it starts, and answers it', () =>
-      TestClock.withLive(
-        Effect.gen(function* () {
-          const { world, homes, server, servers } = yield* makeMailWorld();
-          server.deliver('INBOX', mail(1));
-          const waiting = yield* runCli(['list', '--wait', '10'], {
-            fetch: world.fetch,
-            homes,
-            servers,
-          }).pipe(Effect.forkChild);
-          // Once the inbox is idling, the verification email lands.
-          yield* Effect.sleep('20 millis').pipe(
-            Effect.repeat({ until: () => server.commands.includes('IDLE') }),
-          );
-          server.deliver('INBOX', mail(2, { subject: 'Your code is 4821' }));
+      Effect.gen(function* () {
+        const { world, homes, server, servers } = yield* makeMailWorld();
+        server.deliver('INBOX', mail(1));
+        const waiting = yield* runCli(['list', '--wait', '10'], {
+          fetch: world.fetch,
+          homes,
+          servers,
+        }).pipe(Effect.forkChild);
+        // Once the inbox is idling, advance past the minimum round interval and deliver the mail.
+        yield* Effect.promise(() => server.waitForIdle(1));
+        yield* TestClock.adjust('1 second');
+        server.deliver('INBOX', mail(2, { subject: 'Your code is 4821' }));
 
-          const { exit, stdout, stderr } = yield* Fiber.join(waiting);
-          assert.isTrue(Exit.isSuccess(exit), stderr);
-          expect(JSON.parse(stdout).threads).toMatchObject([
-            { id: 'mid/<m2@stripe.com>', untrusted: { subject: 'Your code is 4821' } },
-          ]);
-        }),
-      ),
+        const { exit, stdout, stderr } = yield* Fiber.join(waiting);
+        assert.isTrue(Exit.isSuccess(exit), stderr);
+        expect(JSON.parse(stdout).threads).toMatchObject([
+          { id: 'mid/<m2@stripe.com>', untrusted: { subject: 'Your code is 4821' } },
+        ]);
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('fails WaitTimedOut when nothing arrives in time', () =>
-      TestClock.withLive(
-        Effect.gen(function* () {
-          const { world, homes, server, servers } = yield* makeMailWorld();
-          server.deliver('INBOX', mail(1));
-          const { exit, stdout, stderr } = yield* runCli(['list', '--wait', '1'], {
-            fetch: world.fetch,
-            homes,
-            servers,
-          });
-          assert.isTrue(Exit.isFailure(exit));
-          assert.strictEqual(stdout, '');
-          expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
-          // It idled, and at the deadline the connection was ended rather than signed out behind
-          // a DONE a silent server might never answer.
-          expect(server.commands).toContain('IDLE');
-          expect(server.commands).not.toContain('LOGOUT');
-        }),
-      ),
+      Effect.gen(function* () {
+        const { world, homes, server, servers } = yield* makeMailWorld();
+        server.deliver('INBOX', mail(1));
+        const waiting = yield* runCli(['list', '--wait', '1'], {
+          fetch: world.fetch,
+          homes,
+          servers,
+        }).pipe(Effect.forkChild);
+        yield* Effect.promise(() => server.waitForIdle(1));
+        yield* TestClock.adjust('1 second');
+
+        const { exit, stdout, stderr } = yield* Fiber.join(waiting);
+        assert.isTrue(Exit.isFailure(exit));
+        assert.strictEqual(stdout, '');
+        expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
+        // It idled, and at the deadline the connection was ended rather than signed out behind
+        // a DONE a silent server might never answer.
+        expect(server.commands).toContain('IDLE');
+        expect(server.commands).not.toContain('LOGOUT');
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
-    it.effect(
-      'waits on IDLE with an empty inbox, rather than syncing in a loop',
-      () =>
-        TestClock.withLive(
-          Effect.gen(function* () {
-            const { world, homes, server, servers } = yield* makeMailWorld();
-            // Inbox zero: the only message so far was archived, so UIDNEXT is past every uid here.
-            const uid = server.deliver('INBOX', mail(1));
-            const inbox = server.folders.get('INBOX');
-            if (inbox === undefined) throw new Error('no inbox');
-            inbox.messages = inbox.messages.filter(message => message.uid !== uid);
+    it.effect('waits on IDLE with an empty inbox, rather than syncing in a loop', () =>
+      Effect.gen(function* () {
+        const { world, homes, server, servers } = yield* makeMailWorld();
+        // Inbox zero: the only message so far was archived, so UIDNEXT is past every uid here.
+        const uid = server.deliver('INBOX', mail(1));
+        const inbox = server.folders.get('INBOX');
+        if (inbox === undefined) throw new Error('no inbox');
+        inbox.messages = inbox.messages.filter(message => message.uid !== uid);
 
-            const { stderr } = yield* runCli(['list', '--wait', '2'], {
-              fetch: world.fetch,
-              homes,
-              servers,
-            });
-            expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
-            // The look before the IDLE and the one after it ends: no more.
-            expect(
-              server.commands.filter(command => command === 'SELECT "INBOX"').length,
-            ).toBeLessThanOrEqual(2);
-          }),
-        ),
-      15_000,
+        const waiting = yield* runCli(['list', '--wait', '2'], {
+          fetch: world.fetch,
+          homes,
+          servers,
+        }).pipe(Effect.forkChild);
+        yield* Effect.promise(() => server.waitForIdle(1));
+        yield* TestClock.adjust('2 seconds');
+
+        const { stderr } = yield* Fiber.join(waiting);
+        expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
+        expect(server.commands.filter(command => command === 'SELECT "INBOX"')).toHaveLength(1);
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
-    it.effect(
-      'ends a wait whose time runs out while the inbox is being selected',
-      () =>
-        TestClock.withLive(
-          Effect.gen(function* () {
-            const { world, homes } = yield* makeMailWorld();
-            const slow = makeFakeImapServer({
-              username: ADDRESS,
-              password: 'secret',
-              // The SELECT before IDLE answers after the wait is over.
-              quirks: { selectDelayMs: (name, nth) => (name === 'INBOX' && nth === 1 ? 1_500 : 0) },
-            });
-            const { exit, stderr } = yield* runCli(['list', '--wait', '1'], {
-              fetch: world.fetch,
-              homes,
-              servers: { [IMAP_HOST]: slow },
-            });
-            assert.isTrue(Exit.isFailure(exit));
-            expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
-          }),
-        ),
-      15_000,
+    it.effect('ends a wait whose time runs out while the inbox is being selected', () =>
+      Effect.gen(function* () {
+        const { world, homes } = yield* makeMailWorld();
+        const selectEntered = Promise.withResolvers<void>();
+        const releaseSelect = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => releaseSelect.resolve()));
+        const slow = makeFakeImapServer({
+          username: ADDRESS,
+          password: 'secret',
+          // Hold the SELECT before IDLE until after the wait deadline expires.
+          quirks: {
+            onSelect: async (name, nth) => {
+              if (name !== 'INBOX' || nth !== 1) return;
+              selectEntered.resolve();
+              await releaseSelect.promise;
+            },
+          },
+        });
+        const waiting = yield* runCli(['list', '--wait', '1'], {
+          fetch: world.fetch,
+          homes,
+          servers: { [IMAP_HOST]: slow },
+        }).pipe(Effect.forkChild);
+        yield* Effect.promise(() => selectEntered.promise);
+        yield* TestClock.adjust('1 second');
+
+        const { exit, stderr } = yield* Fiber.join(waiting);
+        assert.isTrue(Exit.isFailure(exit));
+        expect(failureOf(stderr)).toMatchObject({ code: 'WaitTimedOut' });
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('caps every mail field, so one long subject cannot swallow the answer', () =>
@@ -427,7 +430,7 @@ layer(NodeServices.layer)(it => {
             message: `${SECOND}: ${SECOND_HOST} rejected the username or password`,
           },
         ]);
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect('survives a connection dropped mid-search, on a fresh one', () =>

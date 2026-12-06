@@ -259,7 +259,7 @@ describe('Vault unlock and session orchestration', () => {
     expect(session.email).toBe('alice@example.com');
     expect(session.mode).toBe('password');
     expect(session.isNewVault).toBe(true);
-    expect(session.wrappedDek).toBeTypeOf('string');
+    expect(session.wrappedDek.length).toBeGreaterThan(0);
     // Credential and mode are finalised in one call carrying `authValue`; `/api/auth/set-password` is not mounted.
     expect(alice.finalizePasswordUnlock).toHaveBeenCalledTimes(1);
     const [sent] = vi.mocked(alice.finalizePasswordUnlock).mock.calls[0] ?? [];
@@ -734,7 +734,7 @@ describe('Vault unlock and session orchestration', () => {
         );
         await expect(
           loginWithPassword({ email: ALICE.email, password: 'password123456', api, idbFactory }),
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ name: 'VaultError', code: 'unreadable' });
         pw.store.close();
         reopened.store.close();
       });

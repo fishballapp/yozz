@@ -83,7 +83,9 @@ describe('Stage 1 — Wire tables', () => {
 
     const decoded = decodeHandshakeMessage(hrrBytes!);
     expect(decoded.ok).toBe(true);
-    if (!decoded.ok || decoded.value.kind !== 'server_hello') return;
+    if (!decoded.ok) return;
+    expect(decoded.value.kind).toBe('server_hello');
+    if (decoded.value.kind !== 'server_hello') return;
 
     expect(decoded.value.random).toEqual(HRR_MAGIC_RANDOM);
     expect(HRR_MAGIC_RANDOM[0]).toBe(0xcf);

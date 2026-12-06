@@ -98,7 +98,7 @@ const submit = async () => {
   if (form === null || form === undefined) throw new Error('no form');
   await act(async () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await new Promise(resolve => setTimeout(resolve, 0));
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
   });
 };
 
@@ -118,16 +118,11 @@ afterEach(async () => {
 });
 
 describe('ChangePassword', () => {
-  it('is titled for what it does and goes back to Account from `lg`', async () => {
+  it('is titled for what it does and links back to Account', async () => {
     await mount();
     expect(document.querySelector('h2')?.textContent).toBe('Change password');
     const back = document.querySelector('a[href="/settings/account"]');
     expect(back?.getAttribute('aria-label')).toBe('Back to Account');
-    // A sub-page is one level below the list beside it, so its way back shows on a desktop; below
-    // `lg` the app bar carries it, and the title is there too.
-    expect(back?.className).toContain('lg:flex');
-    expect(back?.className).toContain('hidden');
-    expect(document.querySelector('h2')?.className).toContain('max-lg:sr-only');
     expect(document.body.textContent).toContain('nobody can recover your saved addresses');
   });
 

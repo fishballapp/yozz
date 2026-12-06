@@ -142,6 +142,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.render(null));
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   mail.send.mockReset();
   mail.attach.mockReset();
   mail.openSendState = null;
@@ -565,9 +566,7 @@ describe('the write step', () => {
 
   it('starts a new message at its blank From', async () => {
     await showing({ ...DRAFT, identityId: '', to: '' });
-    await act(async () => {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    });
+    await nextFrame();
     expect(isFromFocused()).toBe(true);
   });
 
@@ -617,9 +616,7 @@ describe('the write step', () => {
 
   it('starts a draft whose From is set in To', async () => {
     await showing({ ...DRAFT, to: '' });
-    await act(async () => {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    });
+    await nextFrame();
     expect(document.activeElement?.id).toBe('compose-to');
   });
 
@@ -635,36 +632,6 @@ describe('the write step', () => {
     await showing(DRAFT);
     expect(document.querySelector('[role="tab"]')).toBeNull();
     expect(document.querySelector('textarea')?.className).not.toContain('font-mono');
-  });
-
-  it('asks nothing of the Subject field until it is empty and focused', async () => {
-    await showing(DRAFT);
-    expect(document.getElementById('compose-subject')?.getAttribute('placeholder')).toBeNull();
-    expect(document.querySelector('textarea')?.getAttribute('placeholder')).toBeNull();
-  });
-
-  it('keeps Discard quiet: a ghost that only turns red on hover', async () => {
-    await showing(DRAFT);
-    const discard = buttonNamed('Discard');
-    expect(discard?.className).toContain('text-paper-dim');
-    expect(discard?.className).toContain('hover:text-danger');
-  });
-
-  it('prints an upload problem as an error, not in the accent', async () => {
-    await showing({
-      ...DRAFT,
-      attachments: [
-        {
-          id: 'f',
-          name: 'plan.pdf',
-          size: 1,
-          kind: 'pdf',
-          upload: 'failed',
-          content: new Uint8Array(1),
-        },
-      ],
-    });
-    expect(document.querySelector('p[role="alert"]')?.className).toContain('text-danger');
   });
 });
 

@@ -1,5 +1,5 @@
 import { COOKIE_CONSENT_KEY, setConsent } from '@internal/cookie-consent';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { capture, syncPostHogWithConsent } from './posthog';
 
 const posthog = {
@@ -14,13 +14,20 @@ beforeEach(() => {
   vi.resetAllMocks();
   storage.clear();
   // A fresh EventTarget per test, so no consent listener outlives its test.
-  globalThis.window = Object.assign(new EventTarget(), {
-    posthog,
-    localStorage: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => storage.set(key, value),
-    },
-  }) as unknown as Window & typeof globalThis;
+  vi.stubGlobal(
+    'window',
+    Object.assign(new EventTarget(), {
+      posthog,
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('capture', () => {

@@ -242,11 +242,15 @@ describe('the secret ladder, end to end', () => {
   // Coercion would hand back plausible key material of the wrong size.
   it('fails closed on a length or label that is not one', async () => {
     const secret = new Uint8Array(32);
-    await expect(hkdfExpandLabel(SUITE, secret, 'key', new Uint8Array(0), 16.5)).rejects.toThrow();
+    await expect(hkdfExpandLabel(SUITE, secret, 'key', new Uint8Array(0), 16.5)).rejects.toThrow(
+      /HKDF-Expand cannot produce 16\.5 octets/,
+    );
     await expect(
       hkdfExpandLabel(SUITE, secret, 'key', new Uint8Array(0), Number.NaN),
-    ).rejects.toThrow();
-    await expect(hkdfExpandLabel(SUITE, secret, '', new Uint8Array(0), 16)).rejects.toThrow();
+    ).rejects.toThrow(/HKDF-Expand cannot produce NaN octets/);
+    await expect(hkdfExpandLabel(SUITE, secret, '', new Uint8Array(0), 16)).rejects.toThrow(
+      /HkdfLabel label must be 7\.\.255 octets/,
+    );
   });
 
   /** RFC 9846 §7.5, and the only caller that reaches `hkdfExpand`'s multi-block loop. BoGo proves the output (`ExportKeyingMaterial-TLS-TLS13`, 1024 octets). */
@@ -315,7 +319,7 @@ describe('the secret ladder, end to end', () => {
     it('refuses a length HKDF cannot produce', async () => {
       await expect(
         exportKeyingMaterial(SUITE, SECRET, 'label', CONTEXT, 255 * 32 + 1),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/HKDF-Expand cannot produce 8161 octets/);
     });
   });
 

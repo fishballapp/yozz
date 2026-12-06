@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fullDate } from '../../ui/time';
 import { type AccountCliKey, listCliKeys, revokeCliKey } from '../../vault/cli-keys';
 import type { UnlockedVaultSession } from '../../vault/unlock';
 import { CliKeysSection } from './CliKeys';
@@ -47,7 +48,7 @@ const KEY: AccountCliKey = {
   name: 'jasons-mbp',
   publicKey: 'unused',
   pairingCode: 'K7Q2-M9XD',
-  createdAt: Temporal.Instant.from('2026-10-30T00:00:00Z').epochMilliseconds,
+  createdAt: Temporal.Instant.from('2026-10-30T12:00:00Z').epochMilliseconds,
   lastUsedAt: null,
 };
 
@@ -81,7 +82,7 @@ const click = async (label: string) => {
   if (found === undefined) throw new Error(`no "${label}" button`);
   await act(async () => {
     found.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
   });
 };
 
@@ -109,20 +110,21 @@ describe('CliKeysSection', () => {
   });
 
   it('lists each key by name, with the code its terminal showed, when it was added and last used', async () => {
+    const lastUsedAt = Temporal.Instant.from('2026-10-31T12:00:00Z').epochMilliseconds;
     vi.mocked(listCliKeys).mockResolvedValue([
       KEY,
       {
         ...KEY,
-        keyId: crypto.randomUUID(),
+        keyId: '1f8fad5b-d9cb-469f-a165-70867728950e',
         name: 'ci',
-        lastUsedAt: Temporal.Instant.from('2026-10-31T00:00:00Z').epochMilliseconds,
+        lastUsedAt,
       },
     ]);
     await mount();
     const rows = [...document.querySelectorAll('li')].map(row => row.textContent);
     expect(rows).toEqual([
-      'jasons-mbpK7Q2-M9XD · Added 30 Oct 2026 · Never usedRevoke',
-      'ciK7Q2-M9XD · Added 30 Oct 2026 · Last used 31 Oct 2026Revoke',
+      `jasons-mbpK7Q2-M9XD · Added ${fullDate(KEY.createdAt)} · Never usedRevoke`,
+      `ciK7Q2-M9XD · Added ${fullDate(KEY.createdAt)} · Last used ${fullDate(lastUsedAt)}Revoke`,
     ]);
     expect(text()).not.toContain('No CLI keys yet');
   });

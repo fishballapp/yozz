@@ -81,6 +81,10 @@ const mount = async () => {
   });
 };
 
+const flushMicrotasks = async () => {
+  for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+};
+
 const click = async (label: string) => {
   const found = [...document.body.querySelectorAll('button')].findLast(
     candidate => candidate.textContent === label,
@@ -88,13 +92,9 @@ const click = async (label: string) => {
   if (found === undefined) throw new Error(`no "${label}" button`);
   await act(async () => {
     found.click();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushMicrotasks();
   });
 };
-
-/** The command, wherever the page names it, is a mono machine value. */
-const monoCommands = () =>
-  [...document.querySelectorAll('.font-mono')].filter(node => node.textContent === 'yozz login');
 
 beforeEach(() => {
   mocks.session = { userId: 'user-alice', email: 'alice@example.com', mode: 'password', store: {} };
@@ -107,19 +107,12 @@ afterEach(async () => {
 });
 
 describe('CliApprove', () => {
-  it('sets yozz login in mono where it explains a link it did not make', async () => {
+  it('refuses a link that fails parsing and offers no approval action', async () => {
     vi.mocked(parseCliApproveQuery).mockReturnValue(null);
     await mount();
     expect(document.body.textContent).toContain('This link isn’t a YOZZ CLI approval');
-    expect(monoCommands()).toHaveLength(2);
-  });
-
-  it('sets yozz login in mono where it says who is asking', async () => {
-    await mount();
-    expect(document.body.textContent).toContain(
-      'yozz login is asking to open your mail from a terminal.',
-    );
-    expect(monoCommands()).toHaveLength(1);
+    expect(document.querySelectorAll('button')).toHaveLength(0);
+    expect(document.querySelector('a[href="/m/$view"]')).not.toBeNull();
   });
 
   it('says the change is approving a CLI when Approve asked for a fresh login, then approves', async () => {

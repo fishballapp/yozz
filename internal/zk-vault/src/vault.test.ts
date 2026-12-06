@@ -307,17 +307,19 @@ describe('a local key', () => {
         vault.localKey('yozz-cli-cache'),
         bytes.subarray(12),
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: 'OperationError' });
   });
 
   it("is another vault's own, and never leaves WebCrypto", async () => {
     const cached = await seal(vault.localKey('yozz-cli-cache'), 'a cached summary');
     const another = await createVault(keys);
 
-    await expect(open(another.vault.localKey('yozz-cli-cache'), cached)).rejects.toThrow();
+    await expect(open(another.vault.localKey('yozz-cli-cache'), cached)).rejects.toMatchObject({
+      name: 'OperationError',
+    });
     await expect(
       crypto.subtle.exportKey('raw', vault.localKey('yozz-cli-cache')),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ name: 'InvalidAccessError' });
   });
 });
 

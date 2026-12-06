@@ -1,5 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { COOKIE_CONSENT_KEY, getConsent, onConsentChange, setConsent } from './consent';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COOKIE_CONSENT_CHANGE_EVENT,
+  COOKIE_CONSENT_KEY,
+  getConsent,
+  onConsentChange,
+  setConsent,
+} from './consent';
 
 class MemoryStorage implements Storage {
   private store = new Map<string, string>();
@@ -10,7 +16,7 @@ class MemoryStorage implements Storage {
     this.store.clear();
   }
   getItem(key: string) {
-    return this.store.has(key) ? this.store.get(key)! : null;
+    return this.store.get(key) ?? null;
   }
   key(index: number) {
     return Array.from(this.store.keys())[index] ?? null;
@@ -25,39 +31,20 @@ class MemoryStorage implements Storage {
 
 describe('consent store', () => {
   let memoryStorage: MemoryStorage;
-  let mockWindow: Record<string, unknown>;
+  let stubWindow: EventTarget & { localStorage: Storage };
 
   beforeEach(() => {
     memoryStorage = new MemoryStorage();
-    const listeners: Record<string, EventListenerOrEventListenerObject[]> = {};
-
-    mockWindow = {
+    stubWindow = Object.assign(new EventTarget(), {
       get localStorage() {
         return memoryStorage;
       },
-      addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
-        listeners[type] = listeners[type] || [];
-        listeners[type].push(listener);
-      },
-      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
-        if (!listeners[type]) return;
-        listeners[type] = listeners[type].filter(l => l !== listener);
-      },
-      dispatchEvent: (event: Event) => {
-        const list = listeners[event.type] || [];
-        for (const l of list) {
-          if (typeof l === 'function') {
-            l(event);
-          } else if (l && typeof l.handleEvent === 'function') {
-            l.handleEvent(event);
-          }
-        }
-        return true;
-      },
-    };
+    });
+    vi.stubGlobal('window', stubWindow);
+  });
 
-    (globalThis as unknown as { window: unknown }).window = mockWindow;
-    (globalThis as unknown as { localStorage: unknown }).localStorage = memoryStorage;
+  afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -81,14 +68,10 @@ describe('consent store', () => {
   });
 
   it('returns null for invalid stored values', () => {
-    memoryStorage.setItem(COOKIE_CONSENT_KEY, 'unknown_value');
-    expect(getConsent()).toBeNull();
-
-    memoryStorage.setItem(COOKIE_CONSENT_KEY, '');
-    expect(getConsent()).toBeNull();
-
-    memoryStorage.setItem(COOKIE_CONSENT_KEY, 'TRUE');
-    expect(getConsent()).toBeNull();
+    for (const invalid of ['unknown_value', '', 'TRUE']) {
+      memoryStorage.setItem(COOKIE_CONSENT_KEY, invalid);
+      expect(getConsent()).toBeNull();
+    }
   });
 
   it('fires change event and unsubscribes properly', () => {
@@ -108,28 +91,56 @@ describe('consent store', () => {
     expect(callback).toHaveBeenCalledTimes(2);
   });
 
-  it('handles storage that throws without crashing and returns null', () => {
+  it('ignores change events with invalid detail payloads', () => {
+    const callback = vi.fn();
+    onConsentChange(callback);
+
+    stubWindow.dispatchEvent(new CustomEvent(COOKIE_CONSENT_CHANGE_EVENT, { detail: 'maybe' }));
+    stubWindow.dispatchEvent(new CustomEvent(COOKIE_CONSENT_CHANGE_EVENT, { detail: null }));
+
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it('still notifies listeners and does not throw when storage read/write throws', () => {
+    const callback = vi.fn();
+    onConsentChange(callback);
+
     vi.spyOn(memoryStorage, 'getItem').mockImplementation(() => {
       throw new Error('SecurityError: The operation is insecure.');
     });
-
     expect(getConsent()).toBeNull();
 
     vi.spyOn(memoryStorage, 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError');
     });
-
     expect(() => setConsent('granted')).not.toThrow();
+    expect(callback).toHaveBeenCalledExactlyOnceWith('granted');
   });
 
-  it('handles window.localStorage getter throwing without crashing', () => {
-    Object.defineProperty(mockWindow, 'localStorage', {
+  it('still notifies listeners and does not throw when window.localStorage getter throws', () => {
+    const callback = vi.fn();
+    onConsentChange(callback);
+
+    Object.defineProperty(stubWindow, 'localStorage', {
       get() {
         throw new Error('SecurityError: Storage access is denied');
       },
     });
 
     expect(getConsent()).toBeNull();
+    expect(() => setConsent('denied')).not.toThrow();
+    expect(callback).toHaveBeenCalledExactlyOnceWith('denied');
+  });
+
+  it('degrades to null and no-ops when window is undefined (SSR)', () => {
+    vi.stubGlobal('window', undefined);
+
+    const callback = vi.fn();
+    const unsubscribe = onConsentChange(callback);
+
+    expect(getConsent()).toBeNull();
     expect(() => setConsent('granted')).not.toThrow();
+    expect(() => unsubscribe()).not.toThrow();
+    expect(callback).not.toHaveBeenCalled();
   });
 });

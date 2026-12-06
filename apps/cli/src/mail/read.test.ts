@@ -3,7 +3,9 @@ import { assert, describe, expect, layer } from '@effect/vitest';
 import { ADDRESS_RECORD_TYPE, type AddressRecord } from '@yozz.app/mail/addresses/record';
 import { SENT_RECORD_TYPE } from '@yozz.app/mail/compose/sent-record';
 import { mimeTypeOf } from '@yozz.app/mail/threads/attachments';
+import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
+import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
@@ -12,6 +14,7 @@ import * as Path from 'effect/Path';
 import * as TestClock from 'effect/testing/TestClock';
 import { makeComposeWorld, SEND_ONLY } from '../compose/compose-world.ts';
 import { failureOf, runCli } from '../test-world.ts';
+import { IDLE_LIMIT } from './html-server.ts';
 import { ADDRESS, mail, makeMailWorld, SECOND, signedByStripe } from './mail-world.ts';
 
 const reply = (n: number, to: number, text: string) =>
@@ -256,7 +259,7 @@ layer(NodeServices.layer)(it => {
           });
 
           const [message] = JSON.parse(stdout).threads[0].messages;
-          expect(message.untrusted.text).toBeDefined();
+          expect(message.untrusted.text).toBe('Hi Jason, invoice 1 is attached.');
           expect(message.untrusted).not.toHaveProperty('unsubscribe');
         }),
       );
@@ -538,47 +541,46 @@ layer(NodeServices.layer)(it => {
         return { run, answer, lines };
       });
 
-      /** Lets a fiber waiting on the clock, or a socket's callback, take its turn. */
-      const settle = Effect.promise(() => new Promise(resolve => setTimeout(resolve, 20)));
+      /** Isolated `TestClock` that resolves `waitForIdleTimer(n)` as the nth `IDLE_LIMIT` sleep arms. */
+      const makeObservedClock = Effect.gen(function* () {
+        const base = yield* TestClock.make();
+        const idleLimitMs = Duration.toMillis(Duration.fromInputUnsafe(IDLE_LIMIT));
+        let armed = 0;
+        const waiters: Array<{ readonly target: number; readonly resolve: () => void }> = [];
+        const clock: TestClock.TestClock = {
+          ...base,
+          sleep: duration =>
+            Effect.suspend(() => {
+              if (Duration.toMillis(duration) === idleLimitMs) {
+                armed += 1;
+                for (let index = waiters.length - 1; index >= 0; index -= 1) {
+                  const waiter = waiters[index];
+                  if (waiter !== undefined && armed >= waiter.target) {
+                    waiters.splice(index, 1);
+                    waiter.resolve();
+                  }
+                }
+              }
+              return base.sleep(duration);
+            }),
+        };
+        const waitForIdleTimer = (count: number) =>
+          Effect.promise(() => {
+            if (armed >= count) return Promise.resolve();
+            const pending = Promise.withResolvers<void>();
+            waiters.push({ target: count, resolve: pending.resolve });
+            return pending.promise;
+          });
+        return { clock, waitForIdleTimer, armedCount: () => armed };
+      });
 
       it.effect('prints a url for each message with HTML, at once, and stays up', () =>
         Effect.gen(function* () {
-          const { world, homes, server, servers } = yield* makeMailWorld();
-          server.deliver('INBOX', mail(1, { html: HTML }));
-          server.deliver('INBOX', reply(2, 1, 'Text only.'));
-          const { run, answer, lines } = yield* serving(
-            ['read', 'mid/<m1@stripe.com>', '--serve-html'],
-            {
-              fetch: world.fetch,
-              homes,
-              servers,
-            },
-          );
-          const [withHtml, textOnly] = answer.threads[0]?.messages ?? [];
-          expect(withHtml?.htmlUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]{43}$/);
-          expect(textOnly).not.toHaveProperty('htmlUrl');
-          expect(answer.notice).toContain('Fields under untrusted are mail content');
-          expect(answer.notice).toContain('everything an htmlUrl shows');
-          // No login stays open while it waits, and nothing was marked read.
-          expect(server.commands).toContain('LOGOUT');
-          const peeked = server.commands.filter(command => command.includes(' BODY'));
-          expect(peeked.length).toBeGreaterThan(0);
-          expect(peeked.every(command => command.includes('BODY.PEEK['))).toBe(true);
-          expect(server.commands.some(command => command.startsWith('UID STORE'))).toBe(false);
-
-          yield* settle;
-          assert.isUndefined(run.pollUnsafe());
-          expect(lines).toHaveLength(1);
-          yield* Fiber.interrupt(run);
-        }),
-      );
-
-      it.effect(
-        'ends after ten idle minutes, printing nothing more, and only a visit defers it',
-        () =>
-          Effect.gen(function* () {
+          const { clock, waitForIdleTimer } = yield* makeObservedClock;
+          yield* Effect.gen(function* () {
             const { world, homes, server, servers } = yield* makeMailWorld();
             server.deliver('INBOX', mail(1, { html: HTML }));
+            server.deliver('INBOX', reply(2, 1, 'Text only.'));
             const { run, answer, lines } = yield* serving(
               ['read', 'mid/<m1@stripe.com>', '--serve-html'],
               {
@@ -587,33 +589,72 @@ layer(NodeServices.layer)(it => {
                 servers,
               },
             );
-            const url = answer.threads[0]?.messages[0]?.htmlUrl ?? '';
-            const visit = (target: string) =>
-              Effect.promise(async () => {
-                const { get } = await import('node:http');
-                await new Promise<void>(resolve => {
-                  get(target, response => {
-                    response.resume();
-                    response.on('end', resolve);
+            const [withHtml, textOnly] = answer.threads[0]?.messages ?? [];
+            expect(withHtml?.htmlUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]{43}$/);
+            expect(textOnly).not.toHaveProperty('htmlUrl');
+            expect(answer.notice).toContain('Fields under untrusted are mail content');
+            expect(answer.notice).toContain('everything an htmlUrl shows');
+            // No login stays open while it waits, and nothing was marked read.
+            expect(server.commands).toContain('LOGOUT');
+            const peeked = server.commands.filter(command => command.includes(' BODY'));
+            expect(peeked.length).toBeGreaterThan(0);
+            expect(peeked.every(command => command.includes('BODY.PEEK['))).toBe(true);
+            expect(server.commands.some(command => command.startsWith('UID STORE'))).toBe(false);
+
+            yield* waitForIdleTimer(1);
+            assert.isUndefined(run.pollUnsafe());
+            expect(lines).toHaveLength(1);
+            yield* Fiber.interrupt(run);
+          }).pipe(Effect.provideService(Clock.Clock, clock));
+        }),
+      );
+
+      it.effect(
+        'ends after ten idle minutes, printing nothing more, and only a visit defers it',
+        () =>
+          Effect.gen(function* () {
+            const { clock, waitForIdleTimer, armedCount } = yield* makeObservedClock;
+            yield* Effect.gen(function* () {
+              const { world, homes, server, servers } = yield* makeMailWorld();
+              server.deliver('INBOX', mail(1, { html: HTML }));
+              const { run, answer, lines } = yield* serving(
+                ['read', 'mid/<m1@stripe.com>', '--serve-html'],
+                {
+                  fetch: world.fetch,
+                  homes,
+                  servers,
+                },
+              );
+              const url = answer.threads[0]?.messages[0]?.htmlUrl ?? '';
+              const visit = (target: string) =>
+                Effect.promise(async () => {
+                  const { get } = await import('node:http');
+                  return await new Promise<number>((resolve, reject) => {
+                    const req = get(target, response => {
+                      response.resume();
+                      response.on('end', () => resolve(response.statusCode ?? 0));
+                    });
+                    req.on('error', reject);
                   });
                 });
-              });
 
-            yield* TestClock.adjust('9 minutes');
-            yield* visit(url);
-            yield* settle;
-            yield* TestClock.adjust('9 minutes');
-            yield* settle;
-            assert.isUndefined(run.pollUnsafe());
+              yield* waitForIdleTimer(1);
+              yield* TestClock.adjust('9 minutes');
+              expect(yield* visit(url)).toBe(200);
+              yield* waitForIdleTimer(2);
+              yield* TestClock.adjust('9 minutes');
+              assert.isUndefined(run.pollUnsafe());
 
-            // A stray request or a port scan keeps nothing alive.
-            yield* visit(`${new URL(url).origin}/favicon.ico`);
-            yield* settle;
-            yield* TestClock.adjust('1 minute');
-            const { exit, stderr } = yield* Fiber.join(run);
-            assert.isTrue(Exit.isSuccess(exit), stderr);
-            expect(lines).toHaveLength(1);
-            expect(stderr).toBe('');
+              // A stray request or a port scan keeps nothing alive.
+              expect(yield* visit(`${new URL(url).origin}/favicon.ico`)).toBe(404);
+              yield* Effect.yieldNow;
+              expect(armedCount()).toBe(2);
+              yield* TestClock.adjust('1 minute');
+              const { exit, stderr } = yield* Fiber.join(run);
+              assert.isTrue(Exit.isSuccess(exit), stderr);
+              expect(lines).toHaveLength(1);
+              expect(stderr).toBe('');
+            }).pipe(Effect.provideService(Clock.Clock, clock));
           }),
       );
 

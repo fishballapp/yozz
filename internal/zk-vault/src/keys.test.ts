@@ -136,8 +136,9 @@ describe('deriveAccountKeys', () => {
 
     expect(elsewhere.authValue).toBe(here.authValue);
 
-    const { wrappedDek } = await createVault(here);
-    await expect(openVault(elsewhere, wrappedDek)).resolves.toBeDefined();
+    const { vault, wrappedDek } = await createVault(here);
+    const reopened = await openVault(elsewhere, wrappedDek);
+    expect(await reopened.recordId('a', 'b')).toBe(await vault.recordId('a', 'b'));
   });
 });
 
@@ -150,8 +151,9 @@ describe('derivePasskeyEncKey', () => {
     expect(a.usages).toEqual(['wrapKey', 'unwrapKey']);
     expect(a.extractable).toBe(false);
 
-    const { wrappedDek } = await createVault({ encKey: a });
-    await expect(openVault({ encKey: b }, wrappedDek)).resolves.toBeDefined();
+    const { vault, wrappedDek } = await createVault({ encKey: a });
+    const reopened = await openVault({ encKey: b }, wrappedDek);
+    expect(await reopened.recordId('a', 'b')).toBe(await vault.recordId('a', 'b'));
   });
 
   it('keys by the view, not the buffer it sits in', async () => {
@@ -160,10 +162,9 @@ describe('derivePasskeyEncKey', () => {
     padded.set(prf, 16);
     const view = padded.subarray(16, 48);
 
-    const { wrappedDek } = await createVault({ encKey: await derivePasskeyEncKey(prf) });
-    await expect(
-      openVault({ encKey: await derivePasskeyEncKey(view) }, wrappedDek),
-    ).resolves.toBeDefined();
+    const { vault, wrappedDek } = await createVault({ encKey: await derivePasskeyEncKey(prf) });
+    const reopened = await openVault({ encKey: await derivePasskeyEncKey(view) }, wrappedDek);
+    expect(await reopened.recordId('a', 'b')).toBe(await vault.recordId('a', 'b'));
   });
 
   it('refuses anything but 32 bytes', async () => {

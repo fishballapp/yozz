@@ -267,8 +267,11 @@ const leaveSubmitted = async (
   });
 };
 
-/** Lets held work that was let go run as far as it can. */
-const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 20)));
+/** Lets held work that was let go run as far as it can across microtask turns. */
+const settle = () =>
+  act(async () => {
+    for (let turn = 0; turn < 25; turn += 1) await Promise.resolve();
+  });
 
 const unmounts: (() => Promise<void>)[] = [];
 

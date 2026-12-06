@@ -10,7 +10,10 @@ describe('/enrol search', () => {
     expect(readSearch('https://yozz.app/enrol?reset=true')).toEqual({ reset: true });
   });
 
-  it('reads the signup link as no reset', () => {
+  it('reads the signup link and non-true reset values as no reset', () => {
     expect(readSearch('https://yozz.app/enrol')).toEqual({});
+    expect(readSearch('https://yozz.app/enrol?reset=false')).toEqual({});
+    expect(readSearch('https://yozz.app/enrol?reset=1')).toEqual({});
+    expect(readSearch('https://yozz.app/enrol?reset=yes')).toEqual({});
   });
 });

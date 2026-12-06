@@ -169,22 +169,40 @@ it('a device with an old cache shows the newer list from the vault, never its ow
 });
 
 it('a device with a cache shows it once the vault has not answered for a second', async () => {
-  const { store } = fakeRecordStore();
-  const { store: files } = fakeFileStore();
-  const phone = memoryMailCache();
-  await syncInto(phone, [1]);
-  mocks.caches.set(ADDRESS.address, phone);
-  mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
-  // The address list answers; the snapshots' never does.
-  const silent: RecordStore = {
-    ...store,
-    list: type => (type === CACHE_SNAPSHOT_RECORD_TYPE ? new Promise(() => {}) : store.list(type)),
-  };
+  vi.useFakeTimers();
+  try {
+    const { store } = fakeRecordStore();
+    const { store: files } = fakeFileStore();
+    const phone = memoryMailCache();
+    await syncInto(phone, [1]);
+    mocks.caches.set(ADDRESS.address, phone);
+    mocks.syncMailbox.mockReturnValue(new Promise(() => {}));
+    // The address list answers; the snapshots' never does.
+    const silent: RecordStore = {
+      ...store,
+      list: type =>
+        type === CACHE_SNAPSHOT_RECORD_TYPE ? new Promise(() => {}) : store.list(type),
+    };
 
-  await mount({ store: silent, files });
+    await mount({ store: silent, files });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(subjects()).toEqual([]);
 
-  await vi.waitFor(() => expect(subjects()).toEqual(['Subject 1']), { timeout: 3000 });
-  await vi.waitFor(() => expect(mocks.syncMailbox).toHaveBeenCalledOnce());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(subjects()).toEqual(['Subject 1']);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(mocks.syncMailbox).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('a device holding the snapshot already shows its list without another request or a wait', async () => {
@@ -237,13 +255,15 @@ it('a lock while the snapshot is written leaves no mark of it in the cache', asy
   const { store: files } = fakeFileStore();
   const written = Promise.withResolvers<void>();
   const putting = Promise.withResolvers<void>();
+  const putDone = Promise.withResolvers<void>();
   const slow: RecordStore = {
     ...store,
     put: async input => {
       if (input.type !== CACHE_SNAPSHOT_RECORD_TYPE) return store.put(input);
       putting.resolve();
       await written.promise;
-      return store.put(input);
+      await store.put(input);
+      putDone.resolve();
     },
   };
   mocks.syncMailbox.mockImplementation(async (_run: unknown, cache: MailCache) => {
@@ -261,9 +281,8 @@ it('a lock while the snapshot is written leaves no mark of it in the cache', asy
   for (const unmount of unmounts.splice(0)) await unmount();
   written.resolve();
 
-  await vi.waitFor(async () =>
-    expect(await store.get(CACHE_SNAPSHOT_RECORD_TYPE, ADDRESS.address)).not.toBeNull(),
-  );
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await putDone.promise;
+  expect(await store.get(CACHE_SNAPSHOT_RECORD_TYPE, ADDRESS.address)).not.toBeNull();
+  for (let turn = 0; turn < 15; turn += 1) await Promise.resolve();
   expect(await mocks.caches.get(ADDRESS.address)?.getSnapshotDigest()).toBeNull();
 });

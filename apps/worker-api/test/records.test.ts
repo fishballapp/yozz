@@ -135,7 +135,7 @@ describe('Worker records CRUD and isolation routes', () => {
       await env.DB.prepare(
         'INSERT INTO vault_record (user_id, id, type, ciphertext, updated_at) VALUES (?, ?, ?, ?, ?)',
       )
-        .bind(user.userId, 'blind-draft-1', 'draft', 'b2xk', Date.now())
+        .bind(user.userId, 'blind-draft-1', 'draft', 'b2xk', 1000)
         .run();
       expect(await storedCiphertext(app, user.headers)).toMatchObject({ revision: null });
 
@@ -356,6 +356,49 @@ describe('Worker records CRUD and isolation routes', () => {
     }>();
 
     expect(listBody.records.map(r => r.id)).toEqual(['id-a', 'id-b', 'id-c']);
+    expect(listBody.nextCursor).toBeNull();
+
+    const afterRes = await app.request(
+      'http://localhost/api/v1/vault/records/account?after=id-a',
+      { method: 'GET', headers: user1.headers },
+      env,
+    );
+    expect(afterRes.status).toBe(200);
+    expect((await afterRes.json<{ records: { id: string }[] }>()).records.map(r => r.id)).toEqual([
+      'id-b',
+      'id-c',
+    ]);
+
+    const pagedIds = Array.from(
+      { length: 51 },
+      (_, index) => `page-${String(index).padStart(2, '0')}`,
+    );
+    await env.DB.batch(
+      pagedIds.map(id =>
+        env.DB.prepare(
+          'INSERT INTO vault_record (user_id, id, type, ciphertext, updated_at, revision) VALUES (?, ?, ?, ?, 1000, 1)',
+        ).bind(user1.userId, id, 'draft', 'Y2lwaGVy'),
+      ),
+    );
+    const firstPage = await (
+      await app.request(
+        'http://localhost/api/v1/vault/records/draft',
+        { method: 'GET', headers: user1.headers },
+        env,
+      )
+    ).json<{ records: { id: string }[]; nextCursor: string | null }>();
+    expect(firstPage.records.map(r => r.id)).toEqual(pagedIds.slice(0, 50));
+    expect(firstPage.nextCursor).toBe(pagedIds[49]);
+
+    const secondPage = await (
+      await app.request(
+        `http://localhost/api/v1/vault/records/draft?after=${firstPage.nextCursor}`,
+        { method: 'GET', headers: user1.headers },
+        env,
+      )
+    ).json<{ records: { id: string }[]; nextCursor: string | null }>();
+    expect(secondPage.records.map(r => r.id)).toEqual(pagedIds.slice(50));
+    expect(secondPage.nextCursor).toBeNull();
 
     const listIdentityRes = await app.request(
       'http://localhost/api/v1/vault/records/identity',
@@ -403,6 +446,7 @@ describe('Worker records CRUD and isolation routes', () => {
       env,
     );
 
-    expect([400, 413]).toContain(res.status);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ error: { code: 'PAYLOAD_TOO_LARGE' } });
   });
 });

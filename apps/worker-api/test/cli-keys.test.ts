@@ -14,7 +14,7 @@ import {
   CreateCliKeyResponseSchema,
   ListCliKeysResponseSchema,
 } from '@yozz.app/vault-contract';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
 import { createCliKey } from '../src/db/cli-keys.ts';
@@ -120,8 +120,11 @@ const cliKeyRows = async (userId: string) =>
   (await env.DB.prepare('SELECT id FROM vault_cli_key WHERE user_id = ?').bind(userId).all())
     .results;
 
+const PINNED_NOW = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const PINNED_NOW_MS = PINNED_NOW.epochMilliseconds;
+
 const makeSessionsStale = async (userId: string) => {
-  const twoDaysAgo = Temporal.Instant.fromEpochMilliseconds(Date.now()).subtract({ hours: 48 });
+  const twoDaysAgo = PINNED_NOW.subtract({ hours: 48 });
   await env.DB.prepare('UPDATE session SET createdAt = ? WHERE userId = ?')
     .bind(twoDaysAgo.toString({ fractionalSecondDigits: 3 }), userId)
     .run();
@@ -129,7 +132,13 @@ const makeSessionsStale = async (userId: string) => {
 
 describe('CLI keys', () => {
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(PINNED_NOW_MS);
     await applyMigrations(env.DB);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('opens the vault from the CLI and reads and writes its records', async () => {
@@ -221,17 +230,19 @@ describe('CLI keys', () => {
         keyId,
         name: 'laptop',
         publicKey: cliKey.publicKey,
-        createdAt: expect.any(Number),
+        createdAt: PINNED_NOW_MS,
         lastUsedAt: null,
       },
     ]);
 
+    const usedAtMs = PINNED_NOW.add({ minutes: 5 }).epochMilliseconds;
+    vi.setSystemTime(usedAtMs);
     await request('/api/v1/vault/cli-key', { headers: asCliKey(token, alice.userId) });
 
     const listAfter = ListCliKeysResponseSchema.parse(
       await (await request('/api/v1/vault/cli-keys', { headers: asSession(alice) })).json(),
     );
-    expect(listAfter.keys[0]?.lastUsedAt).toEqual(expect.any(Number));
+    expect(listAfter.keys[0]?.lastUsedAt).toBe(usedAtMs);
   });
 
   it('lists this account’s keys and no one else’s', async () => {
@@ -577,7 +588,7 @@ describe('CLI keys', () => {
       ephemeralPublicKey: twoRow?.ephemeral_public_key,
       wrappedDek: twoRow?.wrapped_dek,
     });
-    expect(twoRow?.last_used_at).toEqual(expect.any(Number));
+    expect(twoRow?.last_used_at).toBe(PINNED_NOW_MS);
     expect((await stored(one.keyId))?.last_used_at).toBeNull();
 
     const first = CliKeyWrapResponseSchema.parse(

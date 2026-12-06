@@ -134,7 +134,9 @@ describe('Stage 3: Handshake message codec', () => {
 
       const decoded = decodeHandshakeMessage(encoded);
       expect(decoded.ok).toBe(true);
-      if (!decoded.ok || decoded.value.kind !== 'client_hello') return;
+      if (!decoded.ok) return;
+      expect(decoded.value.kind).toBe('client_hello');
+      if (decoded.value.kind !== 'client_hello') return;
 
       expect(decoded.value.legacyVersion).toBe(TLS_VERSION.V1_2);
       expect(decoded.value.legacySessionId.length).toBe(32);
@@ -236,10 +238,11 @@ describe('Stage 3: Handshake message codec', () => {
       const encoded = encodeHandshakeMessage(rawSh12);
       const decoded = decodeHandshakeMessage(encoded);
       expect(decoded.ok).toBe(true);
-      if (decoded.ok && decoded.value.kind === 'server_hello') {
-        const suppVersions = decoded.value.extensions.find(e => e.kind === 'supported_versions');
-        expect(suppVersions).toBeUndefined();
-      }
+      if (!decoded.ok) return;
+      expect(decoded.value.kind).toBe('server_hello');
+      if (decoded.value.kind !== 'server_hello') return;
+      const suppVersions = decoded.value.extensions.find(e => e.kind === 'supported_versions');
+      expect(suppVersions).toBeUndefined();
     });
 
     it('rejects duplicate extension types with illegal_parameter', () => {
@@ -830,7 +833,7 @@ describe('production ClientHello version range', () => {
         minVersion: 'TLS 1.3',
         maxVersion: 'TLS 1.2',
       }),
-    ).toThrow();
+    ).toThrow('minVersion TLS 1.3 is above maxVersion TLS 1.2');
   });
 
   it('requires a key share whenever TLS 1.3 is offered', () => {

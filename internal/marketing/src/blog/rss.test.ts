@@ -22,7 +22,7 @@ describe('rfc822Date', () => {
   });
 
   it('refuses a string that is not a calendar day', () => {
-    expect(() => rfc822Date('27 November 2026')).toThrow();
+    expect(() => rfc822Date('27 November 2026')).toThrow(RangeError);
   });
 });
 

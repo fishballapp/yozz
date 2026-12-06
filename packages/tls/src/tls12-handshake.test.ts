@@ -60,6 +60,9 @@ import {
 } from './wire.ts';
 
 const SERVER_NAME = 'mail.example.com';
+const TEST_TIME = Temporal.Instant.from('2026-06-15T12:00:00Z');
+const VALID_FROM = Temporal.Instant.from('2026-01-01T00:00:00Z');
+const VALID_TO = Temporal.Instant.from('2027-01-01T00:00:00Z');
 
 const encodeDerInteger = (bytes: Uint8Array): Uint8Array => {
   let start = 0;
@@ -97,12 +100,19 @@ type IssuedFixture = {
 };
 
 const makeFixture = async (keyPair?: CryptoKeyPair): Promise<IssuedFixture> => {
-  const root = await issueCertificate({ commonName: 'yozz test root', isCa: true });
+  const root = await issueCertificate({
+    commonName: 'yozz test root',
+    isCa: true,
+    notBefore: VALID_FROM,
+    notAfter: VALID_TO,
+  });
   const leaf = await issueCertificate({
     commonName: SERVER_NAME,
     issuer: root,
     dnsNames: [SERVER_NAME],
     extendedKeyUsages: [SERVER_AUTH],
+    notBefore: VALID_FROM,
+    notAfter: VALID_TO,
     keyPair,
   });
   return {
@@ -238,7 +248,7 @@ const runScriptedTls12 = async (
     transport: duplex.client,
     serverName: SERVER_NAME,
     trustAnchors: config.fixture.trustAnchors,
-    validationTime: Temporal.Now.instant(),
+    validationTime: TEST_TIME,
     validator: YOZZ_VALIDATOR,
     ...clientOptions,
   });
@@ -630,7 +640,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
           },
           serverName: SERVER_NAME,
           trustAnchors: fixture.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
           minVersion: 'TLS 1.3',
           maxVersion: 'TLS 1.2',
@@ -666,7 +676,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         transport: duplex.client,
         serverName: SERVER_NAME,
         trustAnchors: fixture.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
 
@@ -947,7 +957,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
           transport: duplex.client,
           serverName: SERVER_NAME,
           trustAnchors: fixture.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
         });
 
@@ -984,7 +994,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
           transport: duplex.client,
           serverName: SERVER_NAME,
           trustAnchors: fixture.trustAnchors,
-          validationTime: Temporal.Now.instant(),
+          validationTime: TEST_TIME,
           validator: YOZZ_VALIDATOR,
         });
 
@@ -1063,7 +1073,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         transport: duplex.client,
         serverName: SERVER_NAME,
         trustAnchors: rsaFixture.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: trackingValidator,
       });
 
@@ -1383,7 +1393,9 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
 
     const withoutEms = await runScriptedTls12({ fixture, omitExtendedMasterSecret: true });
     expect(withoutEms.result.ok).toBe(true);
-    if (withoutEms.result.ok && withoutEms.result.protocolVersion === 'TLS 1.2') {
+    if (!withoutEms.result.ok) return;
+    expect(withoutEms.result.protocolVersion).toBe('TLS 1.2');
+    if (withoutEms.result.protocolVersion === 'TLS 1.2') {
       expect(withoutEms.result.hasExtendedMasterSecret).toBe(false);
     }
   });
@@ -1470,7 +1482,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         transport: duplex.client,
         serverName: SERVER_NAME,
         trustAnchors: fixture.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
         minVersion: 'TLS 1.3',
       });
@@ -1624,7 +1636,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         transport: duplex.client,
         serverName: SERVER_NAME,
         trustAnchors: fixture.trustAnchors,
-        validationTime: Temporal.Now.instant(),
+        validationTime: TEST_TIME,
         validator: YOZZ_VALIDATOR,
       });
 

@@ -8,64 +8,161 @@ import {
   WS_CLOSE_UNSUPPORTED,
 } from '../src/relay/pipe.ts';
 
-/** What the relay writes lands in `received`; what the "mail server" says goes in through `peer`. */
+/** A write `pipeSocket` handed to TCP, held open until the test lets TCP take it. */
+type PendingWrite = {
+  readonly chunk: Uint8Array;
+  readonly accept: () => void;
+};
+
+/** What the relay writes lands in `nextWrite()`; what the "mail server" says goes in through `peer`. */
 const fakeSocket = () => {
-  const toTcp = new TransformStream<Uint8Array, Uint8Array>();
+  const writes: PendingWrite[] = [];
+  const waiters: Array<(write: PendingWrite) => void> = [];
+  const writeSideEnded = Promise.withResolvers<'closed' | 'aborted'>();
+  const toTcp = new WritableStream<Uint8Array>(
+    {
+      write: chunk => {
+        const done = Promise.withResolvers<void>();
+        const entry: PendingWrite = { chunk, accept: () => done.resolve() };
+        const waiter = waiters.shift();
+        if (waiter === undefined) {
+          writes.push(entry);
+        } else {
+          waiter(entry);
+        }
+        return done.promise;
+      },
+      close: () => {
+        writeSideEnded.resolve('closed');
+      },
+      abort: () => {
+        writeSideEnded.resolve('aborted');
+      },
+    },
+    { highWaterMark: 1 },
+  );
   const fromTcp = new TransformStream<Uint8Array, Uint8Array>();
-  let closed = false;
+  let isSocketClosed = false;
   const socket = {
     readable: fromTcp.readable,
-    writable: toTcp.writable,
+    writable: toTcp,
     closed: Promise.resolve(),
     opened: Promise.resolve({}),
     close: async () => {
-      closed = true;
+      isSocketClosed = true;
     },
   } as unknown as Socket;
+  const nextWrite = (): Promise<PendingWrite> => {
+    const queued = writes.shift();
+    if (queued !== undefined) return Promise.resolve(queued);
+    const pending = Promise.withResolvers<PendingWrite>();
+    waiters.push(pending.resolve);
+    return pending.promise;
+  };
+  const takeChunk = async (): Promise<Uint8Array> => {
+    const write = await nextWrite();
+    write.accept();
+    return write.chunk;
+  };
   return {
     socket,
     peer: fromTcp.writable.getWriter(),
-    received: toTcp.readable.getReader(),
-    isClosed: () => closed,
+    nextWrite,
+    takeChunk,
+    writeSideEnded: writeSideEnded.promise,
+    isClosed: () => isSocketClosed,
   };
 };
 
 const TARGET = { hostname: 'imap.example.com', port: 993 };
 const ctx = { waitUntil: () => {} };
 
-const pipe = () => {
+const pipe = (overrideSend?: () => void) => {
   const tcp = fakeSocket();
   const pair = new WebSocketPair();
   pair[1].accept();
+  if (overrideSend !== undefined) pair[1].send = overrideSend;
+  const sendSpy = vi.spyOn(pair[1], 'send');
   pipeSocket(pair[1], tcp.socket, TARGET, ctx);
+
+  // Registered after `pipeSocket`, so its own listeners have already updated queue/close state.
+  let receivedFrames = 0;
+  const frameWaiters: Array<{ readonly count: number; readonly resolve: () => void }> = [];
+  pair[1].addEventListener('message', () => {
+    receivedFrames += 1;
+    for (let index = frameWaiters.length - 1; index >= 0; index -= 1) {
+      const waiter = frameWaiters[index];
+      if (waiter !== undefined && receivedFrames >= waiter.count) {
+        frameWaiters.splice(index, 1);
+        waiter.resolve();
+      }
+    }
+  });
+  const serverClosed = Promise.withResolvers<void>();
+  pair[1].addEventListener('close', () => serverClosed.resolve());
+
   const client = pair[0];
   client.accept();
   const closeCode = new Promise<number>(resolve =>
     client.addEventListener('close', event => resolve(event.code)),
   );
   const acks: number[] = [];
+  const ackWaiters: Array<{ readonly minimum: number; readonly resolve: (value: number) => void }> =
+    [];
   client.addEventListener('message', event => {
-    if (typeof event.data === 'string') acks.push(Number(event.data));
+    if (typeof event.data !== 'string') return;
+    const total = Number(event.data);
+    acks.push(total);
+    for (let index = ackWaiters.length - 1; index >= 0; index -= 1) {
+      const waiter = ackWaiters[index];
+      if (waiter !== undefined && total >= waiter.minimum) {
+        ackWaiters.splice(index, 1);
+        waiter.resolve(total);
+      }
+    }
   });
-  return { ...tcp, client, closeCode, acks };
-};
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const waitForFrames = (count: number): Promise<void> => {
+    if (receivedFrames >= count) return Promise.resolve();
+    const pending = Promise.withResolvers<void>();
+    frameWaiters.push({ count, resolve: pending.resolve });
+    return pending.promise;
+  };
+  const waitForAck = (minimum: number): Promise<number> => {
+    const latest = acks.at(-1);
+    if (latest !== undefined && latest >= minimum) return Promise.resolve(latest);
+    const pending = Promise.withResolvers<number>();
+    ackWaiters.push({ minimum, resolve: pending.resolve });
+    return pending.promise;
+  };
+
+  return {
+    ...tcp,
+    client,
+    closeCode,
+    serverClosed: serverClosed.promise,
+    acks,
+    sendSpy,
+    waitForFrames,
+    waitForAck,
+  };
+};
 
 describe('pipeSocket', () => {
   it('forwards a binary frame to TCP and TCP bytes back to the client', async () => {
-    const { client, peer, received } = pipe();
+    const { client, peer, takeChunk } = pipe();
     // Inside the Worker a binary frame arrives as a Blob.
-    const fromClient = new Promise<Uint8Array>(resolve =>
-      client.addEventListener('message', event => {
-        if (typeof event.data === 'string') return;
-        void (event.data as Blob).arrayBuffer().then(buffer => resolve(new Uint8Array(buffer)));
-      }),
-    );
+    const fromClient = Promise.withResolvers<Uint8Array>();
+    client.addEventListener('message', event => {
+      if (typeof event.data === 'string') return;
+      void (async () => {
+        fromClient.resolve(new Uint8Array(await (event.data as Blob).arrayBuffer()));
+      })();
+    });
     client.send(new Uint8Array([1, 2, 3]));
-    expect((await received.read()).value).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await takeChunk()).toEqual(new Uint8Array([1, 2, 3]));
     await peer.write(new Uint8Array([9]));
-    expect(await fromClient).toEqual(new Uint8Array([9]));
+    expect(await fromClient.promise).toEqual(new Uint8Array([9]));
   });
 
   it('closes the client with 1000 once the TCP peer sends FIN', async () => {
@@ -76,12 +173,11 @@ describe('pipeSocket', () => {
   });
 
   it('FINs the TCP write side after the client closes, without aborting it', async () => {
-    const { client, received } = pipe();
+    const { client, takeChunk, writeSideEnded } = pipe();
     client.send(new Uint8Array([7]));
     client.close(1000);
-    expect((await received.read()).value).toEqual(new Uint8Array([7]));
-    // A clean close reads as `done`; an abort would reject this read.
-    expect((await received.read()).done).toBe(true);
+    expect(await takeChunk()).toEqual(new Uint8Array([7]));
+    expect(await writeSideEnded).toBe('closed');
   });
 
   it('refuses a string frame with 1003', async () => {
@@ -98,86 +194,79 @@ describe('pipeSocket', () => {
 
   describe('acknowledgements', () => {
     it('reports a small tail, and only once TCP has taken it', async () => {
-      const { client, received, acks } = pipe();
+      const { client, nextWrite, acks, sendSpy, waitForAck } = pipe();
       client.send(new Uint8Array(3));
-      await settle();
+      const write = await nextWrite();
+      expect(sendSpy).not.toHaveBeenCalled();
       expect(acks).toEqual([]);
-      await received.read();
-      await settle();
+      write.accept();
+      expect(await waitForAck(3)).toBe(3);
       expect(acks).toEqual([3]);
     });
 
     it('counts cumulatively, and batches while the queue has a backlog', async () => {
-      const { client, received, acks } = pipe();
+      const { client, takeChunk, acks, waitForFrames, waitForAck } = pipe();
       const frames = 40;
       const size = 16 * 1024;
       for (let i = 0; i < frames; i += 1) client.send(new Uint8Array(size));
-      await settle();
-      for (let i = 0; i < frames; i += 1) await received.read();
-      await settle();
+      await waitForFrames(frames);
+      for (let i = 0; i < frames; i += 1) await takeChunk();
+      await waitForAck(frames * size);
       expect(acks.at(-1)).toBe(frames * size);
       expect(acks.length).toBeLessThanOrEqual((frames * size) / ACK_BATCH_BYTES + 1);
       expect(acks).toEqual(acks.toSorted((a, b) => a - b));
     });
 
     it('carries a stream far past the queue ceiling when the sender keeps to its window', async () => {
-      const { client, received, acks, closeCode } = pipe();
+      const { client, takeChunk, closeCode, waitForAck } = pipe();
       const size = 16 * 1024;
       const frames = 640; // 10 MiB, ten times the ceiling
       const window = 512 * 1024;
       let isClosed = false;
-      void closeCode.then(() => {
+      void (async () => {
+        await closeCode;
         isClosed = true;
-      });
+      })();
       const sender = (async () => {
         for (let i = 0; i < frames; i += 1) {
-          while ((i + 1) * size - (acks.at(-1) ?? 0) > window) await settle();
+          const requiredAck = (i + 1) * size - window;
+          if (requiredAck > 0) await waitForAck(requiredAck);
           client.send(new Uint8Array(size).fill(i % 251));
         }
       })();
       for (let i = 0; i < frames; i += 1) {
-        const { value } = await received.read();
-        expect(value?.[0]).toBe(i % 251);
+        const value = await takeChunk();
+        expect(value[0]).toBe(i % 251);
       }
       await sender;
-      await settle();
-      expect(acks.at(-1)).toBe(frames * size);
+      expect(await waitForAck(frames * size)).toBe(frames * size);
       expect(isClosed).toBe(false);
-    }, 60_000);
-
-    /** A pipe whose relay side sends through `send`, as the runtime's own would answer it. */
-    const pipeSendingThrough = (send: () => void) => {
-      const tcp = fakeSocket();
-      const pair = new WebSocketPair();
-      pair[1].accept();
-      pair[0].accept();
-      pair[1].send = send;
-      pipeSocket(pair[1], tcp.socket, TARGET, ctx);
-      return { ...tcp, client: pair[0] };
-    };
+    });
 
     it('sends none into a closed socket, and still drains to the FIN', async () => {
       const send = vi.fn();
-      const { client, received } = pipeSendingThrough(send);
+      const { client, takeChunk, serverClosed, writeSideEnded } = pipe(send);
       client.send(new Uint8Array(1));
       client.send(new Uint8Array(1));
       client.close(1000);
-      await settle(); // the relay has seen the close, with both writes still queued
-      await received.read();
-      await received.read();
-      expect((await received.read()).done).toBe(true);
+      await serverClosed; // the relay has seen the close, with both writes still queued
+      await takeChunk();
+      await takeChunk();
+      expect(await writeSideEnded).toBe('closed');
       expect(send).not.toHaveBeenCalled();
     });
 
     it('survives a send that throws, without taking it for a TCP failure', async () => {
-      const { client, received } = pipeSendingThrough(() => {
+      const sendAttempted = Promise.withResolvers<void>();
+      const { client, takeChunk } = pipe(() => {
+        sendAttempted.resolve();
         throw new TypeError('send() after close');
       });
       client.send(new Uint8Array(1));
-      expect((await received.read()).value).toEqual(new Uint8Array(1));
-      await settle();
+      expect(await takeChunk()).toEqual(new Uint8Array(1));
+      await sendAttempted.promise;
       client.send(new Uint8Array(2));
-      expect((await received.read()).value).toEqual(new Uint8Array(2));
+      expect(await takeChunk()).toEqual(new Uint8Array(2));
     });
   });
 });

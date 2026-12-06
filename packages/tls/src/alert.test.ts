@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES, type Rfc8448Step } from '../vectors/rfc8448.ts';
-import { type AlertDescription, decodeAlert, encodeAlert } from './alert.ts';
+import { decodeAlert, encodeAlert } from './alert.ts';
 import { ALERT_DESCRIPTIONS } from './wire.ts';
 
 const bytesOf = (step: Rfc8448Step, label: string): Uint8Array | undefined =>
@@ -46,36 +46,49 @@ describe('Stage 1 — Alert encode/decode', () => {
     });
   });
 
-  it('gives every AlertDescription a unique wire code', () => {
+  it('maps every required AlertDescription to its unique IANA wire code', () => {
     const codes = Object.values(ALERT_DESCRIPTIONS);
     expect(new Set(codes).size).toBe(codes.length);
 
-    const required: readonly AlertDescription[] = [
-      'close_notify',
-      'unexpected_message',
-      'bad_record_mac',
-      'record_overflow',
-      'handshake_failure',
-      'bad_certificate',
-      'unsupported_certificate',
-      'certificate_expired',
-      'certificate_unknown',
-      'unknown_ca',
-      'illegal_parameter',
-      'decode_error',
-      'decrypt_error',
-      'protocol_version',
-      'insufficient_security',
-      'internal_error',
-      'missing_extension',
-      'unsupported_extension',
-      'unrecognized_name',
+    expect(ALERT_DESCRIPTIONS).toMatchObject({
+      close_notify: 0,
+      unexpected_message: 10,
+      bad_record_mac: 20,
+      record_overflow: 22,
+      handshake_failure: 40,
+      bad_certificate: 42,
+      unsupported_certificate: 43,
+      certificate_expired: 45,
+      certificate_unknown: 46,
+      unknown_ca: 48,
+      illegal_parameter: 47,
+      decode_error: 50,
+      decrypt_error: 51,
+      protocol_version: 70,
+      insufficient_security: 71,
+      internal_error: 80,
+      missing_extension: 109,
+      unsupported_extension: 110,
+      unrecognized_name: 112,
       // RFC 9846's own addition to the list (§6.2).
-      'general_error',
-    ];
-    for (const description of required) {
-      expect(ALERT_DESCRIPTIONS[description]).toBeTypeOf('number');
-    }
+      general_error: 117,
+    });
+  });
+
+  it('rejects unknown alert levels and reports unknown description codes', () => {
+    expect(decodeAlert(Uint8Array.of(0x00, 0x00))).toEqual({
+      ok: false,
+      description: 'illegal_parameter',
+    });
+    expect(decodeAlert(Uint8Array.of(0x03, 0x00))).toEqual({
+      ok: false,
+      description: 'illegal_parameter',
+    });
+    expect(decodeAlert(Uint8Array.of(0x02, 0xfe))).toEqual({
+      ok: false,
+      description: 'illegal_parameter',
+      unknownDescriptionCode: 0xfe,
+    });
   });
 
   it('decodes general_error as itself, not as an unknown code', () => {
