@@ -386,9 +386,6 @@ export const NOT_FOUND_ALERT = `In-app feedback isn't available right now. Your 
 
 // --- What's sent --------------------------------------------------------------------------------
 
-export const BOUNDARY_LEAD = 'Stored outside your encrypted vault and readable by Fishball Ltd.';
-export const BOUNDARY_TAIL = "Your mail isn't included.";
-
 export const whatsSentContext = ({
   hasFiles,
   hasEmail,
@@ -405,7 +402,7 @@ export const whatsSentContext = ({
 export const WHATS_SENT_EXCLUSIONS =
   'No account ID, analytics ID, device or OS version, mail server host, thread ID, or mailbox contents are included.';
 
-export const WHATS_SENT_STORAGE = `Stored in plaintext on Cloudflare (database and private file bucket) for up to 365 days. A keyed hash of your IP address is kept for 48 hours for rate limiting. A plain-text email copy (your message, reply email if given, the fields above, and attachment filenames) is sent via Forward Email to ${FEEDBACK_FALLBACK_EMAIL} and is not removed by the 365-day sweep. When you leave a reply email, a short plain-text confirmation (without repeating your message or attachments) is also sent from noreply@feedback.fishball.app.`;
+export const WHATS_SENT_STORAGE = `Stored outside your encrypted vault, in plaintext, by Fishball Ltd (the company behind YOZZ) on Cloudflare (database and private file bucket) for up to 365 days. A keyed hash of your IP address is kept for 48 hours for rate limiting. A plain-text email copy (your message, reply email if given, the fields above, and attachment filenames) is sent via Forward Email to ${FEEDBACK_FALLBACK_EMAIL} and is not removed by the 365-day sweep. When you leave a reply email, a short plain-text confirmation (without repeating your message or attachments) is also sent from noreply@feedback.fishball.app.`;
 
 export const WHATS_SENT_DELETION = `Deleting your YOZZ account doesn't delete feedback already sent. Email ${FEEDBACK_FALLBACK_EMAIL} to ask for removal.`;
 

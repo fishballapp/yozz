@@ -7,14 +7,7 @@ import {
   type FeedbackKind,
   MAX_ATTACHMENTS_PER_SUBMISSION,
 } from '@internal/feedback';
-import {
-  ArrowUpRightIcon,
-  CaretDownIcon,
-  CaretUpIcon,
-  CheckIcon,
-  PlusIcon,
-  XIcon,
-} from '@phosphor-icons/react';
+import { ArrowUpRightIcon, CaretDownIcon, CheckIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
 import { cn } from 'cn';
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -36,8 +29,6 @@ import {
   ATTACHMENTS_AT_CAP,
   ATTACHMENTS_HINT,
   attachmentStatusLabel,
-  BOUNDARY_LEAD,
-  BOUNDARY_TAIL,
   confirmationOf,
   conflictAlert,
   DROP_AT_CAP,
@@ -283,8 +274,6 @@ const FeedbackForm = ({
   const { draft } = dialog;
   const isEditable = draft.phase === 'editing';
   const emailRef = useRef<HTMLInputElement>(null);
-  const whatsSentRef = useRef<HTMLElement>(null);
-  const [isWhatsSentOpen, setIsWhatsSentOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [milestoneSpoken, setMilestoneSpoken] = useState('');
 
@@ -356,7 +345,7 @@ const FeedbackForm = ({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-6 sm:px-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-4 sm:px-4">
         <div className="flex flex-col gap-6">
           <TopicField dialog={dialog} />
           <MessageField dialog={dialog} messageRef={messageRef} onMilestone={setMilestoneSpoken} />
@@ -372,7 +361,7 @@ const FeedbackForm = ({
             value={draft.website}
             onChange={event => dialog.setWebsite(event.target.value)}
           />
-          {isWhatsSentOpen && <WhatsSent dialog={dialog} panelRef={whatsSentRef} />}
+          <WhatsSent dialog={dialog} />
         </div>
         <p aria-live="polite" className="sr-only">
           {milestoneSpoken}
@@ -382,30 +371,13 @@ const FeedbackForm = ({
         </p>
       </div>
 
-      <div className="grid shrink-0 gap-3 border-t border-rule-soft px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-x-5 sm:px-4 sm:pb-3.5">
+      <div className="flex shrink-0 flex-col gap-3 border-t border-rule-soft px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-3.5">
         <FormAlert draft={draft} />
         {draft.phase === 'editing' && draft.hadEarlierAmbiguousAttempt && (
-          <p role="status" className="max-w-[60ch] text-base text-paper-dim sm:col-span-2">
+          <p role="status" className="max-w-[60ch] text-base text-paper-dim">
             {EARLIER_ATTEMPT_NOTICE}
           </p>
         )}
-        <p className="max-w-[60ch] text-base text-paper-dim">
-          <span className="text-paper">{BOUNDARY_LEAD}</span> {BOUNDARY_TAIL}{' '}
-          <button
-            type="button"
-            aria-expanded={isWhatsSentOpen}
-            aria-controls="feedback-whats-sent"
-            onClick={() => {
-              const isOpening = !isWhatsSentOpen;
-              flushSync(() => setIsWhatsSentOpen(isOpening));
-              if (isOpening) whatsSentRef.current?.scrollIntoView({ block: 'nearest' });
-            }}
-            className="inline-flex items-center gap-1 whitespace-nowrap align-middle text-paper-dim transition-colors hover:text-paper max-sm:-my-3 max-sm:min-h-11"
-          >
-            <span className="underline underline-offset-4">What's sent</span>
-            {isWhatsSentOpen ? <CaretUpIcon size={11} /> : <CaretDownIcon size={11} />}
-          </button>
-        </p>
         <div className="flex justify-end gap-2">
           {draft.phase === 'frozen' && (
             <Button
@@ -768,55 +740,72 @@ const ReplyEmailField = ({
   );
 };
 
-const WhatsSent = ({
-  dialog,
-  panelRef,
-}: {
-  dialog: DialogValue;
-  panelRef: RefObject<HTMLElement | null>;
-}) => {
+const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
   const { draft } = dialog;
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
   return (
-    <section
-      ref={panelRef}
-      id="feedback-whats-sent"
-      aria-label="What's sent"
-      className="flex flex-col gap-3 border-t border-rule-soft pt-5"
-    >
-      <p className="label-rule">What's sent</p>
-      <p className="max-w-[60ch] text-base text-paper-dim">
-        {whatsSentContext({
-          hasFiles: draft.attachments.length > 0,
-          hasEmail: draft.email.trim() !== '',
-        })}
-      </p>
-      <dl className="border-t border-rule-soft">
-        <Definition term="Service">{feedbackServiceHost(dialog.baseUrl)}</Definition>
-        <Definition term="App">{`YOZZ (${FEEDBACK_APP_SLUG})`}</Definition>
-        <Definition term="Platform">web</Definition>
-        <Definition term="Environment">{feedbackEnvironment()}</Definition>
-        {draft.screen !== undefined && <Definition term="Screen">{draft.screen}</Definition>}
-        {draft.locale !== undefined && <Definition term="Locale">{draft.locale}</Definition>}
-      </dl>
-      <p className="max-w-[60ch] text-base text-paper-dim">{WHATS_SENT_EXCLUSIONS}</p>
-      <p className="max-w-[60ch] text-base text-paper-dim">
-        {withFallbackEmail(WHATS_SENT_STORAGE, 'noreply@feedback.fishball.app')}
-      </p>
-      <p className="max-w-[60ch] text-base text-paper-dim">
-        {withFallbackEmail(WHATS_SENT_DELETION)}
-      </p>
-      <p>
-        <a
-          href={PRIVACY_POLICY_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-base text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
+    <div ref={containerRef} className="border-t border-rule-soft pt-4">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls="feedback-whats-sent"
+        onClick={() => {
+          const isOpening = !isOpen;
+          flushSync(() => setIsOpen(isOpening));
+          if (isOpening) containerRef.current?.scrollIntoView({ block: 'start' });
+        }}
+        className="group flex w-full items-center justify-between text-left text-paper-faint transition-colors hover:text-paper max-sm:-my-2.5 max-sm:min-h-11"
+      >
+        <span className="label-rule text-inherit">What's sent</span>
+        <CaretDownIcon
+          size={11}
+          aria-hidden
+          className="shrink-0 transition-transform group-aria-expanded:rotate-180 group-aria-expanded:text-paper"
+        />
+      </button>
+      {isOpen && (
+        <section
+          id="feedback-whats-sent"
+          aria-label="What's sent"
+          className="mt-3 flex flex-col gap-3"
         >
-          Privacy policy
-          <ArrowUpRightIcon size={11} aria-hidden />
-        </a>
-      </p>
-    </section>
+          <p className="max-w-[60ch] text-base text-paper-dim">
+            {whatsSentContext({
+              hasFiles: draft.attachments.length > 0,
+              hasEmail: draft.email.trim() !== '',
+            })}
+          </p>
+          <dl className="border-t border-rule-soft">
+            <Definition term="Service">{feedbackServiceHost(dialog.baseUrl)}</Definition>
+            <Definition term="App">{`YOZZ (${FEEDBACK_APP_SLUG})`}</Definition>
+            <Definition term="Platform">web</Definition>
+            <Definition term="Environment">{feedbackEnvironment()}</Definition>
+            {draft.screen !== undefined && <Definition term="Screen">{draft.screen}</Definition>}
+            {draft.locale !== undefined && <Definition term="Locale">{draft.locale}</Definition>}
+          </dl>
+          <p className="max-w-[60ch] text-base text-paper-dim">{WHATS_SENT_EXCLUSIONS}</p>
+          <p className="max-w-[60ch] text-base text-paper-dim">
+            {withFallbackEmail(WHATS_SENT_STORAGE, 'noreply@feedback.fishball.app')}
+          </p>
+          <p className="max-w-[60ch] text-base text-paper-dim">
+            {withFallbackEmail(WHATS_SENT_DELETION)}
+          </p>
+          <p>
+            <a
+              href={PRIVACY_POLICY_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-base text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
+            >
+              Privacy policy
+              <ArrowUpRightIcon size={11} aria-hidden />
+            </a>
+          </p>
+        </section>
+      )}
+    </div>
   );
 };
 
@@ -869,7 +858,7 @@ const FormAlert = ({ draft }: { draft: FeedbackDraft }) => {
 
   if (alert === null) return null;
   return (
-    <div role="alert" className="flex max-w-[60ch] flex-col gap-1.5 text-base sm:col-span-2">
+    <div role="alert" className="flex max-w-[60ch] flex-col gap-1.5 text-base">
       {alert}
     </div>
   );
