@@ -68,6 +68,137 @@ const assertValidHeaders = (headers: Readonly<Record<string, string>>): void => 
   }
 };
 
+const RESERVED_DOMAINS = [
+  'example.com',
+  'example.org',
+  'example.net',
+  'example',
+  'test',
+  'invalid',
+  'localhost',
+] as const;
+
+// Known bounce-only store-crawler mailboxes (Google Play's Robo crawler inbox is permanently full).
+const SUPPRESSED_ADDRESSES = new Set(['crawlerrobo@gmail.com']);
+const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+const ANGLE_ADDRESS_PATTERN = /<([^<>]+)>$/;
+
+// ponytail: RFC 5322 group syntax (`Team: a@b, c@d;`) is unhandled; un-park if any caller emits it.
+const splitMailboxes = (rawRecipients: string): string[] => {
+  const mailboxes: string[] = [];
+  let currentMailbox = '';
+  let isInsideQuotes = false;
+  let isEscaped = false;
+  let commentDepth = 0;
+  for (const character of rawRecipients) {
+    if (isEscaped) {
+      currentMailbox += character;
+      isEscaped = false;
+      continue;
+    }
+    if (character === '\\' && (isInsideQuotes || commentDepth > 0)) {
+      currentMailbox += character;
+      isEscaped = true;
+      continue;
+    }
+    if (character === '"' && commentDepth === 0) {
+      isInsideQuotes = !isInsideQuotes;
+      currentMailbox += character;
+      continue;
+    }
+    if (!isInsideQuotes && character === '(') {
+      commentDepth += 1;
+      currentMailbox += character;
+      continue;
+    }
+    if (!isInsideQuotes && character === ')' && commentDepth > 0) {
+      commentDepth -= 1;
+      currentMailbox += character;
+      continue;
+    }
+    if (character === ',' && !isInsideQuotes && commentDepth === 0) {
+      const trimmedMailbox = currentMailbox.trim();
+      if (trimmedMailbox.length > 0) mailboxes.push(trimmedMailbox);
+      currentMailbox = '';
+      continue;
+    }
+    currentMailbox += character;
+  }
+  const trailingMailbox = currentMailbox.trim();
+  if (trailingMailbox.length > 0) mailboxes.push(trailingMailbox);
+  return mailboxes;
+};
+
+const stripComments = (mailbox: string): string => {
+  let uncommented = '';
+  let isInsideQuotes = false;
+  let isEscaped = false;
+  let commentDepth = 0;
+  for (const character of mailbox) {
+    if (isEscaped) {
+      if (commentDepth === 0) uncommented += character;
+      isEscaped = false;
+      continue;
+    }
+    if (character === '\\' && (isInsideQuotes || commentDepth > 0)) {
+      if (commentDepth === 0) uncommented += character;
+      isEscaped = true;
+      continue;
+    }
+    if (character === '"' && commentDepth === 0) {
+      isInsideQuotes = !isInsideQuotes;
+      uncommented += character;
+      continue;
+    }
+    if (!isInsideQuotes && character === '(') {
+      commentDepth += 1;
+      continue;
+    }
+    if (!isInsideQuotes && character === ')' && commentDepth > 0) {
+      commentDepth -= 1;
+      continue;
+    }
+    if (commentDepth === 0) uncommented += character;
+  }
+  return uncommented;
+};
+
+const extractBareAddress = (mailbox: string): string => {
+  const cleanedMailbox = stripComments(mailbox).trim();
+  const angleMatch = ANGLE_ADDRESS_PATTERN.exec(cleanedMailbox);
+  return angleMatch?.[1]?.trim() ?? cleanedMailbox;
+};
+
+const canonicalizeAddress = (localPart: string, domain: string): string => {
+  if (!GMAIL_DOMAINS.has(domain)) return `${localPart}@${domain}`;
+  const plusIndex = localPart.indexOf('+');
+  const localWithoutTag = plusIndex === -1 ? localPart : localPart.slice(0, plusIndex);
+  return `${localWithoutTag.replaceAll('.', '')}@gmail.com`;
+};
+
+/**
+ * True when a single mailbox targets an RFC 2606/6761 reserved placeholder domain or a known
+ * bounce-only automated crawler mailbox (so sending would only create avoidable bounces).
+ * Expects one mailbox string, not a comma-separated recipient list.
+ */
+export const isSuppressedRecipient = (mailbox: string): boolean => {
+  const bareAddress = extractBareAddress(mailbox);
+  const atIndex = bareAddress.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex === bareAddress.length - 1) return false;
+  const normalizedLocalPart = bareAddress.slice(0, atIndex).toLowerCase();
+  const normalizedDomain = bareAddress
+    .slice(atIndex + 1)
+    .toLowerCase()
+    .replace(/\.$/, '');
+  if (normalizedDomain.length === 0) return false;
+  const isReservedDomain = RESERVED_DOMAINS.some(
+    reservedDomain =>
+      normalizedDomain === reservedDomain || normalizedDomain.endsWith(`.${reservedDomain}`),
+  );
+  if (isReservedDomain) return true;
+  return SUPPRESSED_ADDRESSES.has(canonicalizeAddress(normalizedLocalPart, normalizedDomain));
+};
+
 export const createForwardEmailClient = ({
   alias,
   password,
@@ -85,6 +216,19 @@ export const createForwardEmailClient = ({
     if (headers !== undefined) {
       assertValidHeaders(headers);
     }
+    const rawRecipientEntries = Array.isArray(to) ? to : [to];
+    const parsedRecipients = rawRecipientEntries.flatMap(splitMailboxes);
+    const deliverableRecipients = parsedRecipients.filter(
+      recipient => !isSuppressedRecipient(recipient),
+    );
+    if (parsedRecipients.length > 0 && deliverableRecipients.length === 0) return;
+
+    const outboundTo = (() => {
+      if (deliverableRecipients.length < parsedRecipients.length) {
+        return deliverableRecipients.join(', ');
+      }
+      return Array.isArray(to) ? to.join(', ') : to;
+    })();
     const hasCustomHeaders = headers !== undefined && Object.keys(headers).length > 0;
     const response = await fetch('https://api.forwardemail.net/v1/emails', {
       method: 'POST',
@@ -95,7 +239,7 @@ export const createForwardEmailClient = ({
       },
       body: JSON.stringify({
         from,
-        to: Array.isArray(to) ? to.join(', ') : to,
+        to: outboundTo,
         ...(replyTo !== undefined && { replyTo }),
         ...(hasCustomHeaders && { headers }),
         subject,
