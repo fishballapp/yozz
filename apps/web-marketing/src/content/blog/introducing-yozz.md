@@ -19,16 +19,18 @@ server, and the client has fewer features than Gmail on purpose.
 If you live in more than one address, you usually end up in one of two setups: several Gmail tabs
 open side by side, or your custom-domain mail routed in and out of one Gmail inbox.
 
-That second setup is coming to an end. In January 2027, Google fully removes "Send mail as",
-POP fetch and Gmailify for third-party addresses in Gmail. If you currently write as
+That second setup is coming to an end. In January 2027,
+[Google fully removes "Send mail as", POP fetch and Gmailify](/blog/gmail-removing-send-mail-as-pop-alternative)
+for third-party addresses in Gmail. If you currently write as
 `you@yourdomain.com` from inside Gmail, that stops working.
 
 In YOZZ, multiple identities are the normal case rather than a setting buried three screens deep.
 Connect as many accounts as you want, read them as one unified **Inbox** or one address at a time,
-and send from any identity over the SMTP server you already use. A **send-only** address with no
-inbox behind it is a first-class address here, not an error. When you start a new message, **From**
-starts blank so you pick the identity explicitly instead of firing off a note from whichever
-account happened to be listed first.
+and [send from any identity over the SMTP server you already use](/blog/send-email-custom-domain-smtp-webmail).
+A **send-only** address with no inbox behind it is a first-class
+address here, not an error. When you start a new message, **From** starts blank so you pick the
+identity explicitly instead of firing off a note from whichever account happened to be listed
+first.
 
 ## Fewer features than Gmail, on purpose
 
@@ -41,7 +43,8 @@ addition has to push something else out.
 
 What is here:
 
-- One unified inbox for everything, or one address at a time.
+- [One unified inbox for everything](/blog/unified-inbox-multiple-imap-accounts-webmail), or one
+  address at a time.
 - Threads, stars, archive, junk, trash and search across every connected address.
 - A plain-text Markdown composer with a preview step before Send, and drafts that follow you
   between devices.

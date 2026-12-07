@@ -80,7 +80,8 @@ January 2027.
   if you do not need a browser.
 - **A webmail client with your own SMTP** is useful when your addresses use different services. A
   web page cannot open an ordinary SMTP connection itself, so find out what connects on its behalf
-  and whether that service can read your password and messages.
+  and whether that service can read your password and messages. To read those accounts together too,
+  see [one web inbox for multiple IMAP accounts](/blog/unified-inbox-multiple-imap-accounts-webmail).
 
 ## Add the address in YOZZ
 
