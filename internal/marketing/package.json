@@ -21,6 +21,9 @@
     "node-html-parser": "catalog:",
     "posthog-js": "catalog:"
   },
+  "scripts": {
+    "test": "vitest run"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "vitest": "catalog:"

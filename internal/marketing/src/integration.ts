@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { relative } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AstroIntegration } from 'astro';
-import { parse } from 'node-html-parser';
+import { type HTMLElement, parse } from 'node-html-parser';
 
 export type BuiltPage = {
   // Path of the built HTML file inside the output directory, '/'-separated ("about.html").
   file: string;
-  html: string;
+  root: HTMLElement;
 };
 
 // Workers Static Assets (`auto-trailing-slash`) serves "about.html" at "/about", "index.html" at
@@ -19,14 +19,14 @@ const toServedPath = (file: string): string =>
 // "https://a.com" and "https://a.com/" are one URL; a relative one stays as written, and fails.
 const normalizeUrl = (url: string): string => (URL.canParse(url) ? new URL(url).href : url);
 
-const quoted = (values: string[]): string =>
+const quoted = (values: readonly string[]): string =>
   values.length === 0 ? 'none' : values.map(value => JSON.stringify(value)).join(', ');
 
 const isOneNonEmpty = (values: string[]): boolean =>
   values.length === 1 && values[0]?.trim() !== '';
 
-const readHead = ({ file, html }: BuiltPage, site: string) => {
-  const head = parse(html).querySelector('head');
+const readHead = ({ file, root }: BuiltPage, site: string) => {
+  const head = root.querySelector('head');
   const attributes = (selector: string, attribute: string): string[] =>
     (head?.querySelectorAll(selector) ?? []).map(element => element.getAttribute(attribute) ?? '');
   const url = new URL(toServedPath(file), site).href;
@@ -44,7 +44,7 @@ const readHead = ({ file, html }: BuiltPage, site: string) => {
   };
 };
 
-const findDuplicates = <T>(items: T[], keyOf: (item: T) => string | undefined) =>
+const findDuplicates = <T>(items: readonly T[], keyOf: (item: T) => string | undefined) =>
   [...Map.groupBy(items, keyOf)].filter(
     ([key, group]) => key !== undefined && key !== '' && group.length > 1,
   );
@@ -113,6 +113,240 @@ export const findHeadProblems = ({
   ];
 };
 
+// What Workers Static Assets reads as its own configuration and never serves.
+const CONFIG_FILES = new Set(['_redirects', '_headers', '.assetsignore']);
+
+/**
+ * Every path the build answers 200 at: a page at its served URL, any other file at its own path. A
+ * raw `.html` path only redirects to the served URL, and `404.html` answers 404 wherever it is shown.
+ */
+const toServedPaths = (files: readonly string[]): Set<string> =>
+  new Set(
+    files.flatMap(file => {
+      if (CONFIG_FILES.has(file) || file === '404.html') return [];
+      return [file.endsWith('.html') ? toServedPath(file) : `/${file}`];
+    }),
+  );
+
+/** Whether a `servedElsewhere` pattern claims a path: exactly, or anything under a `/prefix/*`. */
+const claims = (pattern: string, path: string): boolean =>
+  pattern.endsWith('/*') ? path.startsWith(pattern.slice(0, -1)) : pattern === path;
+
+const SERVED_ELSEWHERE_PATTERN = /^\/[^*]*(\/\*)?$/;
+
+export type RedirectRule = {
+  // The rule as written, to name it in a problem.
+  line: string;
+  source: string;
+  destination: string;
+  // 200 rewrites in place; the rest redirect.
+  status: number;
+  matcher: RegExp;
+};
+
+const REDIRECT_STATUSES = new Set(['200', '301', '302', '303', '307', '308']);
+const PLACEHOLDER = /(\*|:[A-Za-z]\w*)/;
+
+// In a source, `*` (the splat) matches anything and a `:name` placeholder one path segment.
+const toMatcher = (source: string): RegExp =>
+  new RegExp(
+    `^${source
+      .split(PLACEHOLDER)
+      .map((part, index) => {
+        if (index % 2 === 0) return RegExp.escape(part);
+        return part === '*' ? '.*' : '[^/]+';
+      })
+      .join('')}$`,
+  );
+
+const stripQuery = (path: string): string => path.split('?')[0] ?? path;
+
+/**
+ * Workers Static Assets' `_redirects`: one `/source destination [status]` rule per line, `#`
+ * comments, 302 when the status is left out. A line it can't read fails, rather than being skipped.
+ */
+export const parseRedirects = (text: string): RedirectRule[] =>
+  text.split('\n').flatMap((rawLine, index) => {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#')) return [];
+    const [rawSource = '', destination, status = '302', ...extra] = line.split(/\s+/);
+    const source = stripQuery(rawSource);
+    if (
+      !source.startsWith('/') ||
+      destination === undefined ||
+      !REDIRECT_STATUSES.has(status) ||
+      extra.length > 0
+    ) {
+      throw new Error(
+        `@internal/marketing: _redirects line ${index + 1} is not "/source destination [status]": ${line}`,
+      );
+    }
+    return [{ line, source, destination, status: Number(status), matcher: toMatcher(source) }];
+  });
+
+/** What a site's links can land on: its built files, its redirects, and paths served beside it. */
+export type BuiltSite = {
+  site: string;
+  // Every file in the output directory, '/'-separated ("blog/rss.xml").
+  files: readonly string[];
+  redirects: readonly RedirectRule[];
+  // Paths something else answers on the same origin: exact ("/signin") or a prefix ("/api/*").
+  servedElsewhere: readonly string[];
+};
+
+const decodePath = (pathname: string): string => {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+};
+
+const findDirectAssetMiss = (
+  encodedPath: string,
+  { servedElsewhere }: BuiltSite,
+  servedPaths: ReadonlySet<string>,
+): string | undefined => {
+  const path = decodePath(encodedPath);
+  if (servedPaths.has(path) || servedElsewhere.some(pattern => claims(pattern, path))) {
+    return undefined;
+  }
+  const twins = [
+    ...(path.endsWith('.html') ? [toServedPath(path.slice(1))] : []),
+    path.endsWith('/') ? path.slice(0, -1) : `${path}/`,
+  ];
+  const servedTwin = twins.find(twin => servedPaths.has(twin));
+  return servedTwin === undefined
+    ? 'is not served by this build'
+    : `is not served by this build; did you mean ${servedTwin}?`;
+};
+
+const isRelativePath = (destination: string): boolean =>
+  destination.startsWith('/') && !destination.startsWith('//');
+
+/** Why a same-origin path would not answer 200, or `undefined` when it does. */
+const findMiss = (
+  encodedPath: string,
+  builtSite: BuiltSite,
+  servedPaths: ReadonlySet<string>,
+): string | undefined => {
+  const decoded = decodePath(encodedPath);
+  const rule = builtSite.redirects.find(
+    ({ matcher }) => matcher.test(encodedPath) || matcher.test(decoded),
+  );
+  if (rule?.status === 200) {
+    // Cloudflare applies at most one rewrite rule and looks up its target directly as an asset.
+    if (!isRelativePath(rule.destination)) {
+      return `rewrites (_redirects: "${rule.line}") to a non-relative target`;
+    }
+    if (PLACEHOLDER.test(rule.destination)) return undefined;
+    const targetUrl = URL.parse(rule.destination, builtSite.site);
+    if (targetUrl === null) return `rewrites (_redirects: "${rule.line}") to an unparseable target`;
+    const targetMiss = findDirectAssetMiss(targetUrl.pathname, builtSite, servedPaths);
+    return targetMiss === undefined
+      ? undefined
+      : `rewrites (_redirects: "${rule.line}") to ${rule.destination}, which ${targetMiss}`;
+  }
+  if (rule !== undefined) {
+    return `redirects (_redirects: "${rule.line}"); point at its destination directly`;
+  }
+  return findDirectAssetMiss(encodedPath, builtSite, servedPaths);
+};
+
+/**
+ * Every way `_redirects` breaks the site: two rules for one source, a rule hiding a built file
+ * (Workers Static Assets applies the rule first), or a same-origin destination that does not
+ * answer 200.
+ */
+export const findRedirectProblems = (builtSite: BuiltSite): string[] => {
+  const { site, files, redirects } = builtSite;
+  const origin = new URL(site).origin;
+  const servedPaths = toServedPaths(files);
+  return [
+    ...findDuplicates(redirects, ({ source }) => source).map(
+      ([source]) => `_redirects has more than one rule for ${source}`,
+    ),
+    ...[...servedPaths].flatMap(path => {
+      const encoded = encodeURI(path);
+      const rule = redirects.find(({ matcher }) => matcher.test(encoded) || matcher.test(path));
+      return rule === undefined ? [] : [`_redirects rule "${rule.line}" hides ${path}`];
+    }),
+    ...redirects.flatMap(rule => {
+      if (rule.status === 200 && !isRelativePath(rule.destination)) {
+        return [`_redirects rule "${rule.line}" is a 200 rewrite to a non-relative URL`];
+      }
+      const url = URL.parse(rule.destination, site);
+      if (url === null) return [`_redirects rule "${rule.line}" sends to an unparseable URL`];
+      // ponytail: a destination built from the source's placeholders can't be resolved here.
+      if (url.origin !== origin || PLACEHOLDER.test(url.pathname)) return [];
+      const miss =
+        rule.status === 200
+          ? findDirectAssetMiss(url.pathname, builtSite, servedPaths)
+          : findMiss(url.pathname, builtSite, servedPaths);
+      return miss === undefined
+        ? []
+        : [`_redirects rule "${rule.line}" sends to ${rule.destination}, which ${miss}`];
+    }),
+  ];
+};
+
+const IGNORED_HREF = /^(#|mailto:|tel:|javascript:|data:)/i;
+const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
+
+/**
+ * Every same-origin `<a href>` and `og:image` on the built pages that would not answer 200: a
+ * missing page, a wrong trailing slash, a raw `.html` path, or a path `_redirects` redirects.
+ */
+export const findLinkProblems = (
+  builtSite: BuiltSite & { pages: readonly BuiltPage[] },
+): string[] => {
+  const { site, files, pages } = builtSite;
+  const origin = new URL(site).origin;
+  const servedPaths = toServedPaths(files);
+  const assetPaths = new Set(
+    files
+      .filter(file => !file.endsWith('.html') && !CONFIG_FILES.has(file))
+      .map(file => `/${file}`),
+  );
+  return pages.flatMap(({ file, root }) => {
+    const pageUrl = new URL(toServedPath(file), site);
+    const baseHref = root.querySelector('base[href]')?.getAttribute('href');
+    const baseUrl = (baseHref === undefined ? null : URL.parse(baseHref, pageUrl)) ?? pageUrl;
+    const linkProblems = root.querySelectorAll('a[href]').flatMap(anchor => {
+      const href = anchor.getAttribute('href')?.trim() ?? '';
+      if (href === '' || IGNORED_HREF.test(href)) return [];
+      // The 404 page is shown at any URL: a query stays on it, a relative path lands anywhere.
+      if (file === '404.html' && !href.startsWith('/') && !HAS_SCHEME.test(href)) {
+        return href.startsWith('?')
+          ? []
+          : [`${file} links to ${href}, relative to whatever URL it is shown at; start it with /`];
+      }
+      const url = URL.parse(href, baseUrl);
+      if (url === null) return [`${file} links to ${href}, which is not a URL`];
+      if (url.origin !== origin) return [];
+      const miss = findMiss(url.pathname, builtSite, servedPaths);
+      return miss === undefined ? [] : [`${file} links to ${href}, which ${miss}`];
+    });
+    const ogImageProblems = (
+      root.querySelector('head')?.querySelectorAll('meta[property="og:image"]') ?? []
+    ).flatMap(meta => {
+      const content = meta.getAttribute('content') ?? '';
+      const url = URL.parse(content, pageUrl);
+      if (url?.origin !== origin) return [];
+      const pathname = decodePath(url.pathname);
+      if (
+        assetPaths.has(pathname) ||
+        builtSite.servedElsewhere.some(pattern => claims(pattern, pathname))
+      ) {
+        return [];
+      }
+      return [`${file} has og:image ${JSON.stringify(content)}, which is no file in the build`];
+    });
+    // A page often repeats a link (header, body, footer): name each broken one once.
+    return [...new Set([...linkProblems, ...ogImageProblems])];
+  });
+};
+
 const readLocs = async (file: URL): Promise<string[]> =>
   parse(await readFile(file, 'utf8'))
     .querySelectorAll('loc')
@@ -142,9 +376,21 @@ export const isSitemapPage = (page: string): boolean => {
 /**
  * The marketing stack's Astro integration: requires the one URL shape the Layout's canonical
  * assumes (`site`, `build.format: 'file'`, `trailingSlash: 'never'`), and fails the build when a
- * page's head or the sitemap is wrong. List it after `sitemap()`, whose output it reads.
+ * page's head, the sitemap, `_redirects` or a same-origin link is wrong. List it after
+ * `sitemap()`, whose output it reads. `servedElsewhere` names the paths something other than this
+ * build answers on its origin (the app's `/signin`, a Worker's `/api/*`), so links to them pass.
  */
-export const marketing = (): AstroIntegration => {
+export const marketing = ({
+  servedElsewhere = [],
+}: {
+  servedElsewhere?: readonly string[];
+} = {}): AstroIntegration => {
+  const malformed = servedElsewhere.filter(pattern => !SERVED_ELSEWHERE_PATTERN.test(pattern));
+  if (malformed.length > 0) {
+    throw new Error(
+      `@internal/marketing: servedElsewhere takes "/path" or "/prefix/*", not ${quoted(malformed)}`,
+    );
+  }
   // Set by astro:config:done, read by astro:build:done.
   let site: string | undefined;
   return {
@@ -166,22 +412,42 @@ export const marketing = (): AstroIntegration => {
         if (site === undefined) {
           throw new Error('@internal/marketing: astro:config:done never ran');
         }
+        const outDir = fileURLToPath(dir);
         const pages = await Promise.all(
           [...assets.values()]
             .flat()
             .filter(file => file.pathname.endsWith('.html'))
             .map(async file => ({
-              file: relative(fileURLToPath(dir), fileURLToPath(file)),
-              html: await readFile(file, 'utf8'),
+              file: relative(outDir, fileURLToPath(file)).replaceAll('\\', '/'),
+              root: parse(await readFile(file, 'utf8')),
             })),
         );
-        const problems = findHeadProblems({ site, pages, sitemapUrls: await readSitemapUrls(dir) });
+        // Astro's `assets` lists only its routes' output, not `public/` files such as `/og.png`.
+        const files = (await readdir(outDir, { recursive: true, withFileTypes: true }))
+          .filter(entry => entry.isFile())
+          .map(entry => relative(outDir, join(entry.parentPath, entry.name)).replaceAll('\\', '/'));
+        const redirectsFile = new URL('_redirects', dir);
+        const builtSite = {
+          site,
+          files,
+          redirects: existsSync(redirectsFile)
+            ? parseRedirects(await readFile(redirectsFile, 'utf8'))
+            : [],
+          servedElsewhere,
+        };
+        const problems = [
+          ...findHeadProblems({ site, pages, sitemapUrls: await readSitemapUrls(dir) }),
+          ...findRedirectProblems(builtSite),
+          ...findLinkProblems({ ...builtSite, pages }),
+        ];
         if (problems.length > 0) {
           throw new Error(
-            `@internal/marketing: broken page heads\n${problems.map(problem => `  - ${problem}`).join('\n')}`,
+            `@internal/marketing: broken pages\n${problems.map(problem => `  - ${problem}`).join('\n')}`,
           );
         }
-        logger.info(`${pages.length} page heads match their served URLs and the sitemap`);
+        logger.info(
+          `${pages.length} pages: heads match their served URLs and the sitemap, and every same-origin link answers 200`,
+        );
       },
     },
   };
