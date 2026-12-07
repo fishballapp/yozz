@@ -133,7 +133,7 @@ Because our servers hold only ciphertext, there is no server-side mail API for a
 to call. Instead, we shipped two ways to work with your mailbox where it is actually decrypted.
 
 First, the `yozz` CLI (`@yozz.app/cli` on npm, Node 26+). It is a full second mail client: approve
-a pairing code in an unlocked `yozz.app` tab, and it unlocks your vault on your machine and speaks
+a pairing code in an unlocked `mail.yozz.app` tab, and it unlocks your vault on your machine and speaks
 IMAP and SMTP directly to your own servers over TLS without using the relay. Every command prints
 one JSON document, and drafting and sending are separate commands so a coding agent can prepare
 replies for you to check before anything goes out:
@@ -145,7 +145,7 @@ yozz list --query 'is:unread'
 yozz draft --reply 'mid/<message-id>' --text @reply.md
 ```
 
-Second, an unlocked `yozz.app` tab registers six WebMCP tools (`get_addresses`, `get_threads`,
+Second, an unlocked `mail.yozz.app` tab registers six WebMCP tools (`get_addresses`, `get_threads`,
 `update_threads`, `save_draft`, `delete_draft` and `navigate`) for agents that drive your browser.
 Reading changes nothing, and **no browser tool can send**: an agent writes a draft into your
 encrypted vault, and you press Send.
