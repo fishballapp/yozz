@@ -42,7 +42,7 @@ approve. The code matters: a link someone else made carries their key, and the c
 tell yours apart.
 
 The key is written to `$XDG_CONFIG_HOME/yozz/credentials.json` (`~/.config/yozz/…` by default),
-readable by you only. `--name` is what mail.yozz.app's Settings → Sign-in calls it; it defaults to
+readable by you only. `--name` is what mail.yozz.app's Settings → Account calls it; it defaults to
 this machine's hostname. Settings lists every CLI key with its code and when it was last used, and
 revokes any of them. Logging in again revokes the key the credentials file held before; if that
 fails, `login` says so on stderr and you can revoke it in Settings.

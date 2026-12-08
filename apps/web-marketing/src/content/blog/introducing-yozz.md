@@ -145,6 +145,9 @@ yozz list --query 'is:unread'
 yozz draft --reply 'mid/<message-id>' --text @reply.md
 ```
 
+To set up a coding agent with it, from approving the key to sending a reviewed draft, see
+[giving an AI agent email access over IMAP and SMTP](/blog/ai-agent-email-imap-smtp-cli).
+
 Second, an unlocked `mail.yozz.app` tab registers six WebMCP tools (`get_addresses`, `get_threads`,
 `update_threads`, `save_draft`, `delete_draft` and `navigate`) for agents that drive your browser.
 Reading changes nothing, and **no browser tool can send**: an agent writes a draft into your

@@ -8,8 +8,10 @@ const lines: readonly { text: string; isComment?: boolean }[] = [
   { text: 'yozz login' },
   { text: '# approve the pairing code at mail.yozz.app, then:', isComment: true },
   { text: "yozz list --query 'is:unread invoice'" },
-  { text: "yozz read 'mid/<0412@harbourprint.example>' --save-attachments ./invoices" },
+  { text: "yozz read 'mid/<0412@harbourprint.example>'" },
   { text: "yozz draft --reply 'mid/<0412@harbourprint.example>' --text @reply.md" },
+  { text: '# review the draft at the url it printed, then:', isComment: true },
+  { text: "yozz send '<draftId>'" },
 ];
 
 // A command breaks only between its arguments, so a flag is never split across lines.
@@ -19,8 +21,18 @@ const argumentsOf = (text: string) => text.match(/'[^']*'|\S+/g) ?? [];
 <SplitSection id="cli" label="CLI and source" title="The same mailbox, from a terminal.">
   <p>
     <span class="code">yozz</span> is a mail client for your shell and for the coding agent beside
-    you. It opens your vault with a key you approve at mail.yozz.app, then speaks IMAP and SMTP to
-    your own servers itself. Every command prints one JSON document.
+    you. One key, approved at mail.yozz.app and revocable there, opens your vault on that machine.
+    It then speaks IMAP and SMTP to your own servers itself, so no mail password goes into the
+    agent’s config.
+  </p>
+  <p>
+    Mail content comes back marked <span class="code">untrusted</span>,
+    and the <span class="code">draft</span> and <span class="code">send</span> commands are
+    separate, so an agent can prepare a reply for you to review first. Success is one JSON document on stdout; a
+    failure is one JSON line on stderr.
+  </p>
+  <p>
+    <a class="guide" href="/blog/ai-agent-email-imap-smtp-cli">Guide: giving an AI agent email access</a>
   </p>
 
   <div slot="aside">
@@ -41,7 +53,7 @@ const argumentsOf = (text: string) => text.match(/'[^']*'|\S+/g) ?? [];
     <ul class="facts">
       <LedgerRow label="npm">
         <a href="https://www.npmjs.com/package/@yozz.app/cli">@yozz.app/cli</a>, which installs
-        the <span class="code">yozz</span> command.
+        the <span class="code">yozz</span> command. Needs Node 26 or later.
       </LedgerRow>
       <LedgerRow label="Source">
         <a href="https://github.com/fishballapp/yozz">github.com/fishballapp/yozz</a>. YOZZ is
@@ -93,5 +105,11 @@ const argumentsOf = (text: string) => text.match(/'[^']*'|\S+/g) ?? [];
 
   .facts {
     margin-top: 28px;
+  }
+
+  .guide {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 </style>
