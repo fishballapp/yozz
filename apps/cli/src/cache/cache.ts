@@ -174,8 +174,11 @@ export class Cache extends Context.Service<
         if (cache === undefined) throw new Error(`${mailbox.address} has no cache`);
         return cache;
       };
-      const failed = (mailbox: InboundAddress, failure: MailConnectionFailure) =>
-        mailServerError({ address: mailbox.address, host: mailbox.imap.host }, failure);
+      const failed = (mailbox: InboundAddress, failure: MailConnectionFailure, folder?: Folder) =>
+        mailServerError(mailbox, failure, {
+          operation: folder === undefined ? 'imap.sync' : 'imap.fetch',
+          ...(folder !== undefined && { folderRole: folder }),
+        });
 
       /**
        * One pass over the mailbox. A `UIDVALIDITY` change found partway clears the whole cache,
@@ -188,7 +191,7 @@ export class Cache extends Context.Service<
           restoreSnapshot({ records: snapshotRecordsOnce(), files, cache, mailbox }),
         );
         const { state } = yield* usingCache(() => syncMailbox(mail.runOn(mailbox), cache));
-        if (state.status === 'failed') return yield* failed(mailbox, state.failure);
+        if (state.status === 'failed') return yield* yield* failed(mailbox, state.failure);
         yield* cacheOf(mailbox).setSyncedAt(startedAt);
         yield* FiberSet.run(
           saving,
@@ -323,7 +326,7 @@ export class Cache extends Context.Service<
           const res = yield* usingCache(() =>
             loadOlder(mail.runOn(mailbox), cacheOf(mailbox).mail.folder(folder)),
           );
-          if (!res.ok) return yield* failed(mailbox, res.error);
+          if (!res.ok) return yield* yield* failed(mailbox, res.error, folder);
         }),
       });
     }),

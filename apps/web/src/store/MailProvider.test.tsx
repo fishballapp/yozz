@@ -394,7 +394,7 @@ describe('MailProvider stacked writes', () => {
     await vi.waitFor(() => expect(onRefused).toHaveBeenCalledWith(pending));
     expect(onRefused).toHaveBeenCalledTimes(1);
     expect(moveMessages).toHaveBeenCalledTimes(1);
-    expect(mail().mailError).toBe(`thread not moved · ${pending}`);
+    expect(mail().mailError).toEqual({ message: `thread not moved · ${pending}` });
     expect(mail().threads[0]?.folders).toEqual(['archive']);
     await vi.waitFor(() => expect(syncs.count()).toBe(1));
   });
@@ -510,7 +510,7 @@ describe('MailProvider bulk writes', () => {
       expect(onRefused).toHaveBeenCalledWith(expect.stringMatching(/^Still confirming/));
       expect(mail().threads.find(({ id }) => id === 'first')?.folders).toEqual(['archive']);
       // The rest of the batch landing keeps the refusal in the status line.
-      expect(mail().mailError).toMatch(/^thread not moved · Still confirming/);
+      expect(mail().mailError?.message).toMatch(/^thread not moved · Still confirming/);
     }
     expect(mail().threads.find(({ id }) => id === 'second')?.folders).toEqual(['trash']);
   });

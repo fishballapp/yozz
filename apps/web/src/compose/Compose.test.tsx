@@ -49,6 +49,7 @@ const mail = vi.hoisted(() => ({
   draft: null as ComposeDraft | null,
   draftConflict: null as unknown,
   openSendState: null as Composer['openSendState'],
+  sendRefusal: null as Composer['sendRefusal'],
   isOpenSendOver: false,
   sendAgain: vi.fn(),
   backToEditing: vi.fn(),
@@ -82,6 +83,7 @@ vi.mock('../store/MailProvider', () => ({
     draftError: null,
     resolveDraftConflict: vi.fn(),
     openSendState: mail.openSendState,
+    sendRefusal: mail.sendRefusal,
     isOpenDraftFrozen: mail.openSendState !== null,
     isOpenSendOver: mail.isOpenSendOver,
     sendAgain: mail.sendAgain,
@@ -94,6 +96,7 @@ vi.mock('../store/MailProvider', () => ({
     identities: mail.identities,
     ownedAddresses: [],
     drafts: [],
+    sentCopyError: null,
     readStoredFile: (fileId: string) => mail.readStoredFile(fileId),
     watchSession: () => {
       const taken = mail.generation;
@@ -137,6 +140,7 @@ afterEach(async () => {
   mail.send.mockReset();
   mail.attach.mockReset();
   mail.openSendState = null;
+  mail.sendRefusal = null;
   mail.isOpenSendOver = false;
   mail.sendAgain.mockReset();
   mail.backToEditing.mockReset();
@@ -174,6 +178,20 @@ describe('a send on the open draft', () => {
     expect(mail.finishWithoutCopy).toHaveBeenCalledTimes(1);
     await press('Preview');
     expect(buttonNamed('Send')?.disabled).toBe(true);
+  });
+});
+
+describe('a draft the mail server refused', () => {
+  it('says why on its own draft once reopened, and on no other', async () => {
+    mail.sendRefusal = { message: 'smtp.x.test: 554 Message rejected', draftKey: 'k-refused' };
+    mail.draft = { ...DRAFT, draftKey: 'k-refused' };
+    await act(async () => root.render(<Compose />));
+    expect(alerts()).toEqual(['smtp.x.test: 554 Message rejected']);
+
+    mail.draft = { ...DRAFT, draftKey: 'k-other' };
+    await act(async () => root.render(<Compose />));
+    expect(alerts()).toEqual([]);
+    mail.draft = null;
   });
 });
 

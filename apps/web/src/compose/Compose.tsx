@@ -13,11 +13,17 @@ import type { DeleteOutcome } from '@yozz.app/mail/compose/draft-vault';
 import { seedFor } from '@yozz.app/mail/compose/seed';
 import type { MailConnectionFailure } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import {
+  buildMailDiagnostic,
+  type MailDiagnostic,
+  recipientStringsOf,
+} from '@yozz.app/mail/diagnostics';
 import { savedName } from '@yozz.app/mail/threads/attachment-content';
 import { cn } from 'cn';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { FeedbackDialogOutlet } from '../feedback/FeedbackDialog';
+import { webMailDiagnostic } from '../feedback/mail-problem';
 import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { useComposer, useMail } from '../store/MailProvider';
 import type { LoadStoredFile } from '../threads/AttachmentList';
@@ -141,7 +147,11 @@ const isReportableSendFailure = (failure: MailConnectionFailure): boolean => {
 };
 
 /** A line under the footer, and whether Report a problem belongs beside it. */
-type SendError = { readonly message: string; readonly isReportable: boolean };
+type SendError = {
+  readonly message: string;
+  readonly isReportable: boolean;
+  readonly diagnostic?: MailDiagnostic;
+};
 
 /** One sentence under the chips, for what a chip's own word can't say. */
 const uploadProblemOf = (files: readonly DraftFile[]): string | null => {
@@ -349,6 +359,7 @@ export const Compose = () => {
     draftError,
     resolveDraftConflict,
     openSendState,
+    sendRefusal,
     isOpenDraftFrozen,
     isOpenSendOver,
     sendAgain,
@@ -356,7 +367,15 @@ export const Compose = () => {
     backToEditing,
     discardDraft,
   } = useComposer();
-  const { threads, identities, ownedAddresses, drafts, watchSession, readStoredFile } = useMail();
+  const {
+    threads,
+    identities,
+    ownedAddresses,
+    drafts,
+    sentCopyError,
+    watchSession,
+    readStoredFile,
+  } = useMail();
   // `to: '.'` only drops the param. `replace`, or Back after closing re-opened a blank draft.
   const close = () => {
     void navigate({ to: '.', search: withoutCompose, replace: true });
@@ -475,11 +494,25 @@ export const Compose = () => {
         // Refused for a send still running, which the banner now says.
         if (claimed === null || !isCurrent()) return;
         if (!claimed.ok) {
-          const host =
-            identities.find(identity => identity.address === identityId)?.smtp.host ?? identityId;
+          const identity = identities.find(candidate => candidate.address === identityId);
+          const isReportable = isReportableSendFailure(claimed.error);
+          // An APPEND is the copy in Sent; everything else a claim meets is the submission.
+          const isAppend = claimed.error.kind === 'imap';
+          const diagnostic =
+            identity === undefined || !isReportable
+              ? undefined
+              : webMailDiagnostic({
+                  failure: claimed.error,
+                  record: identity,
+                  server: isAppend ? 'imap' : 'smtp',
+                  operation: isAppend ? 'imap.append' : 'smtp.submit',
+                  ...(isAppend && { folderRole: 'sent' }),
+                  ...(draft !== null && { redact: recipientStringsOf(draft) }),
+                });
           setSendError({
-            message: describeMailFailure(claimed.error, host),
-            isReportable: isReportableSendFailure(claimed.error),
+            message: describeMailFailure(claimed.error, identity?.smtp.host ?? identityId),
+            isReportable,
+            ...(diagnostic !== undefined && { diagnostic }),
           });
           return;
         }
@@ -541,13 +574,43 @@ export const Compose = () => {
   }
   const frame = frameRef.current;
   // Under either step's footer controls, across the whole grid.
-  const sendErrorLine = sendError !== null && (
+  // This press's failure, or else the server's refusal that gave this draft back.
+  const shownSendError: SendError | null = (() => {
+    if (sendError !== null) return sendError;
+    if (sendRefusal === null || sendRefusal.draftKey !== draft?.draftKey || isSending) return null;
+    return {
+      message: sendRefusal.message,
+      isReportable: sendRefusal.diagnostic !== undefined,
+      ...(sendRefusal.diagnostic !== undefined && { diagnostic: sendRefusal.diagnostic }),
+    };
+  })();
+  const sendErrorLine = shownSendError !== null && (
     <p className="col-span-full text-base text-danger" role="alert">
-      {sendError.message}
-      {sendError.isReportable && <ReportProblemLink host="compose" isPrefixed />}
+      {shownSendError.message}
+      {shownSendError.isReportable && (
+        <ReportProblemLink host="compose" isPrefixed diagnostic={shownSendError.diagnostic} />
+      )}
     </p>
   );
   const isDocked = frame.readerLeft !== null;
+  const openIdentity = identities.find(identity => identity.address === draft?.identityId);
+  // The copy's own failure when this tab saw it; reopened later, only the step and server are known.
+  const acceptedDiagnostic = (() => {
+    if (sentCopyError !== null && sentCopyError.draftKey === draft?.draftKey) {
+      return sentCopyError.diagnostic;
+    }
+    if (openIdentity === undefined) return undefined;
+    // A send-only address keeps its copy in the vault, which no mail server holds.
+    if (openIdentity.imap === undefined) {
+      return buildMailDiagnostic({ client: 'web', operation: 'vault.sent-copy' });
+    }
+    return buildMailDiagnostic({
+      client: 'web',
+      operation: 'imap.append',
+      endpoint: openIdentity.imap,
+      folderRole: 'sent',
+    });
+  })();
 
   return (
     <Dialog.Root
@@ -654,6 +717,9 @@ export const Compose = () => {
                   {SEND_STATE_NOTICE[openSendState]}
                   {openSendState === 'unconfirmed' && (
                     <ReportProblemLink host="compose" isPrefixed />
+                  )}
+                  {openSendState === 'accepted' && acceptedDiagnostic !== undefined && (
+                    <ReportProblemLink host="compose" isPrefixed diagnostic={acceptedDiagnostic} />
                   )}
                 </p>
                 {openSendState === 'unconfirmed' && (

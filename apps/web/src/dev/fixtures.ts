@@ -918,7 +918,8 @@ const foundReceipt = (uid: number, month: string, daysAgo: number): ImapMessageS
 
 /**
  * Stands in for the servers, so a search's states can be seen. `yozz:demo-search` picks one:
- * `hang` never answers, `fail` fails one address, `more` names older matches than it reads.
+ * `hang` never answers, `fail` fails one address, `refuse` has that address's server refuse with
+ * a reply to scrub, `more` names older matches than it reads.
  */
 export const demoServerSearch = async (
   address: string,
@@ -936,6 +937,19 @@ export const demoServerSearch = async (
   if (signal.aborted) return cancelled;
   if (mode === 'fail' && address === 'hello@stillwater.example') {
     return { ok: false, error: { kind: 'stalled' } };
+  }
+  if (mode === 'refuse' && address === 'hello@stillwater.example') {
+    return {
+      ok: false,
+      error: {
+        kind: 'imap',
+        reason: {
+          kind: 'no',
+          text: 'Search backend busy for hello@stillwater.example, try again (ref 7f3a9c2e81b44d06a5e1)',
+          code: { kind: 'other', code: 'UNAVAILABLE', args: [] },
+        },
+      },
+    };
   }
   const isReceipt = words.some(word => /receipt|stripe/iu.test(word));
   if (address === 'jason@northlane.example' && isReceipt) {

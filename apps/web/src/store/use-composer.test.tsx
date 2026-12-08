@@ -653,9 +653,46 @@ describe("a draft's files", () => {
       },
     });
     expect(network.submitted).toEqual([]);
+    // A file this browser could not read is no server's fault: nothing to report.
+    expect(mounted.hook().composer.sendRefusal).toEqual({
+      message: 'Couldn’t download receipt.pdf',
+      draftKey: created.handle.draftKey,
+    });
     const [back] = await listDrafts(vault.store);
     expect(back?.record.send).toBeUndefined();
     expect(back?.record.attachments).toHaveLength(1);
+  });
+
+  it('keeps the server’s refusal and its technical details on the draft it gave back', async () => {
+    network.submitAnswer = {
+      ok: false,
+      error: {
+        kind: 'smtp',
+        reason: { kind: 'reply', code: 554, text: '5.7.1 Rejected for me@x.test' },
+      },
+    };
+    const vault = vaultOver(fakeRecordStore().store);
+    const created = await createDraft(vault.store, content(), 0);
+    if (!created.ok) throw new Error('no draft');
+    const mounted = await mount(vault.store);
+    await act(async () => {
+      mounted.hook().composer.seedDraft(`draft:${created.handle.draftKey}`, {});
+    });
+
+    expect(await sendNow(mounted)).toMatchObject({ report: { state: 'refused' } });
+    expect(mounted.hook().composer.sendRefusal).toEqual({
+      message: 'smtp.x: 554 5.7.1 Rejected for me@x.test',
+      draftKey: created.handle.draftKey,
+      diagnostic: {
+        client: 'web',
+        operation: 'smtp.submit',
+        host: 'smtp.x',
+        port: 465,
+        failureKind: 'smtp',
+        protocolCode: '554 5.7.1',
+        serverReply: 'Rejected for [redacted]',
+      },
+    });
   });
 
   it('files nothing for a forward nobody touched, and waits on none of its uploads', async () => {
@@ -853,9 +890,11 @@ describe('a message just sent from an address with a mailbox', () => {
       state: 'sent-with-caveat',
       detail: 'imap.x has no Sent folder to keep a copy in',
     });
-    expect(hook().shared.sentCopyError).toBe(
-      'sent, but imap.x has no Sent folder to keep a copy in',
-    );
+    // An expected outcome, not a protocol failure: nothing to report.
+    expect(hook().shared.sentCopyError).toEqual({
+      message: 'sent, but imap.x has no Sent folder to keep a copy in',
+      draftKey: expect.any(String),
+    });
     expect(hook().shared.drafts).toEqual([]);
     expect(await listDrafts(vault.store)).toEqual([]);
 
@@ -980,6 +1019,17 @@ describe('a send SMTP accepted, whose copy will not land', () => {
     if (answer === null || !answer.ok) throw new Error('Save to Sent was refused');
     expect(await act(() => answer.value.settled)).toMatchObject({ state: 'sent-with-caveat' });
     expect(network.submitted).toEqual([]);
+    // A server's refusal of the copy is worth a report, with only what the step and server say.
+    expect(hook().shared.sentCopyError?.diagnostic).toEqual({
+      client: 'web',
+      operation: 'imap.append',
+      host: 'imap.x',
+      port: 993,
+      folderRole: 'sent',
+      failureKind: 'imap',
+      protocolCode: 'NO',
+      serverReply: 'Full',
+    });
 
     // Still only the copy, from the vault alone after a reload.
     const reloaded = await mount(vault.store);

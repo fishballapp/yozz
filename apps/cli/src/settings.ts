@@ -13,7 +13,7 @@ import * as Schema from 'effect/Schema';
 import { reportFailure, UsageError } from './errors.ts';
 import { writePrivateFile } from './files.ts';
 
-const DEFAULT_API_URL = 'https://api.yozz.app';
+export const DEFAULT_API_URL = 'https://api.yozz.app';
 const DEFAULT_WEB_URL = 'https://mail.yozz.app';
 
 /** What `yozz login` writes and `YOZZ_CLI_KEY` holds. The token alone cannot open the vault; with the private key it can. */

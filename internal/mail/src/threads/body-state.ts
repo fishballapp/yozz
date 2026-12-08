@@ -1,3 +1,4 @@
+import type { MailDiagnostic } from '../diagnostics.ts';
 import type { Location, Message, ThreadState } from './thread.ts';
 
 /** A parsed body (attachment bytes included) is cached only when the raw message was under this. */
@@ -7,7 +8,8 @@ export const MAX_CACHED_BODY_BYTES = 1024 * 1024;
 /** Kept beside the base: a sync rebuilding the threads must not blank the message being read. */
 /** The message's fields, or a failure the reader can retry. */
 export type BodyOutcome =
-  | { readonly status: 'failed' }
+  /** `diagnostic`: what Report a problem may offer, for a failure worth one. */
+  | { readonly status: 'failed'; readonly diagnostic?: MailDiagnostic }
   | ({ readonly status: 'loaded' } & Pick<
       Message,
       | 'body'

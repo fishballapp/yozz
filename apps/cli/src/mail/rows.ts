@@ -74,14 +74,23 @@ const draftIdOf = (thread: ThreadState) =>
 
 /**
  * The addresses whose sync failed, beside `syncedAt`: what they show is their cache, as old as their
- * `syncedAt` says. Absent when every address synced.
+ * `syncedAt` says. Absent when every address synced. One `reportUrl` for the answer, from the first
+ * failure (`failed`, then `alsoFailed`) that has one, rather than a long link on every row.
  */
-export const failedOf = (failed: readonly MailServerError[]) =>
-  failed.length === 0
-    ? {}
-    : {
-        failed: failed.map(({ _tag, address, message }) => ({ address, code: _tag, message })),
-      };
+export const failedOf = (
+  failed: readonly MailServerError[],
+  alsoFailed: readonly MailServerError[] = [],
+) => {
+  const reportUrl = [...failed, ...alsoFailed].find(
+    error => error.reportUrl !== undefined,
+  )?.reportUrl;
+  return {
+    ...(failed.length > 0 && {
+      failed: failed.map(({ _tag, address, message }) => ({ address, code: _tag, message })),
+    }),
+    ...(reportUrl !== undefined && { reportUrl }),
+  };
+};
 
 /** A conversation as a list shows it. */
 export const rowOf = (thread: ThreadState, { webUrl, view }: { webUrl: string; view: ViewId }) => {

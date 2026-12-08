@@ -26,6 +26,7 @@ import { Mail, mailServerError } from '../mail/mail.ts';
 import { failedOf } from '../mail/rows.ts';
 import { locate } from '../mail/search.ts';
 import { printJson } from '../output.ts';
+import { reportsAs } from '../report-url.ts';
 import { Settings } from '../settings.ts';
 import { Vault } from '../vault/vault.ts';
 import {
@@ -168,10 +169,10 @@ const threadsWithBody = Effect.fnUntraced(function* (messageId: string) {
       : { ok: true as const, value: body };
   });
   if (!fetched.ok) {
-    return yield* mailServerError(
-      { address: mailbox.address, host: mailbox.imap.host },
-      fetched.error,
-    );
+    return yield* yield* mailServerError(mailbox, fetched.error, {
+      operation: 'imap.fetch',
+      folderRole: copy.folder,
+    });
   }
   const { paragraphs, html, hasTextPart, inlineImagesTruncated, attachments } = fetched.value;
   return {
@@ -276,115 +277,119 @@ export const draftCommand = Command.make(
       Flag.atLeast(0),
     ),
   },
-  Effect.fn('compose.draft')(function* ({ reply, replyAll, forward, edit, attach, ...fields }) {
-    const starts = (
-      [
-        ['reply', reply],
-        ['reply-all', replyAll],
-        ['forward', forward],
-      ] as const
-    ).flatMap(([kind, messageId]): SeedRequest[] =>
-      Option.isSome(messageId) ? [{ kind, messageId: messageId.value }] : [],
-    );
-    if (starts.length + (Option.isSome(edit) ? 1 : 0) > 1) {
-      return yield* new UsageError({
-        message: 'Give one of --reply, --reply-all, --forward and --edit',
-      });
-    }
-    const vault = yield* Vault;
-    const { webUrl } = yield* Settings;
-    const { identities } = yield* Mail;
-    const text = yield* Effect.transposeOption(Option.map(fields.text, readText));
-    const added = (yield* Effect.forEach(attach, readAttachment)).flatMap(staged);
-    const now = yield* Clock.currentTimeMillis;
-
-    if (Option.isSome(edit)) {
-      const draftId = edit.value;
-      const { key, version, record } = yield* readDraft(draftId);
-      if (record.deletedAt !== undefined) return yield* goneDraft(draftId, record);
-      // Whatever its age: a claim left behind may have reached SMTP, and an edit would clear it.
-      if (record.send !== undefined || record.unconfirmedSend !== undefined) {
-        return yield* new DraftSending({
-          message: `The draft ${draftId} holds a send that is in flight or unsettled; settle it in mail.yozz.app before editing`,
-        });
-      }
-      if (version !== record.contentVersion) {
-        return yield* conflictOf(draftId, draftIdOf(key, record.contentVersion));
-      }
-      const changes = [fields.from, fields.to, fields.cc, fields.bcc, fields.subject, text];
-      if (changes.every(Option.isNone) && added.length === 0) {
-        return yield* new UsageError({ message: 'Give at least one field to change' });
-      }
-      if (Option.isNone(fields.from) && record.from === '') {
-        return yield* new UsageError({
-          message:
-            'The draft has no From address yet; pass --from, one of your addresses (yozz whoami lists them)',
-        });
-      }
-      const identity = yield* identityOf(
-        identities,
-        Option.getOrElse(fields.from, () => record.from),
+  Effect.fn('compose.draft')(
+    function* ({ reply, replyAll, forward, edit, attach, ...fields }) {
+      const starts = (
+        [
+          ['reply', reply],
+          ['reply-all', replyAll],
+          ['forward', forward],
+        ] as const
+      ).flatMap(([kind, messageId]): SeedRequest[] =>
+        Option.isSome(messageId) ? [{ kind, messageId: messageId.value }] : [],
       );
-      const attachments = yield* withAdded(record.attachments ?? [], added);
-      const {
-        contentVersion: _version,
-        send: _send,
-        unconfirmedSend: _unconfirmed,
-        sentMessageId: _sent,
-        deletedAt: _deleted,
-        ...kept
-      } = record;
-      const content = {
-        ...kept,
-        from: identity.address,
-        to: Option.getOrElse(fields.to, () => record.to),
-        cc: Option.getOrElse(fields.cc, () => record.cc),
-        bcc: Option.getOrElse(fields.bcc, () => record.bcc),
-        subject: Option.getOrElse(fields.subject, () => record.subject),
-        // The quote stays: `--text` is what you wrote above it.
-        body: Option.match(text, {
-          onNone: () => record.body,
-          onSome: written => `${written}${splitQuote(record.body).quote}`,
-        }),
-        attachments,
-      };
-      // Refused here rather than at send: what draft prints is what send can send.
-      yield* claimFor({ identity, key, record: content, now });
-      yield* upload(added);
-      const saved = yield* vault.use(store => replaceDraft(store, draftId, content, now));
-      if (!saved.ok) return yield* refusedSave(draftId, saved);
-      return yield* printJson(draftJson({ webUrl, key, record: saved.handle.record }));
-    }
+      if (starts.length + (Option.isSome(edit) ? 1 : 0) > 1) {
+        return yield* new UsageError({
+          message: 'Give one of --reply, --reply-all, --forward and --edit',
+        });
+      }
+      const vault = yield* Vault;
+      const { webUrl } = yield* Settings;
+      const { identities } = yield* Mail;
+      const text = yield* Effect.transposeOption(Option.map(fields.text, readText));
+      const added = (yield* Effect.forEach(attach, readAttachment)).flatMap(staged);
+      const now = yield* Clock.currentTimeMillis;
 
-    const { identity, content, forwarded, readFrom } = yield* startDraft({
-      ...fields,
-      request: starts[0] ?? null,
-      text,
-    });
-    const missing = forwarded.find(
-      ({ content, fileId }) => content === undefined && fileId === undefined,
-    );
-    if (missing !== undefined) {
-      return yield* new UsageError({
-        message: `The attachment ${missing.name} came without its bytes, so it can't be forwarded`,
+      if (Option.isSome(edit)) {
+        const draftId = edit.value;
+        const { key, version, record } = yield* readDraft(draftId);
+        if (record.deletedAt !== undefined) return yield* goneDraft(draftId, record);
+        // Whatever its age: a claim left behind may have reached SMTP, and an edit would clear it.
+        if (record.send !== undefined || record.unconfirmedSend !== undefined) {
+          return yield* new DraftSending({
+            message: `The draft ${draftId} holds a send that is in flight or unsettled; settle it in mail.yozz.app before editing`,
+          });
+        }
+        if (version !== record.contentVersion) {
+          return yield* conflictOf(draftId, draftIdOf(key, record.contentVersion));
+        }
+        const changes = [fields.from, fields.to, fields.cc, fields.bcc, fields.subject, text];
+        if (changes.every(Option.isNone) && added.length === 0) {
+          return yield* new UsageError({ message: 'Give at least one field to change' });
+        }
+        if (Option.isNone(fields.from) && record.from === '') {
+          return yield* new UsageError({
+            message:
+              'The draft has no From address yet; pass --from, one of your addresses (yozz whoami lists them)',
+          });
+        }
+        const identity = yield* identityOf(
+          identities,
+          Option.getOrElse(fields.from, () => record.from),
+        );
+        const attachments = yield* withAdded(record.attachments ?? [], added);
+        const {
+          contentVersion: _version,
+          send: _send,
+          unconfirmedSend: _unconfirmed,
+          sentMessageId: _sent,
+          deletedAt: _deleted,
+          ...kept
+        } = record;
+        const content = {
+          ...kept,
+          from: identity.address,
+          to: Option.getOrElse(fields.to, () => record.to),
+          cc: Option.getOrElse(fields.cc, () => record.cc),
+          bcc: Option.getOrElse(fields.bcc, () => record.bcc),
+          subject: Option.getOrElse(fields.subject, () => record.subject),
+          // The quote stays: `--text` is what you wrote above it.
+          body: Option.match(text, {
+            onNone: () => record.body,
+            onSome: written => `${written}${splitQuote(record.body).quote}`,
+          }),
+          attachments,
+        };
+        // Refused here rather than at send: what draft prints is what send can send.
+        yield* claimFor({ identity, key, record: content, now });
+        yield* upload(added);
+        const saved = yield* vault.use(store => replaceDraft(store, draftId, content, now));
+        if (!saved.ok) return yield* refusedSave(draftId, saved);
+        return yield* printJson(draftJson({ webUrl, key, record: saved.handle.record }));
+      }
+
+      const { identity, content, forwarded, readFrom } = yield* startDraft({
+        ...fields,
+        request: starts[0] ?? null,
+        text,
       });
-    }
-    // A file already in R2 (a forward of a send-only Sent message) is named again, not copied.
-    const alreadyStored = forwarded.flatMap(({ fileId, name, size, kind, mimeType }) =>
-      fileId === undefined
-        ? []
-        : [{ id: fileId, name, size, kind, ...(mimeType === undefined ? {} : { mimeType }) }],
-    );
-    const toUpload = [...forwarded.flatMap(staged), ...added];
-    const attachments = yield* withAdded(alreadyStored, toUpload);
-    const withFiles = { ...content, attachments };
-    yield* claimFor({ identity, key: crypto.randomUUID(), record: withFiles, now });
-    yield* upload(toUpload);
-    const created = yield* vault.use(store => createDraft(store, withFiles, now));
-    if (!created.ok) return yield* refusedSave('the new draft', created);
-    const { draftKey, record } = created.handle;
-    yield* printJson({ ...draftJson({ webUrl, key: draftKey, record }), ...readFrom });
-  }, reportFailure),
+      const missing = forwarded.find(
+        ({ content, fileId }) => content === undefined && fileId === undefined,
+      );
+      if (missing !== undefined) {
+        return yield* new UsageError({
+          message: `The attachment ${missing.name} came without its bytes, so it can't be forwarded`,
+        });
+      }
+      // A file already in R2 (a forward of a send-only Sent message) is named again, not copied.
+      const alreadyStored = forwarded.flatMap(({ fileId, name, size, kind, mimeType }) =>
+        fileId === undefined
+          ? []
+          : [{ id: fileId, name, size, kind, ...(mimeType === undefined ? {} : { mimeType }) }],
+      );
+      const toUpload = [...forwarded.flatMap(staged), ...added];
+      const attachments = yield* withAdded(alreadyStored, toUpload);
+      const withFiles = { ...content, attachments };
+      yield* claimFor({ identity, key: crypto.randomUUID(), record: withFiles, now });
+      yield* upload(toUpload);
+      const created = yield* vault.use(store => createDraft(store, withFiles, now));
+      if (!created.ok) return yield* refusedSave('the new draft', created);
+      const { draftKey, record } = created.handle;
+      yield* printJson({ ...draftJson({ webUrl, key: draftKey, record }), ...readFrom });
+    },
+    reportFailure,
+    reportsAs('draft'),
+  ),
 ).pipe(
   Command.withShortDescription('Write or change a draft; prints exactly what send will send'),
   Command.withDescription(`Write a draft, or change one, and print it whole: exactly what \`yozz send\` will send. Every write makes a new version, so send the draftId the last draft printed.

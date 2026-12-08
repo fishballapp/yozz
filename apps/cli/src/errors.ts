@@ -52,10 +52,17 @@ export class NotFound extends Schema.TaggedError<NotFound>()('NotFound', {
   message: Schema.String,
 }) {}
 
+/**
+ * A pre-filled feedback link for the person, on a mail failure worth reporting; never opened or
+ * submitted by yozz, and never to be by an agent.
+ */
+const reportUrl = Schema.optional(Schema.String);
+
 /** An IMAP, SMTP, TLS or sign-in failure, naming the address and saying what went wrong. */
 export class MailServerError extends Schema.TaggedError<MailServerError>()('MailServerError', {
   message: Schema.String,
   address: Schema.String,
+  reportUrl,
 }) {}
 
 /** The draft version named is not its newest: someone wrote another, `currentDraftId` (null when the draft is gone). */
@@ -75,11 +82,13 @@ export class SendRefused extends Schema.TaggedError<SendRefused>()('SendRefused'
   address: Schema.String,
   /** The version to send again: giving the draft back made a new one. */
   currentDraftId: Schema.String,
+  reportUrl,
 }) {}
 
 /** Nobody saw whether the mail server took the message; the person settles it in mail.yozz.app. */
 export class SendUnconfirmed extends Schema.TaggedError<SendUnconfirmed>()('SendUnconfirmed', {
   message: Schema.String,
+  reportUrl,
 }) {}
 
 /** `list --wait` elapsed with no new mail. */

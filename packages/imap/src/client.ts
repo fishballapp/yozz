@@ -428,7 +428,11 @@ export const createImapClient = (
         };
       }
       if (status === 'BYE') {
-        const reason = { kind: 'bye' as const, text: res.value.untagged.text };
+        const reason = {
+          kind: 'bye' as const,
+          text: res.value.untagged.text,
+          ...(res.value.untagged.code !== null && { code: res.value.untagged.code }),
+        };
         isClosed = true;
         failureReason = reason;
         return { ok: false, reason };
@@ -540,12 +544,24 @@ export const createImapClient = (
               }
               if (resp.untagged.kind === 'status' && resp.untagged.status === 'BYE') {
                 if (options?.allowBye !== true) {
-                  const reason = { kind: 'bye' as const, text: resp.untagged.text };
+                  const reason = {
+                    kind: 'bye' as const,
+                    text: resp.untagged.text,
+                    ...(resp.untagged.code !== null && {
+                      ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+                    }),
+                  };
                   isClosed = true;
                   failureReason = reason;
                   return { ok: false, reason };
                 }
-                allowedByeReason = { kind: 'bye', text: resp.untagged.text };
+                allowedByeReason = {
+                  kind: 'bye',
+                  text: resp.untagged.text,
+                  ...(resp.untagged.code !== null && {
+                    ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+                  }),
+                };
               }
             } else if (resp.kind === 'continuation') {
               continuationReceived = true;
@@ -566,10 +582,24 @@ export const createImapClient = (
                 return { ok: false, reason: failureReason };
               }
               if (resp.status === 'NO') {
-                return { ok: false, reason: { kind: 'no', text: resp.text } };
+                return {
+                  ok: false,
+                  reason: {
+                    kind: 'no',
+                    text: resp.text,
+                    ...(resp.code !== null && { code: resp.code }),
+                  },
+                };
               }
               if (resp.status === 'BAD') {
-                return { ok: false, reason: { kind: 'bad', text: resp.text } };
+                return {
+                  ok: false,
+                  reason: {
+                    kind: 'bad',
+                    text: resp.text,
+                    ...(resp.code !== null && { code: resp.code }),
+                  },
+                };
               }
             }
           }
@@ -599,12 +629,22 @@ export const createImapClient = (
 
         if (resp.untagged.kind === 'status' && resp.untagged.status === 'BYE') {
           if (options?.allowBye !== true) {
-            const reason = { kind: 'bye' as const, text: resp.untagged.text };
+            const reason = {
+              kind: 'bye' as const,
+              text: resp.untagged.text,
+              ...(resp.untagged.code !== null && {
+                ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+              }),
+            };
             isClosed = true;
             failureReason = reason;
             return { ok: false, reason };
           }
-          allowedByeReason = { kind: 'bye', text: resp.untagged.text };
+          allowedByeReason = {
+            kind: 'bye',
+            text: resp.untagged.text,
+            ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+          };
         }
       } else if (resp.kind === 'continuation') {
         if (options?.onContinuation !== undefined) {
@@ -637,10 +677,20 @@ export const createImapClient = (
           return { ok: true, value: { tagged: resp, untagged: untaggedList, seenCapability } };
         }
         if (resp.status === 'NO') {
-          return { ok: false, reason: { kind: 'no', text: resp.text } };
+          return {
+            ok: false,
+            reason: { kind: 'no', text: resp.text, ...(resp.code !== null && { code: resp.code }) },
+          };
         }
         if (resp.status === 'BAD') {
-          return { ok: false, reason: { kind: 'bad', text: resp.text } };
+          return {
+            ok: false,
+            reason: {
+              kind: 'bad',
+              text: resp.text,
+              ...(resp.code !== null && { code: resp.code }),
+            },
+          };
         }
       }
     }
@@ -1042,7 +1092,13 @@ export const createImapClient = (
           if (resp.kind === 'untagged') {
             onUntagged?.(resp.untagged);
             if (resp.untagged.kind === 'status' && resp.untagged.status === 'BYE') {
-              const reason = { kind: 'bye' as const, text: resp.untagged.text };
+              const reason = {
+                kind: 'bye' as const,
+                text: resp.untagged.text,
+                ...(resp.untagged.code !== null && {
+                  ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+                }),
+              };
               isClosed = true;
               failureReason = reason;
               return { ok: false, reason };
@@ -1059,9 +1115,25 @@ export const createImapClient = (
               };
               return { ok: false, reason: failureReason };
             }
-            if (resp.status === 'NO') return { ok: false, reason: { kind: 'no', text: resp.text } };
+            if (resp.status === 'NO') {
+              return {
+                ok: false,
+                reason: {
+                  kind: 'no',
+                  text: resp.text,
+                  ...(resp.code !== null && { code: resp.code }),
+                },
+              };
+            }
             if (resp.status === 'BAD') {
-              return { ok: false, reason: { kind: 'bad', text: resp.text } };
+              return {
+                ok: false,
+                reason: {
+                  kind: 'bad',
+                  text: resp.text,
+                  ...(resp.code !== null && { code: resp.code }),
+                },
+              };
             }
             isClosed = true;
             failureReason = {
@@ -1087,7 +1159,13 @@ export const createImapClient = (
           if (resp.kind === 'untagged') {
             onUntagged?.(resp.untagged);
             if (resp.untagged.kind === 'status' && resp.untagged.status === 'BYE') {
-              const reason = { kind: 'bye' as const, text: resp.untagged.text };
+              const reason = {
+                kind: 'bye' as const,
+                text: resp.untagged.text,
+                ...(resp.untagged.code !== null && {
+                  ...(resp.untagged.code !== null && { code: resp.untagged.code }),
+                }),
+              };
               isClosed = true;
               failureReason = reason;
               return { ok: false, reason };
@@ -1120,9 +1198,25 @@ export const createImapClient = (
               return { ok: false, reason: failureReason };
             }
             if (resp.status === 'OK') return { ok: true, value: undefined };
-            if (resp.status === 'NO') return { ok: false, reason: { kind: 'no', text: resp.text } };
+            if (resp.status === 'NO') {
+              return {
+                ok: false,
+                reason: {
+                  kind: 'no',
+                  text: resp.text,
+                  ...(resp.code !== null && { code: resp.code }),
+                },
+              };
+            }
             if (resp.status === 'BAD') {
-              return { ok: false, reason: { kind: 'bad', text: resp.text } };
+              return {
+                ok: false,
+                reason: {
+                  kind: 'bad',
+                  text: resp.text,
+                  ...(resp.code !== null && { code: resp.code }),
+                },
+              };
             }
           }
         }

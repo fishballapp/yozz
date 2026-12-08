@@ -1,5 +1,6 @@
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import { isReportableMailFailure, type MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { planOf } from '@yozz.app/mail/threads/server-search';
 import {
   type Listing,
@@ -9,6 +10,8 @@ import {
   viewShown,
 } from '@yozz.app/mail/threads/views';
 import { type ReactNode, useRef } from 'react';
+import { webMailDiagnostic } from '../feedback/mail-problem';
+import { ReportProblemLink } from '../feedback/ReportProblemLink';
 import { useMail } from '../store/MailProvider';
 import { SearchBox } from './SearchBox';
 import { nameOfView } from './view-name';
@@ -22,26 +25,58 @@ const ListLine = ({ query }: { query: string }) => {
   const hostOf = (address: string) =>
     mailboxes.find(mailbox => mailbox.address === address)?.imap.host ?? address;
   const running = serverSearch?.query === query ? serverSearch : null;
-  const line = (() => {
+  const line = ((): {
+    readonly text: string;
+    readonly whole?: string;
+    readonly retry?: () => void;
+    /** Set only beside a failure worth reporting, which is what puts Report a problem there. */
+    readonly diagnostic?: MailDiagnostic | undefined;
+  } | null => {
     const failedMailbox = mailboxes.find(({ address }) => syncStates[address]?.status === 'failed');
     const failedSync = failedMailbox === undefined ? undefined : syncStates[failedMailbox.address];
     if (failedMailbox !== undefined && failedSync?.status === 'failed') {
       const text = describeMailFailure(failedSync.failure, failedMailbox.imap.host);
-      return { text, whole: text, retry: () => void sync(failedMailbox.address) };
+      return {
+        text,
+        whole: text,
+        retry: () => void sync(failedMailbox.address),
+        diagnostic: webMailDiagnostic({
+          failure: failedSync.failure,
+          record: failedMailbox,
+          server: 'imap',
+          operation: 'imap.sync',
+        }),
+      };
     }
     const problem = sentCopyError ?? mailError;
-    if (problem !== null) return { text: problem, whole: problem };
+    if (problem !== null) {
+      return { text: problem.message, whole: problem.message, diagnostic: problem.diagnostic };
+    }
     if (running === null) return null;
     if (running.phase !== 'settled') return { text: 'Fetching more mail…' };
     if (running.failed.length === 0) return null;
     const asked = planOf(query, mailboxes)?.mailboxes.length ?? running.failed.length;
     const addresses = running.failed.map(({ address }) => address).join(', ');
+    const reportable = running.failed.find(({ failure }) => isReportableMailFailure(failure));
+    const reportableMailbox =
+      reportable === undefined
+        ? undefined
+        : mailboxes.find(({ address }) => address === reportable.address);
     return {
       text: `${running.failed.length} of ${asked} ${asked === 1 ? 'address' : 'addresses'} couldn't be searched. ${addresses} may be missing results.`,
       whole: running.failed
         .map(({ address, failure }) => describeMailFailure(failure, hostOf(address)))
         .join('\n'),
       retry: () => search.retry(),
+      diagnostic:
+        reportable === undefined || reportableMailbox === undefined
+          ? undefined
+          : webMailDiagnostic({
+              failure: reportable.failure,
+              record: reportableMailbox,
+              server: 'imap',
+              operation: 'imap.search',
+            }),
     };
   })();
   if (line === null) return null;
@@ -52,15 +87,25 @@ const ListLine = ({ query }: { query: string }) => {
       className="-mt-1 flex min-w-0 items-center gap-1 pr-2 pb-2.5 pl-14 text-2xs text-paper-faint lg:items-baseline lg:gap-3 lg:pl-8.5"
     >
       <span className="min-w-0">{line.text}</span>
-      {line.retry !== undefined && (
-        <button
-          type="button"
-          onClick={line.retry}
-          // A 44px target on a phone, without making the line that tall.
-          className="-my-1.5 ml-auto flex min-h-11 shrink-0 items-center pl-3 text-paper-dim underline underline-offset-3 transition-colors hover:text-paper lg:my-0 lg:min-h-0 lg:pl-0"
-        >
-          Retry
-        </button>
+      {(line.retry !== undefined || line.diagnostic !== undefined) && (
+        // Each a 44px target on a phone, without making the line that tall.
+        <span className="-my-1.5 ml-auto flex shrink-0 items-center gap-3 pl-3 lg:my-0 lg:pl-0">
+          {line.diagnostic !== undefined && (
+            <ReportProblemLink
+              diagnostic={line.diagnostic}
+              className="flex min-h-11 items-center underline-offset-3 lg:min-h-0"
+            />
+          )}
+          {line.retry !== undefined && (
+            <button
+              type="button"
+              onClick={line.retry}
+              className="flex min-h-11 items-center text-paper-dim underline underline-offset-3 transition-colors hover:text-paper lg:min-h-0"
+            >
+              Retry
+            </button>
+          )}
+        </span>
       )}
     </p>
   );

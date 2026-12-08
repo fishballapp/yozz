@@ -10,6 +10,7 @@ import {
   uploadAttachment,
 } from '@internal/feedback';
 import { useRouter } from '@tanstack/react-router';
+import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import {
   createContext,
   type ReactNode,
@@ -44,6 +45,8 @@ type OpenFeedbackOptions = {
   readonly host?: FeedbackHost;
   /** Where focus lands on close when the control that opened it is gone (the mobile rail). */
   readonly returnFocusTo?: RefObject<HTMLElement | null>;
+  /** The mail failure a Report a problem link stood beside; offered, never sent unasked. */
+  readonly diagnostic?: MailDiagnostic;
 };
 
 type FeedbackContextValue = {
@@ -80,6 +83,7 @@ type FeedbackDialogValue = {
   readonly setMessage: (message: string) => void;
   readonly setEmail: (email: string) => void;
   readonly setWebsite: (website: string) => void;
+  readonly setDiagnosticIncluded: (isIncluded: boolean) => void;
   readonly addFiles: (files: readonly File[]) => void;
   readonly removeAttachment: (key: string) => void;
   readonly retryAttachment: (key: string) => void;
@@ -197,6 +201,7 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
       kind,
       host: nextHost = 'root',
       returnFocusTo: nextReturnFocusTo,
+      diagnostic,
     }: OpenFeedbackOptions = {}) => {
       if (isOpenRef.current) return;
       revokePreviews();
@@ -208,6 +213,7 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
           idempotencyKey: createIdempotencyKey(),
           screen: toFeedbackScreen(router.state.matches.at(-1)?.routeId),
           locale: localeOf(),
+          diagnostic,
         }),
       });
       setHost(nextHost);
@@ -350,6 +356,8 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
       setMessage: message => dispatch({ type: 'messageChanged', message }),
       setEmail: email => dispatch({ type: 'emailChanged', email }),
       setWebsite: website => dispatch({ type: 'websiteChanged', website }),
+      setDiagnosticIncluded: isIncluded =>
+        dispatch({ type: 'diagnosticIncludedChanged', isIncluded }),
       addFiles: files => {
         const { phase, attachments } = draftRef.current;
         if (phase !== 'editing' || files.length === 0) return;
@@ -450,7 +458,7 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
       },
       editNote: () => dispatch({ type: 'noteEdited', idempotencyKey: createIdempotencyKey() }),
       sendAnother: () => {
-        const { screen, locale } = draftRef.current;
+        const { screen, locale, diagnostic } = draftRef.current;
         revokePreviews();
         dispatch({
           type: 'reset',
@@ -460,6 +468,7 @@ export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
             idempotencyKey: createIdempotencyKey(),
             screen,
             locale,
+            diagnostic,
           }),
         });
         setAnnouncement('');

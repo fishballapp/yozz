@@ -26,6 +26,7 @@ import type { SendEffects } from '@yozz.app/mail/compose/send-machine';
 import type { SentRecord } from '@yozz.app/mail/compose/sent-record';
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import { recipientStringsOf } from '@yozz.app/mail/diagnostics';
 import type { MailboxSummaries, VaultSentMessage } from '@yozz.app/mail/threads/summaries';
 import type { Attachment, ThreadState } from '@yozz.app/mail/threads/thread';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
@@ -35,6 +36,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { SendReport } from '../compose/draft';
 import { clearDraft, loadDraft, saveDraft } from '../compose/draft-device';
 import { type ComposeIntent, draftKeyOfIntent, isUntouched } from '../compose/intent';
+import { type MailProblem, mailProblemOf, webMailDiagnostic } from '../feedback/mail-problem';
 import type { ActivityTracker } from '../relay/activity';
 import type { RunOn } from '../relay/live';
 import { isDemo } from '../ui/chrome';
@@ -119,6 +121,11 @@ const draftFileOfSeed = (file: Attachment, isDemoSend: boolean): DraftFile => {
   return { ...file, id: crypto.randomUUID(), upload };
 };
 
+/** A failure line about one draft's send. */
+export type DraftProblem = MailProblem & { readonly draftKey: string };
+
+export type SentCopyProblem = DraftProblem;
+
 /** What a send reads files through: the session's stores. */
 type VaultStores = { readonly store: RecordStore; readonly files: FileStore };
 
@@ -142,8 +149,11 @@ const composeOf = (intent: ComposeIntent, opened: ComposeDraft, isFresh: boolean
 export type ComposerShared = {
   /** Every live draft in the vault, other devices' included. */
   drafts: readonly DraftHandle[];
-  /** A send whose Sent-folder copy did not store; cleared by the next send that does. */
-  sentCopyError: string | null;
+  /**
+   * A send whose Sent-folder copy did not store, and the draft it was; cleared by the next send
+   * that does.
+   */
+  sentCopyError: SentCopyProblem | null;
   /** Writes a draft record from outside the composer (agent tools). Refused while the composer holds that draft. */
   writeDraft: (input: {
     readonly draftId?: string;
@@ -173,6 +183,8 @@ export type Composer = {
   resolveDraftConflict: (choice: 'theirs' | 'mine') => void;
   /** `'sending'`: a send is running, here or elsewhere. `'unconfirmed'`: nobody saw SMTP's answer. `'accepted'`: it went out, and only its copy in Sent is left. */
   openSendState: 'sending' | 'unconfirmed' | 'accepted' | null;
+  /** The mail server's refusal of a send, kept for the draft it gave back until it is sent again. */
+  sendRefusal: DraftProblem | null;
   /** No write may change the open draft: a send is running, or its lost answer waits on the person. */
   isOpenDraftFrozen: boolean;
   /** The send on the open draft has ended and its record is gone, so nothing may write or send it; it is closing. */
@@ -259,7 +271,8 @@ export const useComposerStore = ({
   const [draftConflict, setDraftConflict] = useState<DraftHandle | null>(null);
   /** Set while the newest text is not in the vault. */
   const [draftError, setDraftError] = useState<string | null>(null);
-  const [sentCopyError, setSentCopyError] = useState<string | null>(null);
+  const [sentCopyError, setSentCopyError] = useState<SentCopyProblem | null>(null);
+  const [sendRefusal, setSendRefusal] = useState<DraftProblem | null>(null);
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
   const draftRef = useRef<ComposeDraft | null>(null);
   draftRef.current = draft;
@@ -462,6 +475,7 @@ export const useComposerStore = ({
           import('@yozz.app/mail/compose/send-machine'),
           import('@yozz.app/mail/compose/sent-vault'),
         ]);
+        setSendRefusal(current => (current?.draftKey === handle.draftKey ? null : current));
         const progress = await driveSend(sendEffectsFor(stores, runOn, identity, held), handle);
         if (!isCurrent()) return { state: 'ended' };
         // SMTP refused the message; the mailbox's IMAP host is where the Sent copy was going.
@@ -484,7 +498,7 @@ export const useComposerStore = ({
 
         if (progress.done && !progress.sentCopy.ok) {
           const detail = `${imapHost} has no Sent folder to keep a copy in`;
-          setSentCopyError(`sent, but ${detail}`);
+          setSentCopyError({ message: `sent, but ${detail}`, draftKey: handle.draftKey });
           // No sync will ever find a copy, so this tab's stays until lock, and is the only one.
           if (isInbound(identity)) showSent();
           setDrafts(dropSent);
@@ -511,6 +525,22 @@ export const useComposerStore = ({
           const live = await listDrafts(store);
           if (!isCurrent()) return { state: 'ended' };
           setDrafts(live);
+          // Reopened, the draft says what the server said, with Report a problem when it is worth one.
+          setSendRefusal({
+            ...mailProblemOf(
+              describeMailFailure(progress.error, smtpHost),
+              progress.isFileUnreadable
+                ? undefined
+                : webMailDiagnostic({
+                    failure: progress.error,
+                    record: identity,
+                    server: 'smtp',
+                    operation: 'smtp.submit',
+                    redact: recipientStringsOf(handle.record),
+                  }),
+            ),
+            draftKey: handle.draftKey,
+          });
           return {
             state: 'refused',
             // Only here: the draft is back, so its Reopen is there to press. The copy path has neither.
@@ -534,7 +564,21 @@ export const useComposerStore = ({
             }
             return `the copy was not stored · ${describeMailFailure(error, imapHost)}`;
           })();
-          setSentCopyError(`sent, but ${detail}`);
+          setSentCopyError({
+            ...mailProblemOf(
+              `sent, but ${detail}`,
+              webMailDiagnostic({
+                failure: error,
+                record: identity,
+                redact: recipientStringsOf(handle.record),
+                // A send-only address keeps its copy in the vault, which no mail server holds.
+                ...(isInbound(identity)
+                  ? { server: 'imap', operation: 'imap.append', folderRole: 'sent' }
+                  : { operation: 'vault.sent-copy' }),
+              }),
+            ),
+            draftKey: handle.draftKey,
+          });
           // It went out, and until the next unlock retries the copy, this tab's is the only one.
           if (isInbound(identity)) showSent();
           setDrafts(dropSent);
@@ -547,7 +591,7 @@ export const useComposerStore = ({
         if (!isCurrent()) return { state: 'ended' };
         setDrafts(live);
         const detail = "nobody saw the server's answer · check Sent before resending";
-        setSentCopyError(detail);
+        setSentCopyError({ message: detail, draftKey: handle.draftKey });
         return { state: 'unsettled', detail };
       } catch (error) {
         // Nothing may throw past here: the composer has closed and the "Sending…" toast has no timeout.
@@ -555,7 +599,10 @@ export const useComposerStore = ({
         const detail = `${
           error instanceof Error ? error.message : String(error)
         } · check Sent before resending`;
-        setSentCopyError(`the send did not finish · ${detail}`);
+        setSentCopyError({
+          message: `the send did not finish · ${detail}`,
+          draftKey: handle.draftKey,
+        });
         return { state: 'unsettled', detail };
       } finally {
         end();
@@ -1212,6 +1259,7 @@ export const useComposerStore = ({
     setVaultSent([]);
     setJustSent([]);
     setSentCopyError(null);
+    setSendRefusal(null);
     setDraftError(null);
     setDraft(null);
     setDrafts([]);
@@ -1324,6 +1372,7 @@ export const useComposerStore = ({
       draftError,
       resolveDraftConflict,
       openSendState,
+      sendRefusal,
       isOpenDraftFrozen,
       isOpenSendOver,
       sendAgain,
@@ -1576,6 +1625,7 @@ export const useComposerStore = ({
       draftError,
       resolveDraftConflict,
       openSendState,
+      sendRefusal,
       isOpenDraftFrozen,
       isOpenSendOver,
       sendAgain,

@@ -22,6 +22,8 @@ export type FakeSmtpServer = {
   readonly commands: string[];
   /** What the server answers to the end of the next DATA. */
   answer: DataAnswer;
+  /** The reply line a `refuse` answers with. */
+  refusal: string;
   /** Every quiet limit a connection was given, in order. */
   readonly quietLimits: number[];
   readonly open: () => MailSocket;
@@ -40,6 +42,7 @@ export const makeFakeSmtpServer = ({
     delivered: [],
     commands: [],
     answer: 'accept',
+    refusal: '554 Message rejected',
     quietLimits: [],
     open: () => {
       const { client, server: end, close } = pipe();
@@ -107,7 +110,7 @@ export const makeFakeSmtpServer = ({
           lines.push(next.startsWith('..') ? next.slice(1) : next);
         }
         if (server.answer === 'refuse') {
-          await send('554 Message rejected\r\n');
+          await send(`${server.refusal}\r\n`);
           continue;
         }
         server.delivered.push({ from, to, data: lines.join('\r\n') });

@@ -61,36 +61,47 @@ export const kindTagOf = ({
 
 // --- Fields -------------------------------------------------------------------------------------
 
-export const MESSAGE_EMPTY = 'Write a message before sending.';
+/** With technical details on offer, ticking them is the other way to send. */
+export const messageEmpty = (hasDiagnostic: boolean): string =>
+  hasDiagnostic
+    ? 'Write a message, or include technical details, before sending.'
+    : 'Write a message before sending.';
 export const EMAIL_INVALID = 'Check this email address, or leave it blank.';
 
-/** The counter stays hidden below this many UTF-16 code units: a healthy note is silent. */
-const COUNTER_FROM_LENGTH = 3600;
+/** The counter stays hidden until this few UTF-16 code units are left: a healthy note is silent. */
+const COUNTER_FROM_REMAINING = 400;
 
 const charactersLeft = (remaining: number) =>
   `${plural(remaining, 'character', 'characters')} left`;
 
-/** What the line under Message shows for a length: nothing, a quiet countdown, or how far over. */
+/**
+ * What the line under Message shows for a length: nothing, a quiet countdown, or how far over.
+ * `maxLength` is less than the service's limit when technical details ride along.
+ */
 export const describeMessageLength = (
   length: number,
+  maxLength: number = MAX_MESSAGE_LENGTH,
 ):
   | { readonly kind: 'quiet' }
   | { readonly kind: 'remaining'; readonly text: string }
   | { readonly kind: 'over'; readonly text: string } => {
-  if (length > MAX_MESSAGE_LENGTH) {
-    const over = length - MAX_MESSAGE_LENGTH;
+  if (length > maxLength) {
+    const over = length - maxLength;
     return {
       kind: 'over',
-      text: `Shorten by ${count.format(over)} ${over === 1 ? 'character' : 'characters'} to stay within 4,000.`,
+      text: `Shorten by ${count.format(over)} ${over === 1 ? 'character' : 'characters'} to stay within ${count.format(maxLength)}.`,
     };
   }
-  if (length < COUNTER_FROM_LENGTH) return { kind: 'quiet' };
-  return { kind: 'remaining', text: charactersLeft(MAX_MESSAGE_LENGTH - length) };
+  if (length < maxLength - COUNTER_FROM_REMAINING) return { kind: 'quiet' };
+  return { kind: 'remaining', text: charactersLeft(maxLength - length) };
 };
 
 /** The band a length sits in. The live region speaks only when it changes, never per keystroke. */
-export const messageMilestone = (length: number): 'none' | '400' | '100' | '0' | 'over' => {
-  const remaining = MAX_MESSAGE_LENGTH - length;
+export const messageMilestone = (
+  length: number,
+  maxLength: number = MAX_MESSAGE_LENGTH,
+): 'none' | '400' | '100' | '0' | 'over' => {
+  const remaining = maxLength - length;
   if (remaining < 0) return 'over';
   if (remaining === 0) return '0';
   if (remaining <= 100) return '100';
@@ -98,10 +109,13 @@ export const messageMilestone = (length: number): 'none' | '400' | '100' | '0' |
   return 'none';
 };
 
-export const milestoneAnnouncement = (length: number): string => {
-  const described = describeMessageLength(length);
+export const milestoneAnnouncement = (
+  length: number,
+  maxLength: number = MAX_MESSAGE_LENGTH,
+): string => {
+  const described = describeMessageLength(length, maxLength);
   if (described.kind === 'over') return described.text;
-  return `${charactersLeft(Math.max(0, MAX_MESSAGE_LENGTH - length))}.`;
+  return `${charactersLeft(Math.max(0, maxLength - length))}.`;
 };
 
 /** The line under Reply email, which says what the field is for in the state it is in. */
@@ -328,12 +342,20 @@ export const sendButtonLabel = (
     : `Uploading ${progress.position} of ${progress.total}…`;
 };
 
+/** What the dialog holds, for the lines that say it is still there after a refusal. */
+export type KeptContents = {
+  readonly fileCount: number;
+  /** No words of the person's own, only the technical details they ticked in. */
+  readonly isDiagnosticOnly: boolean;
+};
+
 /** What stays in the dialog after a refusal, so nobody wonders whether to type it again. */
-export const keptClause = (fileCount: number): string => {
-  if (fileCount === 0) return 'Your message is still here.';
+export const keptClause = ({ fileCount, isDiagnosticOnly }: KeptContents): string => {
+  const subject = isDiagnosticOnly ? 'Your technical details' : 'Your message';
+  if (fileCount === 0) return `${subject} ${isDiagnosticOnly ? 'are' : 'is'} still here.`;
   return fileCount === 1
-    ? 'Your message and file are still here.'
-    : 'Your message and files are still here.';
+    ? `${subject} and file are still here.`
+    : `${subject} and files are still here.`;
 };
 
 export type AmbiguousReason = 'network' | 'timeout' | 'server';
@@ -354,55 +376,85 @@ export const STILL_STUCK = `Still stuck? Email ${FEEDBACK_FALLBACK_EMAIL}.`;
 export const EARLIER_ATTEMPT_NOTICE =
   'Your earlier attempt may have gone through. Sending now sends a new note.';
 
-export const conflictAlert = (fileCount: number): string => {
-  if (fileCount === 0) {
-    return `Couldn't send your note right now. Your message is still here. Try again, or email ${FEEDBACK_FALLBACK_EMAIL}.`;
+export const conflictAlert = (kept: KeptContents): string => {
+  if (kept.fileCount === 0) {
+    return `Couldn't send your note right now. ${keptClause(kept)} Try again, or email ${FEEDBACK_FALLBACK_EMAIL}.`;
   }
-  if (fileCount === 1) {
-    return "Your uploaded file couldn't be attached (it may have expired or already been used). Your message and file are still here. Press Send feedback to upload it again, or remove it.";
+  if (kept.fileCount === 1) {
+    return `Your uploaded file couldn't be attached (it may have expired or already been used). ${keptClause(kept)} Press Send feedback to upload it again, or remove it.`;
   }
-  return "Your uploaded files couldn't be attached (they may have expired, already been used, or gone over 100 MB total). Your message and files are still here. Press Send feedback to upload them again, or remove a file first.";
+  return `Your uploaded files couldn't be attached (they may have expired, already been used, or gone over 100 MB total). ${keptClause(kept)} Press Send feedback to upload them again, or remove a file first.`;
 };
 
 export const rateLimitedAlert = ({
   retryAfterSeconds,
-  fileCount,
+  kept,
 }: {
   readonly retryAfterSeconds: number | undefined;
-  readonly fileCount: number;
+  readonly kept: KeptContents;
 }): string => {
   const duration = formatRetryAfter(retryAfterSeconds);
   const wait = duration === undefined ? 'Wait a moment and try again' : `Try again in ${duration}`;
-  return `You've sent a few notes recently. ${wait}, or email ${FEEDBACK_FALLBACK_EMAIL}. ${keptClause(fileCount)}`;
+  return `You've sent a few notes recently. ${wait}, or email ${FEEDBACK_FALLBACK_EMAIL}. ${keptClause(kept)}`;
 };
 
-export const invalidAlert = (fileCount: number): string =>
-  fileCount === 0
-    ? `Your note wasn't accepted. Check your message and reply email and try again, or email ${FEEDBACK_FALLBACK_EMAIL}. Your message is still here.`
-    : `Your note wasn't accepted. Check your message, files, and reply email and try again, or email ${FEEDBACK_FALLBACK_EMAIL}. ${keptClause(fileCount)}`;
+export const invalidAlert = (kept: KeptContents): string =>
+  kept.fileCount === 0
+    ? `Your note wasn't accepted. Check your message and reply email and try again, or email ${FEEDBACK_FALLBACK_EMAIL}. ${keptClause(kept)}`
+    : `Your note wasn't accepted. Check your message, files, and reply email and try again, or email ${FEEDBACK_FALLBACK_EMAIL}. ${keptClause(kept)}`;
 
 /** Never the service's own words: they name the app's slug. */
-export const NOT_FOUND_ALERT = `In-app feedback isn't available right now. Your message is still here so you can copy it and email ${FEEDBACK_FALLBACK_EMAIL} instead.`;
+export const notFoundAlert = ({ isDiagnosticOnly }: KeptContents): string => {
+  // The words alone: files can't be copied into an email.
+  const kept = keptClause({ fileCount: 0, isDiagnosticOnly }).replace(/\.$/u, '');
+  return `In-app feedback isn't available right now. ${kept} so you can copy ${isDiagnosticOnly ? 'them' : 'it'} and email ${FEEDBACK_FALLBACK_EMAIL} instead.`;
+};
+
+// --- Technical details --------------------------------------------------------------------------
+
+export const TECHNICAL_DETAILS_LABEL = 'Include technical details';
+
+export const TECHNICAL_DETAILS_HELP =
+  'Adds the failing step, mail server host and port, and a scrubbed server reply. No email addresses or mail content are included.';
+
+export const technicalDetailsToggleLabel = (isExpanded: boolean): string =>
+  isExpanded ? 'Hide details' : 'View details';
 
 // --- What's sent --------------------------------------------------------------------------------
 
+/** `a`, `a and b`, `a, b, and c`. */
+const listOf = (items: readonly string[]): string => {
+  if (items.length <= 2) return items.join(' and ');
+  return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
+};
+
 export const whatsSentContext = ({
+  hasMessage,
+  hasDiagnostic,
   hasFiles,
   hasEmail,
 }: {
+  readonly hasMessage: boolean;
+  readonly hasDiagnostic: boolean;
   readonly hasFiles: boolean;
   readonly hasEmail: boolean;
 }): string => {
-  if (hasFiles && hasEmail) return 'Sent with your message, attached files, and reply email:';
-  if (hasFiles) return 'Sent with your message and attached files:';
-  if (hasEmail) return 'Sent with your message and reply email:';
-  return 'Sent with your message:';
+  const parts = [
+    (hasMessage || !hasDiagnostic) && 'your message',
+    hasDiagnostic && 'the technical details above',
+    hasFiles && 'attached files',
+    hasEmail && 'reply email',
+  ].filter(part => part !== false);
+  return `Sent with ${listOf(parts)}:`;
 };
 
-export const WHATS_SENT_EXCLUSIONS =
-  'No account ID, analytics ID, device or OS version, mail server host, thread ID, or mailbox contents are included.';
+export const whatsSentExclusions = (hasDiagnostic: boolean): string =>
+  hasDiagnostic
+    ? 'No account ID, analytics ID, device or OS version, thread ID, or mailbox contents are included.'
+    : 'No account ID, analytics ID, device or OS version, mail server host, thread ID, or mailbox contents are included.';
 
-export const WHATS_SENT_STORAGE = `Stored outside your encrypted vault, in plaintext, by Fishball Ltd (the company behind YOZZ) on Cloudflare (database and private file bucket) for up to 365 days. A keyed hash of your IP address is kept for 48 hours for rate limiting. A plain-text email copy (your message, reply email if given, the fields above, and attachment filenames) is sent via Forward Email to ${FEEDBACK_FALLBACK_EMAIL} and is not removed by the 365-day sweep. When you leave a reply email, a short plain-text confirmation (without repeating your message or attachments) is also sent from noreply@feedback.fishball.app.`;
+export const whatsSentStorage = (hasDiagnostic: boolean): string =>
+  `Stored outside your encrypted vault, in plaintext, by Fishball Ltd (the company behind YOZZ) on Cloudflare (database and private file bucket) for up to 365 days. A keyed hash of your IP address is kept for 48 hours for rate limiting. A plain-text email copy (your message, ${hasDiagnostic ? 'the technical details above, ' : ''}reply email if given, the fields above, and attachment filenames) is sent via Forward Email to ${FEEDBACK_FALLBACK_EMAIL} and is not removed by the 365-day sweep. When you leave a reply email, a short plain-text confirmation (without repeating your message or attachments) is also sent from noreply@feedback.fishball.app.`;
 
 export const WHATS_SENT_DELETION = `Deleting your YOZZ account doesn't delete feedback already sent. Email ${FEEDBACK_FALLBACK_EMAIL} to ask for removal.`;
 

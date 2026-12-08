@@ -83,7 +83,9 @@ export const searchMail = Effect.fn('mail.searchMail')(function* ({
   const mail = yield* Mail;
   const cache = yield* Cache;
   const { answers, failed } = yield* perMailbox(mailboxes, mailbox =>
-    mail.use(mailbox, run => searchMailbox({ run, cache: cache.of(mailbox), folders, query })),
+    mail.use(mailbox, 'imap.search', run =>
+      searchMailbox({ run, cache: cache.of(mailbox), folders, query }),
+    ),
   );
   const matches = assembleMatches(
     answers.flatMap(({ mailbox, answer }) =>
@@ -198,7 +200,7 @@ const readWanted = Effect.fnUntraced(function* (
           const mark = yield* usingCache(() => cache.of(mailbox).folder(folder).getSync());
           const wanted = mark === null ? [] : wantedIn(folder, mark.uidValidity);
           if (mark === null || wanted.length === 0) return [];
-          const summaries = yield* mail.use(mailbox, run =>
+          const summaries = yield* mail.use(mailbox, 'imap.fetch', run =>
             run(lookUpTask({ folderName: mark.name, uidValidity: mark.uidValidity, wanted })),
           );
           return [[folder, { uidValidity: mark.uidValidity, summaries }] as const];

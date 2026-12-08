@@ -23,6 +23,7 @@ import {
 } from '@phosphor-icons/react';
 import { Link, useSearch } from '@tanstack/react-router';
 import { replyAllCc } from '@yozz.app/mail/compose/seed';
+import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { emlFilenameOf } from '@yozz.app/mail/threads/attachment-content';
 import { movesOffered } from '@yozz.app/mail/threads/reconcile';
 import type { SenderCheck, ThreadState } from '@yozz.app/mail/threads/thread';
@@ -515,10 +516,13 @@ const MessageBody = ({
   message,
   mode,
   onRetry,
+  failureDiagnostic,
 }: {
   message: Message;
   mode: ReadingMode;
   onRetry: () => void;
+  /** What Report a problem offers beside a body that would not load. */
+  failureDiagnostic: () => MailDiagnostic | undefined;
 }) => {
   switch (message.bodyStatus) {
     // Not yet read from the device: a cached body lands within a frame or two, so nothing flashes.
@@ -538,7 +542,7 @@ const MessageBody = ({
           >
             Try again
           </button>
-          <ReportProblemLink isPrefixed />
+          <ReportProblemLink isPrefixed diagnostic={failureDiagnostic()} />
         </p>
       );
     case undefined: {
@@ -610,6 +614,7 @@ export const ThreadReader = ({
     canDownloadRaw,
     fetchRawMessage,
     readStoredFile,
+    bodyFailureDiagnostic,
   } = useMail();
   const isMounted = useIsMounted();
   const inFlightDownloadsRef = useRef(new Set<string>());
@@ -926,6 +931,7 @@ export const ThreadReader = ({
                   message={message}
                   mode={mode}
                   onRetry={() => loadBody(thread.id, message.id)}
+                  failureDiagnostic={() => bodyFailureDiagnostic(message.id)}
                 />
               </div>
 

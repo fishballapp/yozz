@@ -1,3 +1,4 @@
+import { Checkbox } from '@base-ui/react/checkbox';
 import { Dialog } from '@base-ui/react/dialog';
 import { Toggle } from '@base-ui/react/toggle';
 import { ToggleGroup } from '@base-ui/react/toggle-group';
@@ -8,6 +9,7 @@ import {
   MAX_ATTACHMENTS_PER_SUBMISSION,
 } from '@internal/feedback';
 import { ArrowUpRightIcon, CaretDownIcon, CheckIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
+import { formatMailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { cn } from 'cn';
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -41,28 +43,33 @@ import {
   invalidAlert,
   isRetryableUpload,
   kindTagOf,
-  MESSAGE_EMPTY,
+  messageEmpty,
   messageMilestone,
   milestoneAnnouncement,
-  NOT_FOUND_ALERT,
+  notFoundAlert,
   quotaSummary,
   REFERENCE_HELP,
   rateLimitedAlert,
   replyEmailHelp,
   STILL_STUCK,
   sendButtonLabel,
+  TECHNICAL_DETAILS_HELP,
+  TECHNICAL_DETAILS_LABEL,
+  technicalDetailsToggleLabel,
   uploadFailureLine,
   uploadStoppedSummary,
   WHATS_SENT_DELETION,
-  WHATS_SENT_EXCLUSIONS,
-  WHATS_SENT_STORAGE,
   whatsSentContext,
+  whatsSentExclusions,
+  whatsSentStorage,
 } from './copy';
 import { type FeedbackHost, useFeedback, useFeedbackDialog } from './FeedbackProvider';
 import {
   type FeedbackAttachment,
   type FeedbackDraft,
+  hasIncludedDiagnostic,
   isDraftClean,
+  maxUserMessageLength,
   uploadedCountOf,
 } from './model';
 
@@ -349,6 +356,9 @@ const FeedbackForm = ({
         <div className="flex flex-col gap-6">
           <TopicField dialog={dialog} />
           <MessageField dialog={dialog} messageRef={messageRef} onMilestone={setMilestoneSpoken} />
+          {draft.diagnostic !== undefined && (
+            <TechnicalDetailsField dialog={dialog} onMilestone={setMilestoneSpoken} />
+          )}
           <AttachmentsField dialog={dialog} />
           <ReplyEmailField dialog={dialog} emailRef={emailRef} />
           {/* Never seen by a person, so only a bot fills it. */}
@@ -456,11 +466,17 @@ const MessageField = ({
   messageRef: RefObject<HTMLTextAreaElement | null>;
   onMilestone: (spoken: string) => void;
 }) => {
-  const { message, isMessageMissing, phase } = dialog.draft;
-  const length = describeMessageLength(message.length);
+  const { draft } = dialog;
+  const { message, isMessageMissing, phase } = draft;
+  const maxLength = maxUserMessageLength(draft);
+  const length = describeMessageLength(message.length, maxLength);
   const status = (() => {
     if (length.kind === 'over') return <p className="text-base text-danger">{length.text}</p>;
-    if (isMessageMissing) return <p className="text-base text-danger">{MESSAGE_EMPTY}</p>;
+    if (isMessageMissing) {
+      return (
+        <p className="text-base text-danger">{messageEmpty(draft.diagnostic !== undefined)}</p>
+      );
+    }
     if (length.kind === 'remaining') {
       return <p className="font-mono text-2xs text-paper-faint tabular-nums">{length.text}</p>;
     }
@@ -469,7 +485,9 @@ const MessageField = ({
 
   return (
     <div>
-      <FieldLabel htmlFor="feedback-message">Message</FieldLabel>
+      <FieldLabel htmlFor="feedback-message" isOptional={hasIncludedDiagnostic(draft)}>
+        Message
+      </FieldLabel>
       <Textarea
         ref={messageRef}
         id="feedback-message"
@@ -480,9 +498,10 @@ const MessageField = ({
         onChange={event => {
           const next = event.target.value;
           // Spoken only when the band changes, never on every keystroke.
-          if (messageMilestone(next.length) !== messageMilestone(message.length)) {
+          const nextMilestone = messageMilestone(next.length, maxLength);
+          if (nextMilestone !== messageMilestone(message.length, maxLength)) {
             onMilestone(
-              messageMilestone(next.length) === 'none' ? '' : milestoneAnnouncement(next.length),
+              nextMilestone === 'none' ? '' : milestoneAnnouncement(next.length, maxLength),
             );
           }
           dialog.setMessage(next);
@@ -495,6 +514,78 @@ const MessageField = ({
       <div id="feedback-message-status" className="mt-1.5 empty:hidden">
         {status}
       </div>
+    </div>
+  );
+};
+
+/**
+ * The opt-in for the mail failure the dialog was opened from: off until ticked, and readable before
+ * it is, as the exact text the note would carry.
+ */
+const TechnicalDetailsField = ({
+  dialog,
+  onMilestone,
+}: {
+  dialog: DialogValue;
+  onMilestone: (spoken: string) => void;
+}) => {
+  const { draft } = dialog;
+  const { diagnostic, isDiagnosticIncluded, phase, message } = draft;
+  const [isExpanded, setIsExpanded] = useState(false);
+  if (diagnostic === undefined) return null;
+  return (
+    <div>
+      {/* Phones keep 44px targets; the negative margins keep the group as tight as on desktop. */}
+      {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox.Root renders the control inside the label. */}
+      <label className="flex min-h-11 items-center gap-2.5 text-base text-paper max-sm:-my-2 sm:min-h-0">
+        <Checkbox.Root
+          checked={isDiagnosticIncluded}
+          onCheckedChange={isIncluded => {
+            // The details take room from the message, which can cross a band without a keystroke.
+            const before = messageMilestone(message.length, maxUserMessageLength(draft));
+            const afterMax = maxUserMessageLength({ diagnostic, isDiagnosticIncluded: isIncluded });
+            const after = messageMilestone(message.length, afterMax);
+            if (after !== before) {
+              onMilestone(after === 'none' ? '' : milestoneAnnouncement(message.length, afterMax));
+            }
+            dialog.setDiagnosticIncluded(isIncluded);
+          }}
+          disabled={phase !== 'editing'}
+          aria-describedby="feedback-technical-details-help"
+          className={cn(
+            'flex size-3.25 shrink-0 items-center justify-center border border-rule text-signal-ink outline-offset-2',
+            'data-[checked]:border-signal data-[checked]:bg-signal data-[disabled]:opacity-60',
+          )}
+        >
+          <Checkbox.Indicator>
+            <CheckIcon size={9} weight="bold" aria-hidden />
+          </Checkbox.Indicator>
+        </Checkbox.Root>
+        {TECHNICAL_DETAILS_LABEL}
+      </label>
+      <p
+        id="feedback-technical-details-help"
+        className="mt-1.5 max-w-[60ch] text-2xs text-paper-faint"
+      >
+        {TECHNICAL_DETAILS_HELP}
+      </p>
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        aria-controls="feedback-technical-details"
+        onClick={() => setIsExpanded(current => !current)}
+        className="mt-2 flex items-center gap-1.5 text-2xs text-paper-dim underline underline-offset-4 transition-colors hover:text-paper max-sm:-my-2 max-sm:min-h-11"
+      >
+        {technicalDetailsToggleLabel(isExpanded)}
+      </button>
+      {isExpanded && (
+        <pre
+          id="feedback-technical-details"
+          className="mt-2 border border-rule-soft bg-ink p-3 font-mono text-2xs break-words whitespace-pre-wrap text-paper-dim"
+        >
+          {formatMailDiagnostic(diagnostic)}
+        </pre>
+      )}
     </div>
   );
 };
@@ -744,6 +835,7 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
   const { draft } = dialog;
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const hasDiagnostic = hasIncludedDiagnostic(draft);
 
   return (
     <div ref={containerRef} className="border-t border-rule-soft pt-4">
@@ -773,6 +865,8 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
         >
           <p className="max-w-[60ch] text-base text-paper-dim">
             {whatsSentContext({
+              hasMessage: draft.message.trim() !== '',
+              hasDiagnostic,
               hasFiles: draft.attachments.length > 0,
               hasEmail: draft.email.trim() !== '',
             })}
@@ -785,9 +879,11 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
             {draft.screen !== undefined && <Definition term="Screen">{draft.screen}</Definition>}
             {draft.locale !== undefined && <Definition term="Locale">{draft.locale}</Definition>}
           </dl>
-          <p className="max-w-[60ch] text-base text-paper-dim">{WHATS_SENT_EXCLUSIONS}</p>
           <p className="max-w-[60ch] text-base text-paper-dim">
-            {withFallbackEmail(WHATS_SENT_STORAGE, 'noreply@feedback.fishball.app')}
+            {whatsSentExclusions(hasDiagnostic)}
+          </p>
+          <p className="max-w-[60ch] text-base text-paper-dim">
+            {withFallbackEmail(whatsSentStorage(hasDiagnostic), 'noreply@feedback.fishball.app')}
           </p>
           <p className="max-w-[60ch] text-base text-paper-dim">
             {withFallbackEmail(WHATS_SENT_DELETION)}
@@ -813,6 +909,10 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
 const noticeLineOf = (draft: FeedbackDraft): string | null => {
   const { notice, attachments } = draft;
   if (notice === undefined) return null;
+  const kept = {
+    fileCount: attachments.length,
+    isDiagnosticOnly: draft.message.trim() === '' && hasIncludedDiagnostic(draft),
+  };
   switch (notice.kind) {
     case 'upload_stopped': {
       const stopped = attachments.find(({ key }) => key === notice.key);
@@ -824,16 +924,13 @@ const noticeLineOf = (draft: FeedbackDraft): string | null => {
       });
     }
     case 'conflict':
-      return conflictAlert(attachments.length);
+      return conflictAlert(kept);
     case 'rate_limited':
-      return rateLimitedAlert({
-        retryAfterSeconds: notice.retryAfterSeconds,
-        fileCount: attachments.length,
-      });
+      return rateLimitedAlert({ retryAfterSeconds: notice.retryAfterSeconds, kept });
     case 'invalid':
-      return invalidAlert(attachments.length);
+      return invalidAlert(kept);
     case 'not_found':
-      return NOT_FOUND_ALERT;
+      return notFoundAlert(kept);
   }
 };
 

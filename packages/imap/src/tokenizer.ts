@@ -16,6 +16,8 @@ import {
   TAB,
 } from './bytes.ts';
 
+import type { ImapResponseCode } from './response.ts';
+
 export const DEFAULT_MAX_LITERAL_BYTES = 64 * 1024 * 1024;
 const MAX_UINT32 = 4294967295;
 
@@ -32,9 +34,9 @@ export type ImapToken =
   | { readonly kind: 'nil' };
 
 export type ImapFailure =
-  | { readonly kind: 'no'; readonly text: string }
-  | { readonly kind: 'bad'; readonly text: string }
-  | { readonly kind: 'bye'; readonly text: string }
+  | { readonly kind: 'no'; readonly text: string; readonly code?: ImapResponseCode | null }
+  | { readonly kind: 'bad'; readonly text: string; readonly code?: ImapResponseCode | null }
+  | { readonly kind: 'bye'; readonly text: string; readonly code?: ImapResponseCode | null }
   | { readonly kind: 'closed' }
   | { readonly kind: 'protocol'; readonly detail: string }
   | { readonly kind: 'unsupported'; readonly detail: string };

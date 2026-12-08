@@ -31,6 +31,7 @@ import { Cache, MailboxLayer } from '../cache/cache.ts';
 import { usingCache } from '../cache/disk.ts';
 import { PartialFailure, reportFailure, UsageError } from '../errors.ts';
 import { printJson } from '../output.ts';
+import { reportsAs } from '../report-url.ts';
 import { Mail, mailServerError } from './mail.ts';
 import { NOTICE } from './rows.ts';
 import { locate } from './search.ts';
@@ -106,214 +107,228 @@ export const updateCommand = Command.make(
       Flag.optional,
     ),
   },
-  Effect.fn('mail.update')(function* ({ ids, read, unread, star, unstar, move }) {
-    if ((read && unread) || (star && unstar)) {
-      return yield* new UsageError({
-        message: 'Give --read or --unread, and --star or --unstar, not both',
-      });
-    }
-    const writes = [
-      ...(read || unread ? [flagWrite('isUnread', unread)] : []),
-      ...(star || unstar ? [flagWrite('isStarred', star)] : []),
-      ...(Option.isSome(move) ? [moveWrite(move.value)] : []),
-    ];
-    if (writes.length === 0) {
-      return yield* new UsageError({
-        message: 'Nothing to change: give --read, --unread, --star, --unstar or --move',
-      });
-    }
-    const mail = yield* Mail;
-    const cache = yield* Cache;
-
-    // Every mailbox holding them syncs first, however fresh, so no write acts on a location
-    // mail.yozz.app changed a minute ago; the rest only when an id is cached nowhere. A search hit
-    // outside the cached window is read from where the search found it.
-    const located = yield* locate({ ids, force: true });
-    const { entries } = located;
-    // A mailbox that cannot sync is not written: its rows carry the failure.
-    const unsynced = new Map(located.unsynced.map(error => [error.address, error] as const));
-    const found = entries.flatMap(({ thread }) => (thread === null ? [] : [thread]));
-    const touched = new Set(found.flatMap(serverCopies).map(({ mailbox }) => mailbox));
-
-    const ops: PendingOp[] = [];
-    /** A conversation a write refused, with why; the writes after it leave it out. */
-    const refused = new Map<string, { readonly code: string; readonly message: string }>();
-    const offServer = new Set<string>();
-    /** A conversation a mailbox with no Junk folder held, with why: refused if nothing else moved. */
-    const keptOutOfJunk = new Map<string, { readonly code: string; readonly message: string }>();
-
-    /** One command per mailbox and folder over every conversation `write` changes. */
-    const apply = Effect.fnUntraced(function* (write: Write) {
-      const changing = found.filter(thread => !refused.has(thread.id) && write.isNeeded(thread));
-      for (const thread of changing) {
-        if (serverCopies(thread).length === 0) offServer.add(thread.id);
+  Effect.fn('mail.update')(
+    function* ({ ids, read, unread, star, unstar, move }) {
+      if ((read && unread) || (star && unstar)) {
+        return yield* new UsageError({
+          message: 'Give --read or --unread, and --star or --unstar, not both',
+        });
       }
-      yield* Effect.forEach(
-        mail.mailboxes,
-        Effect.fnUntraced(function* (mailbox: InboundAddress) {
-          const work = changing.flatMap(thread => {
-            const copies = serverCopies(thread).filter(
-              ({ mailbox: holder, folder }) => holder === mailbox.address && write.picks(folder),
-            );
-            return copies.length === 0 ? [] : [{ thread, copies }];
-          });
-          if (work.length === 0) return;
-          const failedSync = unsynced.get(mailbox.address);
-          if (failedSync !== undefined) {
-            for (const { thread } of work) {
-              refused.set(thread.id, { code: failedSync._tag, message: failedSync.message });
+      const writes = [
+        ...(read || unread ? [flagWrite('isUnread', unread)] : []),
+        ...(star || unstar ? [flagWrite('isStarred', star)] : []),
+        ...(Option.isSome(move) ? [moveWrite(move.value)] : []),
+      ];
+      if (writes.length === 0) {
+        return yield* new UsageError({
+          message: 'Nothing to change: give --read, --unread, --star, --unstar or --move',
+        });
+      }
+      const mail = yield* Mail;
+      const cache = yield* Cache;
+
+      // Every mailbox holding them syncs first, however fresh, so no write acts on a location
+      // mail.yozz.app changed a minute ago; the rest only when an id is cached nowhere. A search hit
+      // outside the cached window is read from where the search found it.
+      const located = yield* locate({ ids, force: true });
+      const { entries } = located;
+      // A mailbox that cannot sync is not written: its rows carry the failure.
+      const unsynced = new Map(located.unsynced.map(error => [error.address, error] as const));
+      const found = entries.flatMap(({ thread }) => (thread === null ? [] : [thread]));
+      const touched = new Set(found.flatMap(serverCopies).map(({ mailbox }) => mailbox));
+
+      const ops: PendingOp[] = [];
+      /** A conversation a write refused, with why; the writes after it leave it out. */
+      const refused = new Map<string, { readonly code: string; readonly message: string }>();
+      const offServer = new Set<string>();
+      /** A conversation a mailbox with no Junk folder held, with why: refused if nothing else moved. */
+      const keptOutOfJunk = new Map<string, { readonly code: string; readonly message: string }>();
+      /** The answer's one feedback link, from the first failure worth a report. */
+      let reportUrl = located.unsynced.find(error => error.reportUrl !== undefined)?.reportUrl;
+
+      /** One command per mailbox and folder over every conversation `write` changes. */
+      const apply = Effect.fnUntraced(function* (write: Write) {
+        const changing = found.filter(thread => !refused.has(thread.id) && write.isNeeded(thread));
+        for (const thread of changing) {
+          if (serverCopies(thread).length === 0) offServer.add(thread.id);
+        }
+        yield* Effect.forEach(
+          mail.mailboxes,
+          Effect.fnUntraced(function* (mailbox: InboundAddress) {
+            const work = changing.flatMap(thread => {
+              const copies = serverCopies(thread).filter(
+                ({ mailbox: holder, folder }) => holder === mailbox.address && write.picks(folder),
+              );
+              return copies.length === 0 ? [] : [{ thread, copies }];
+            });
+            if (work.length === 0) return;
+            const failedSync = unsynced.get(mailbox.address);
+            if (failedSync !== undefined) {
+              for (const { thread } of work) {
+                refused.set(thread.id, { code: failedSync._tag, message: failedSync.message });
+              }
+              return;
             }
-            return;
-          }
-          const res = yield* usingCache(() =>
-            command(
-              mailbox,
-              write,
-              work.flatMap(({ copies }) => copies),
-            ),
-          );
-          if (!res.ok) {
-            const error = mailServerError(
-              { address: mailbox.address, host: mailbox.imap.host },
-              res.error,
+            const res = yield* usingCache(() =>
+              command(
+                mailbox,
+                write,
+                work.flatMap(({ copies }) => copies),
+              ),
             );
-            // A mailbox with no Junk folder keeps its copies, as mail.yozz.app's move leaves them; the
-            // conversation fails only when no mailbox could move any.
-            const isNoJunk = res.error.kind === 'error' && res.error.detail === NO_JUNK_FOLDER;
-            for (const { thread } of work) {
-              (isNoJunk ? keptOutOfJunk : refused).set(thread.id, {
-                code: error._tag,
-                message: error.message,
+            if (!res.ok) {
+              const error = yield* mailServerError(mailbox, res.error, {
+                operation: write.change.kind === 'move' ? 'imap.move' : 'imap.flag',
               });
+              // A mailbox with no Junk folder keeps its copies, as mail.yozz.app's move leaves them; the
+              // conversation fails only when no mailbox could move any.
+              const isNoJunk = res.error.kind === 'error' && res.error.detail === NO_JUNK_FOLDER;
+              // A mailbox with no Junk folder is its setup, not a fault to report.
+              if (!isNoJunk) reportUrl ??= error.reportUrl;
+              for (const { thread } of work) {
+                (isNoJunk ? keptOutOfJunk : refused).set(thread.id, {
+                  code: error._tag,
+                  message: error.message,
+                });
+              }
+              return;
             }
-            return;
+            // A copy a search found moves with it, or the next read would look where it was.
+            yield* cache.found(mailbox).refile(res.value.moved);
+            // No COPYUID, a destination no sync has read (just created), or a copy the cache never
+            // held (a search hit): the next read syncs first, so a list shows where it went.
+            if (!res.value.isRecorded) yield* cache.markStale(mailbox);
+            ops.push(
+              ...work.map(({ thread }) => ({
+                id: `${mailbox.address}\n${thread.id}\n${ops.length}`,
+                mailbox: mailbox.address,
+                threadId: thread.id,
+                change: write.change,
+                retireAtSyncSeq: null,
+              })),
+            );
+          }),
+          { concurrency: 'unbounded', discard: true },
+        );
+        // Refused only when no mailbox moved a copy, and never over another mailbox's own refusal.
+        for (const [threadId, why] of keptOutOfJunk) {
+          const isMoved = ops.some(op => op.threadId === threadId && op.change.kind === 'move');
+          if (!isMoved && !refused.has(threadId)) refused.set(threadId, why);
+        }
+      });
+
+      /** The write itself, written into the cache as it lands, so the next list shows it. */
+      const command = async (
+        mailbox: InboundAddress,
+        write: Write,
+        copies: readonly Location[],
+      ): Promise<
+        Result<
+          {
+            /** Whether the cache now holds where every copy went. */
+            readonly isRecorded: boolean;
+            readonly moved: readonly MovedCopy[];
+          },
+          MailConnectionFailure
+        >
+      > => {
+        const mailboxCache = cache.of(mailbox);
+        const folders = new Set(copies.map(({ folder }) => folder));
+        const marks = new Map<Folder, FolderSync | null>(
+          await Promise.all(
+            [...folders].map(
+              async folder => [folder, await mailboxCache.folder(folder).getSync()] as const,
+            ),
+          ),
+        );
+        // `flagTargets` refuses these too, by throwing; said here as the failure they are.
+        for (const { folder, uidValidity } of copies) {
+          const mark = marks.get(folder);
+          if (mark == null) {
+            return { ok: false, error: { kind: 'error', detail: `${folder} has not synced` } };
           }
-          // A copy a search found moves with it, or the next read would look where it was.
-          yield* cache.found(mailbox).refile(res.value.moved);
-          // No COPYUID, a destination no sync has read (just created), or a copy the cache never
-          // held (a search hit): the next read syncs first, so a list shows where it went.
-          if (!res.value.isRecorded) yield* cache.markStale(mailbox);
-          ops.push(
-            ...work.map(({ thread }) => ({
-              id: `${mailbox.address}\n${thread.id}\n${ops.length}`,
-              mailbox: mailbox.address,
-              threadId: thread.id,
-              change: write.change,
-              retireAtSyncSeq: null,
-            })),
-          );
-        }),
-        { concurrency: 'unbounded', discard: true },
-      );
-      // Refused only when no mailbox moved a copy, and never over another mailbox's own refusal.
-      for (const [threadId, why] of keptOutOfJunk) {
-        const isMoved = ops.some(op => op.threadId === threadId && op.change.kind === 'move');
-        if (!isMoved && !refused.has(threadId)) refused.set(threadId, why);
-      }
-    });
-
-    /** The write itself, written into the cache as it lands, so the next list shows it. */
-    const command = async (
-      mailbox: InboundAddress,
-      write: Write,
-      copies: readonly Location[],
-    ): Promise<
-      Result<
-        {
-          /** Whether the cache now holds where every copy went. */
-          readonly isRecorded: boolean;
-          readonly moved: readonly MovedCopy[];
-        },
-        MailConnectionFailure
-      >
-    > => {
-      const mailboxCache = cache.of(mailbox);
-      const folders = new Set(copies.map(({ folder }) => folder));
-      const marks = new Map<Folder, FolderSync | null>(
-        await Promise.all(
-          [...folders].map(
-            async folder => [folder, await mailboxCache.folder(folder).getSync()] as const,
-          ),
-        ),
-      );
-      // `flagTargets` refuses these too, by throwing; said here as the failure they are.
-      for (const { folder, uidValidity } of copies) {
-        const mark = marks.get(folder);
-        if (mark == null) {
-          return { ok: false, error: { kind: 'error', detail: `${folder} has not synced` } };
+          if (mark.uidValidity !== uidValidity) {
+            return { ok: false, error: { kind: 'error', detail: renumberedText(folder) } };
+          }
         }
-        if (mark.uidValidity !== uidValidity) {
-          return { ok: false, error: { kind: 'error', detail: renumberedText(folder) } };
+        const targets = flagTargets(copies, marks);
+        const run = mail.runOn(mailbox);
+        const { change } = write;
+        if (change.kind === 'flag') {
+          const flag = change.key === 'isUnread' ? '\\Seen' : '\\Flagged';
+          const on = change.key === 'isUnread' ? !change.value : change.value;
+          const flagged = await setFlag(run, mailboxCache, targets, flag, on);
+          return flagged.ok ? { ok: true, value: { isRecorded: true, moved: [] } } : flagged;
         }
-      }
-      const targets = flagTargets(copies, marks);
-      const run = mail.runOn(mailbox);
-      const { change } = write;
-      if (change.kind === 'flag') {
-        const flag = change.key === 'isUnread' ? '\\Seen' : '\\Flagged';
-        const on = change.key === 'isUnread' ? !change.value : change.value;
-        const flagged = await setFlag(run, mailboxCache, targets, flag, on);
-        return flagged.ok ? { ok: true, value: { isRecorded: true, moved: [] } } : flagged;
-      }
-      const moved = await moveMessages(run, targets, change.to);
-      if (!moved.ok) return moved;
-      const cached = new Map(
-        await Promise.all(
-          [...folders].map(
-            async folder =>
-              [
-                folder,
-                new Set((await mailboxCache.folder(folder).listSummaries()).map(({ uid }) => uid)),
-              ] as const,
+        const moved = await moveMessages(run, targets, change.to);
+        if (!moved.ok) return moved;
+        const cached = new Map(
+          await Promise.all(
+            [...folders].map(
+              async folder =>
+                [
+                  folder,
+                  new Set(
+                    (await mailboxCache.folder(folder).listSummaries()).map(({ uid }) => uid),
+                  ),
+                ] as const,
+            ),
           ),
-        ),
-      );
-      const isEveryCached = moved.value.every(({ from }) => cached.get(from.folder)?.has(from.uid));
-      const { isComplete } = await recordMoves(mailboxCache, moved.value);
-      return { ok: true, value: { isRecorded: isComplete && isEveryCached, moved: moved.value } };
-    };
+        );
+        const isEveryCached = moved.value.every(({ from }) =>
+          cached.get(from.folder)?.has(from.uid),
+        );
+        const { isComplete } = await recordMoves(mailboxCache, moved.value);
+        return { ok: true, value: { isRecorded: isComplete && isEveryCached, moved: moved.value } };
+      };
 
-    for (const write of writes) yield* apply(write);
+      for (const write of writes) yield* apply(write);
 
-    const rows = entries.map(({ id, thread }) => {
-      if (thread === null) {
+      const rows = entries.map(({ id, thread }) => {
+        if (thread === null) {
+          return {
+            id,
+            error: {
+              code: 'NotFound',
+              message: `Nothing cached is ${id}; search with yozz list --query`,
+            },
+          };
+        }
+        const [after = thread] = applyOps([thread], ops);
+        const note = (() => {
+          if (offServer.has(thread.id)) return NOT_ON_SERVER;
+          return writes.find(write => write.unmoved !== undefined)?.unmoved?.(thread) ?? null;
+        })();
+        const error = refused.get(thread.id);
         return {
           id,
-          error: {
-            code: 'NotFound',
-            message: `Nothing cached is ${id}; search with yozz list --query`,
-          },
+          isUnread: after.isUnread,
+          isStarred: after.isStarred,
+          folders: after.folders,
+          ...(note === null ? {} : { note }),
+          ...(error === undefined ? {} : { error }),
         };
-      }
-      const [after = thread] = applyOps([thread], ops);
-      const note = (() => {
-        if (offServer.has(thread.id)) return NOT_ON_SERVER;
-        return writes.find(write => write.unmoved !== undefined)?.unmoved?.(thread) ?? null;
-      })();
-      const error = refused.get(thread.id);
-      return {
-        id,
-        isUnread: after.isUnread,
-        isStarred: after.isStarred,
-        folders: after.folders,
-        ...(note === null ? {} : { note }),
-        ...(error === undefined ? {} : { error }),
-      };
-    });
-    const output = {
-      notice: NOTICE,
-      threads: rows,
-      syncedAt: yield* cache.syncedAt(mail.mailboxes.filter(({ address }) => touched.has(address))),
-    };
-    const failed = rows.filter(row => 'error' in row).length;
-    if (failed > 0) {
-      return yield* new PartialFailure({
-        message: `${failed} of ${rows.length} conversation(s) were not updated; each says why`,
-        output,
       });
-    }
-    yield* printJson(output);
-  }, reportFailure),
+      const output = {
+        notice: NOTICE,
+        threads: rows,
+        syncedAt: yield* cache.syncedAt(
+          mail.mailboxes.filter(({ address }) => touched.has(address)),
+        ),
+        ...(reportUrl !== undefined && { reportUrl }),
+      };
+      const failed = rows.filter(row => 'error' in row).length;
+      if (failed > 0) {
+        return yield* new PartialFailure({
+          message: `${failed} of ${rows.length} conversation(s) were not updated; each says why`,
+          output,
+        });
+      }
+      yield* printJson(output);
+    },
+    reportFailure,
+    reportsAs('update'),
+  ),
 ).pipe(
   Command.withShortDescription('Mark read or unread, star, or move conversations'),
   Command.withDescription(`Mark conversations read or unread, star or unstar them, or move them; only what is given changes, on every copy of the conversation in every account. Syncs the accounts holding them

@@ -6,6 +6,7 @@ import {
   type UploadAttachmentFailure,
   type UploadedAttachment,
 } from '@internal/feedback';
+import { formatMailDiagnostic, type MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import type { AmbiguousReason } from './copy';
 
 /**
@@ -68,6 +69,9 @@ export type FeedbackDraft = {
   /** Where the dialog was opened from, captured then so a navigation behind it changes nothing. */
   readonly screen: string | undefined;
   readonly locale: string | undefined;
+  /** The mail failure the dialog was opened from; sent only when the person ticks it in. */
+  readonly diagnostic: MailDiagnostic | undefined;
+  readonly isDiagnosticIncluded: boolean;
   /** Edit note after an ambiguous send: the earlier note may have arrived. */
   readonly hadEarlierAmbiguousAttempt: boolean;
   /** Set by a Send that found the field wanting; cleared by editing it. */
@@ -87,12 +91,14 @@ export const createDraft = ({
   idempotencyKey,
   screen,
   locale,
+  diagnostic,
 }: {
   readonly kind: FeedbackKind | undefined;
   readonly initialEmail: string;
   readonly idempotencyKey: string;
   readonly screen: string | undefined;
   readonly locale: string | undefined;
+  readonly diagnostic?: MailDiagnostic | undefined;
 }): FeedbackDraft => ({
   phase: 'editing',
   kind,
@@ -104,6 +110,8 @@ export const createDraft = ({
   idempotencyKey,
   screen,
   locale,
+  diagnostic,
+  isDiagnosticIncluded: false,
   hadEarlierAmbiguousAttempt: false,
   isMessageMissing: false,
   isEmailInvalid: false,
@@ -121,8 +129,8 @@ export const uploadedCountOf = (attachments: readonly FeedbackAttachment[]): num
   attachments.filter(({ status }) => status.kind === 'uploaded').length;
 
 /**
- * Nothing would be lost by closing: a topic alone is not an edit, and neither is the reply address
- * the dialog prefilled.
+ * Nothing would be lost by closing: a topic or the technical details tick alone is not an edit, and
+ * neither is the reply address the dialog prefilled.
  */
 export const isDraftClean = (draft: FeedbackDraft): boolean =>
   draft.phase === 'sent' ||
@@ -132,22 +140,59 @@ export const isDraftClean = (draft: FeedbackDraft): boolean =>
     draft.email.trim() === draft.initialEmail.trim() &&
     !draft.hadEarlierAmbiguousAttempt);
 
+type DiagnosticChoice = Pick<FeedbackDraft, 'diagnostic' | 'isDiagnosticIncluded'>;
+
+/** The technical details the note carries, or undefined when the person left them out. */
+const includedDiagnostic = ({
+  diagnostic,
+  isDiagnosticIncluded,
+}: DiagnosticChoice): MailDiagnostic | undefined => (isDiagnosticIncluded ? diagnostic : undefined);
+
+export const hasIncludedDiagnostic = (draft: DiagnosticChoice): boolean =>
+  includedDiagnostic(draft) !== undefined;
+
+const TECHNICAL_DETAILS_HEADING = 'Technical details:\n';
+const TECHNICAL_DETAILS_SEPARATOR = '\n\n---\n';
+
+/**
+ * How long the person's own words may be: the service's limit, less what the technical details
+ * take once they are ticked, so the posted message never goes over it.
+ */
+export const maxUserMessageLength = (draft: DiagnosticChoice): number => {
+  const diagnostic = includedDiagnostic(draft);
+  if (diagnostic === undefined) return MAX_MESSAGE_LENGTH;
+  return (
+    MAX_MESSAGE_LENGTH -
+    TECHNICAL_DETAILS_SEPARATOR.length -
+    TECHNICAL_DETAILS_HEADING.length -
+    formatMailDiagnostic(diagnostic).length
+  );
+};
+
+/** The posted message: the person's words, then the technical details they ticked in. */
+const composedMessage = (draft: FeedbackDraft): string => {
+  const diagnostic = includedDiagnostic(draft);
+  if (diagnostic === undefined) return draft.message;
+  const details = `${TECHNICAL_DETAILS_HEADING}${formatMailDiagnostic(diagnostic)}`;
+  if (draft.message.trim() === '') return details;
+  return `${draft.message}${TECHNICAL_DETAILS_SEPARATOR}${details}`;
+};
+
 /** What a Send would refuse before anything leaves the device. */
-export const validationOf = ({
-  message,
-  email,
-}: {
-  readonly message: string;
-  readonly email: string;
-}): {
+export const validationOf = (
+  draft: Pick<FeedbackDraft, 'message' | 'email' | 'diagnostic' | 'isDiagnosticIncluded'>,
+): {
   readonly isMessageMissing: boolean;
   readonly isMessageTooLong: boolean;
   readonly isEmailInvalid: boolean;
-} => ({
-  isMessageMissing: message.trim() === '',
-  isMessageTooLong: message.length > MAX_MESSAGE_LENGTH,
-  isEmailInvalid: email.trim() !== '' && !isValidFeedbackEmail(email.trim()),
-});
+} => {
+  const { message, email } = draft;
+  return {
+    isMessageMissing: message.trim() === '' && !hasIncludedDiagnostic(draft),
+    isMessageTooLong: message.length > maxUserMessageLength(draft),
+    isEmailInvalid: email.trim() !== '' && !isValidFeedbackEmail(email.trim()),
+  };
+};
 
 /** The exact request a Send posts, and a frozen Retry send replays unchanged. */
 export const buildPayload = ({
@@ -161,7 +206,7 @@ export const buildPayload = ({
 }): SubmitFeedbackRequest => {
   const email = draft.email.trim();
   return {
-    message: draft.message,
+    message: composedMessage(draft),
     source: 'in_app',
     platform: 'web',
     environment,
@@ -181,6 +226,7 @@ export type FeedbackAction =
   | { readonly type: 'messageChanged'; readonly message: string }
   | { readonly type: 'emailChanged'; readonly email: string }
   | { readonly type: 'websiteChanged'; readonly website: string }
+  | { readonly type: 'diagnosticIncludedChanged'; readonly isIncluded: boolean }
   | {
       readonly type: 'filesAdded';
       readonly attachments: readonly FeedbackAttachment[];
@@ -243,6 +289,9 @@ export const feedbackReducer = (draft: FeedbackDraft, action: FeedbackAction): F
       return { ...draft, email: action.email, isEmailInvalid: false };
     case 'websiteChanged':
       return { ...draft, website: action.website };
+    case 'diagnosticIncludedChanged':
+      // Ticking the details in answers a missing message too, so its error goes with it.
+      return { ...draft, isDiagnosticIncluded: action.isIncluded, isMessageMissing: false };
     case 'filesAdded':
       return {
         ...draft,

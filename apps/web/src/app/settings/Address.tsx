@@ -1,6 +1,7 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { type AddressRecord, isInbound } from '@yozz.app/mail/addresses/record';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { cn } from 'cn';
 import {
   type ChangeEvent,
@@ -11,6 +12,7 @@ import {
   useState,
 } from 'react';
 import { keepCompose } from '../../compose/intent';
+import { webMailDiagnostic } from '../../feedback/mail-problem';
 import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { useMail } from '../../store/MailProvider';
 import { Button, buttonClass } from '../../ui/Button';
@@ -171,13 +173,15 @@ type Issue = {
   readonly message: string;
   /** A server that would not connect, or a save that failed: not something typed wrong. */
   readonly isReportable?: boolean;
+  /** A mail server's failure, which Report a problem offers to attach. */
+  readonly diagnostic?: MailDiagnostic | undefined;
 };
 
 /** An issue as a line: its sentence, and Report a problem when nothing typed caused it. */
-const issueLine = ({ message, isReportable }: Issue): ReactNode => (
+const issueLine = ({ message, isReportable, diagnostic }: Issue): ReactNode => (
   <>
     {message}
-    {isReportable === true && <ReportProblemLink isPrefixed />}
+    {isReportable === true && <ReportProblemLink isPrefixed diagnostic={diagnostic} />}
   </>
 );
 
@@ -293,6 +297,12 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
                 server: 'imap',
                 message: describeMailFailure(test.error, next.imap.host),
                 isReportable: test.error.kind !== 'auth',
+                diagnostic: webMailDiagnostic({
+                  failure: test.error,
+                  record: next,
+                  server: 'imap',
+                  operation: 'imap.connect',
+                }),
               });
               return;
             }
@@ -307,6 +317,12 @@ const ServersSection = ({ record }: { record: AddressRecord }) => {
               server: 'smtp',
               message: describeMailFailure(test.error, next.smtp.host),
               isReportable: test.error.kind !== 'auth',
+              diagnostic: webMailDiagnostic({
+                failure: test.error,
+                record: next,
+                server: 'smtp',
+                operation: 'smtp.connect',
+              }),
             });
             return;
           }

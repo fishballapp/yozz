@@ -53,8 +53,9 @@ import * as Option from 'effect/Option';
 import * as Path from 'effect/Path';
 import { Cache, MailboxLayer } from '../cache/cache.ts';
 import { usingCache } from '../cache/disk.ts';
-import { NotFound, reportFailure, UsageError } from '../errors.ts';
+import { type MailServerError, NotFound, reportFailure, UsageError } from '../errors.ts';
 import { FlushOutput, printJson } from '../output.ts';
+import { reportsAs } from '../report-url.ts';
 import { Settings } from '../settings.ts';
 import { Vault } from '../vault/vault.ts';
 import { saveAttachment } from './attachments.ts';
@@ -252,6 +253,8 @@ const readConversations = Effect.fnUntraced(function* ({
     : new Map<string, SentRecord>();
   let emlSavedCount = 0;
   const emlNotSaved: EmlNotSavedEntry[] = [];
+  /** Bodies a server would not give, whose first `reportUrl` the answer carries. */
+  const bodyFailed: MailServerError[] = [];
   const writeEml = <
     const Source extends
       | { readonly source: 'vault' }
@@ -399,10 +402,11 @@ const readConversations = Effect.fnUntraced(function* ({
         fetchRawAt(mail.runOn(mailbox), folderCache, copy, sizeHint, { isFreshSelect: true }),
       );
       if (!rawRes.ok) {
-        const rawFailed = mailServerError(
-          { address: mailbox.address, host: mailbox.imap.host },
-          rawRes.error,
-        );
+        const rawFailed = yield* mailServerError(mailbox, rawRes.error, {
+          operation: 'imap.fetch',
+          folderRole: copy.folder,
+        });
+        bodyFailed.push(rawFailed);
         emlNotSaved.push({ id: message.id, reason: 'error', message: rawFailed.message });
         const emlField = { emlError: { code: rawFailed._tag, message: rawFailed.message } };
         return {
@@ -442,10 +446,11 @@ const readConversations = Effect.fnUntraced(function* ({
 
     const { bodyRes: res, emlField } = fetched;
     if (!res.ok) {
-      const failed = mailServerError(
-        { address: mailbox.address, host: mailbox.imap.host },
-        res.error,
-      );
+      const failed = yield* mailServerError(mailbox, res.error, {
+        operation: 'imap.fetch',
+        folderRole: copy.folder,
+      });
+      bodyFailed.push(failed);
       return {
         ...common,
         ...emlField,
@@ -506,6 +511,7 @@ const readConversations = Effect.fnUntraced(function* ({
     read: yield* Effect.forEach(found, readThread),
     notFound,
     failed,
+    bodyFailed,
     syncedAt: yield* cache.syncedAt(mail.mailboxes),
     ...(Option.isSome(emlDir) && { emlSavedCount, emlNotSaved }),
   };
@@ -573,7 +579,7 @@ export const readCommand = Command.make(
       }
       const server = serveHtml ? yield* openHtmlServer({ allowRemoteImages: remoteImages }) : null;
       // Provided here rather than on the command, so no IMAP login stays open while the server waits.
-      const { read, notFound, failed, syncedAt, emlSavedCount, emlNotSaved } =
+      const { read, notFound, failed, bodyFailed, syncedAt, emlSavedCount, emlNotSaved } =
         yield* readConversations({
           ...reading,
           htmlUrlOf: server?.add ?? null,
@@ -588,7 +594,7 @@ export const readCommand = Command.make(
         ...answer,
         ...(notFound.length > 0 ? { notFound } : {}),
         syncedAt,
-        ...failedOf(failed),
+        ...failedOf(failed, bodyFailed),
         ...(attachmentsNotSaved.length > 0
           ? { attachmentsNotSaved: attachmentsNotSaved.slice(0, NOT_SAVED_SHOWN) }
           : {}),
@@ -609,6 +615,7 @@ export const readCommand = Command.make(
     },
     Effect.scoped,
     reportFailure,
+    reportsAs('read'),
   ),
 ).pipe(
   Command.withShortDescription(

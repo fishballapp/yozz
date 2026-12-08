@@ -13,7 +13,7 @@ import {
   isRetryableUpload,
   kindTagOf,
   messageMilestone,
-  NOT_FOUND_ALERT,
+  notFoundAlert,
   planSelection,
   rateLimitedAlert,
   uploadStoppedSummary,
@@ -73,15 +73,9 @@ describe('the message counter', () => {
   });
 
   it('changes band only at 400, 100, 0 and over, so a screen reader is not told every keystroke', () => {
-    expect([3599, 3600, 3899, 3900, 3999, 4000, 4001].map(messageMilestone)).toEqual([
-      'none',
-      '400',
-      '400',
-      '100',
-      '100',
-      '0',
-      'over',
-    ]);
+    expect(
+      [3599, 3600, 3899, 3900, 3999, 4000, 4001].map(length => messageMilestone(length)),
+    ).toEqual(['none', '400', '400', '100', '100', '0', 'over']);
   });
 });
 
@@ -183,8 +177,9 @@ describe('upload failures', () => {
 describe('submit refusals', () => {
   // The service's own 404 names the app's slug, which means nothing to the person.
   it('never repeats the service’s not-found message', () => {
-    expect(NOT_FOUND_ALERT).not.toContain('registered');
-    expect(NOT_FOUND_ALERT).toContain('yo@fishball.app');
+    const notFound = notFoundAlert({ fileCount: 0, isDiagnosticOnly: false });
+    expect(notFound).not.toContain('registered');
+    expect(notFound).toContain('yo@fishball.app');
   });
 });
 
@@ -265,11 +260,23 @@ describe('the dialog’s voice', () => {
           uploadStoppedSummary({ name: 'a.png', failure, uploadedCount }),
         ),
       ]),
-      ...[0, 1, 2].flatMap(count => [
-        copy.conflictAlert(count),
-        copy.invalidAlert(count),
-        copy.keptClause(count),
-        rateLimitedAlert({ retryAfterSeconds: 90, fileCount: count }),
+      ...[0, 1, 2].flatMap(fileCount =>
+        [false, true].flatMap(isDiagnosticOnly => {
+          const kept = { fileCount, isDiagnosticOnly };
+          return [
+            copy.conflictAlert(kept),
+            copy.invalidAlert(kept),
+            copy.keptClause(kept),
+            rateLimitedAlert({ retryAfterSeconds: 90, kept }),
+            copy.notFoundAlert(kept),
+          ];
+        }),
+      ),
+      ...[false, true].flatMap(hasDiagnostic => [
+        copy.whatsSentExclusions(hasDiagnostic),
+        copy.whatsSentStorage(hasDiagnostic),
+        copy.technicalDetailsToggleLabel(hasDiagnostic),
+        copy.messageEmpty(hasDiagnostic),
       ]),
     ];
   };

@@ -10,8 +10,33 @@ import { CliLayer } from './app.ts';
 const home = mkdtempSync(join(tmpdir(), 'yozz-bin-'));
 afterAll(() => rmSync(home, { recursive: true }));
 
-/** A `?iife` import is the bundler's (`iife-plugin.ts`), and nothing here serves a page. */
-const WITHOUT_BUNDLER = `data:text/javascript,import{registerHooks}from'node:module';registerHooks({resolve:(specifier,context,next)=>specifier.endsWith('?iife')?{url:'data:text/javascript,export default ""',shortCircuit:true}:next(specifier,context)})`;
+const feedbackDir = new URL('./', import.meta.resolve('@internal/feedback')).href;
+
+/**
+ * What the bundler resolves and Node does not: a `?iife` import (`iife-plugin.ts`), and nothing here
+ * serves a page; and `@internal/feedback`'s extensionless relative imports, there alone, so one in
+ * this CLI still fails here as it should.
+ */
+const WITHOUT_BUNDLER = `data:text/javascript,${encodeURIComponent(`
+import { registerHooks } from 'node:module';
+const feedbackDir = ${JSON.stringify(feedbackDir)};
+registerHooks({
+  resolve: (specifier, context, next) => {
+    if (specifier.endsWith('?iife')) {
+      return { url: 'data:text/javascript,export default ""', shortCircuit: true };
+    }
+    try {
+      return next(specifier, context);
+    } catch (error) {
+      const isFeedbackPackage = context.parentURL?.startsWith(feedbackDir) === true;
+      if (error.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.startsWith('.') || !isFeedbackPackage) {
+        throw error;
+      }
+      return next(\`\${specifier}.ts\`, context);
+    }
+  },
+});
+`)}`;
 
 /** The real bin, as a shell runs it, with no credentials. */
 const yozz = (...args: string[]) =>

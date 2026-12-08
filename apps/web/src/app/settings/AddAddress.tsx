@@ -6,6 +6,7 @@ import {
 } from '@yozz.app/mail/addresses/record';
 import type { MailConnectionFailure } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import type { MailAutoconfig } from '@yozz.app/vault-contract';
 import { cn } from 'cn';
 import {
@@ -25,6 +26,7 @@ import {
   usernameFor,
 } from '../../addresses/autoconfig';
 import { keepCompose } from '../../compose/intent';
+import { webMailDiagnostic } from '../../feedback/mail-problem';
 import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { useMail } from '../../store/MailProvider';
 import { Button, buttonClass, linkClass } from '../../ui/Button';
@@ -92,13 +94,15 @@ type Problem = {
   readonly message: string;
   /** Ours or a server's, not something typed: Report a problem is offered beside it. */
   readonly isReportable?: boolean;
+  /** A mail server's failure, which Report a problem offers to attach. */
+  readonly diagnostic?: MailDiagnostic;
 };
 
 /** A problem as a line: its sentence, and Report a problem when nothing typed caused it. */
-const problemLine = ({ message, isReportable }: Problem): ReactNode => (
+const problemLine = ({ message, isReportable, diagnostic }: Problem): ReactNode => (
   <>
     {message}
-    {isReportable === true && <ReportProblemLink isPrefixed />}
+    {isReportable === true && <ReportProblemLink isPrefixed diagnostic={diagnostic} />}
   </>
 );
 
@@ -123,11 +127,25 @@ const serversAreValid = (servers: Servers, needsImap: boolean): boolean =>
   (!needsImap || (servers.imapHost.trim() !== '' && isPort(servers.imapPort)));
 
 /** A refused login is said under the password; anything else is about a server. */
-const problemFor = (failure: MailConnectionFailure, host: string): Problem => ({
-  at: failure.kind === 'auth' ? 'password' : 'server',
-  message: describeMailFailure(failure, host),
-  isReportable: failure.kind !== 'auth',
-});
+const problemFor = (
+  failure: MailConnectionFailure,
+  record: AddressRecord,
+  server: 'imap' | 'smtp',
+): Problem => {
+  const host = (server === 'imap' ? record.imap : record.smtp)?.host ?? record.address;
+  const diagnostic = webMailDiagnostic({
+    failure,
+    record,
+    server,
+    operation: server === 'imap' ? 'imap.connect' : 'smtp.connect',
+  });
+  return {
+    at: failure.kind === 'auth' ? 'password' : 'server',
+    message: describeMailFailure(failure, host),
+    isReportable: failure.kind !== 'auth',
+    ...(diagnostic !== undefined && { diagnostic }),
+  };
+};
 
 /** Demo mode answers from the fixtures in development only; a production demo has nothing to ask. */
 const demoLookup = async (domain: string): Promise<AutoconfigLookup> => {
@@ -316,7 +334,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
             const test = await testImap(record.imap);
             if (!isLive()) return;
             if (!test.ok) {
-              setProblem(problemFor(test.error, record.imap.host));
+              setProblem(problemFor(test.error, record, 'imap'));
               return;
             }
           }
@@ -326,7 +344,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
           const test = await testSmtp(record.smtp);
           if (!isLive()) return;
           if (!test.ok) {
-            setProblem(problemFor(test.error, record.smtp.host));
+            setProblem(problemFor(test.error, record, 'smtp'));
             return;
           }
         }

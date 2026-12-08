@@ -17,7 +17,9 @@ import {
   SUMMARIES_QUIET_LIMIT_MS,
 } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import type { MailOperation } from '@yozz.app/mail/diagnostics';
 import type { TxtLookup } from '@yozz.app/mail/threads/dkim';
+import type { Folder } from '@yozz.app/mail/threads/thread';
 import * as Console from 'effect/Console';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
@@ -25,6 +27,7 @@ import * as Layer from 'effect/Layer';
 import * as Semaphore from 'effect/Semaphore';
 import { usingCache } from '../cache/disk.ts';
 import { MailServerError, reportFailure, type UsageError } from '../errors.ts';
+import { mailReportUrl } from '../report-url.ts';
 import { Vault } from '../vault/vault.ts';
 import { connectImap, connectSmtp, MailServers, QUIET_LIMIT_MS } from './servers.ts';
 
@@ -40,11 +43,28 @@ const isBroken = (failure: MailConnectionFailure) =>
   failure.kind === 'stalled' ||
   (failure.kind === 'imap' && ['closed', 'bye', 'protocol'].includes(failure.reason.kind));
 
-/** A failed connection or command, naming the address and saying what happened in one sentence. */
-export const mailServerError = (
-  { address, host }: { readonly address: string; readonly host: string },
+/**
+ * A failed connection or command, naming the address and saying what happened in one sentence, with
+ * a `reportUrl` when the failure is worth a report.
+ */
+export const mailServerError = Effect.fnUntraced(function* (
+  mailbox: InboundAddress,
   failure: MailConnectionFailure,
-) => new MailServerError({ address, message: `${address}: ${describeMailFailure(failure, host)}` });
+  { operation, folderRole }: { readonly operation: MailOperation; readonly folderRole?: Folder },
+) {
+  const reportUrl = yield* mailReportUrl({
+    failure,
+    record: mailbox,
+    server: 'imap',
+    operation,
+    ...(folderRole !== undefined && { folderRole }),
+  });
+  return new MailServerError({
+    address: mailbox.address,
+    message: `${mailbox.address}: ${describeMailFailure(failure, mailbox.imap.host)}`,
+    ...(reportUrl !== undefined && { reportUrl }),
+  });
+});
 
 type Session = {
   readonly client: MailClient;
@@ -71,6 +91,8 @@ export class Mail extends Context.Service<
     /** Runs `f` on the mailbox's connection; a failure names the address. */
     readonly use: <A>(
       mailbox: InboundAddress,
+      /** What the work is, should it fail and be worth a report. */
+      operation: MailOperation,
       f: (run: RunTask) => Promise<Result<A, MailConnectionFailure>>,
     ) => Effect.Effect<A, MailServerError | UsageError>;
     /**
@@ -109,12 +131,6 @@ export class Mail extends Context.Service<
             `Skipped ${rows.length - identities.length} address record(s) this version of yozz cannot read.`,
           );
         }
-
-        const failure = (address: string, host: string, cause: MailConnectionFailure) =>
-          new MailServerError({
-            address,
-            message: `${address}: ${describeMailFailure(cause, host)}`,
-          });
 
         const sessions = new Map<string, Promise<Result<Session, MailConnectionFailure>>>();
         /** What ends each mailbox's current connection, however far it has got. */
@@ -246,6 +262,7 @@ export class Mail extends Context.Service<
 
         const use = <A>(
           mailbox: InboundAddress,
+          operation: MailOperation,
           f: (run: RunTask) => Promise<Result<A, MailConnectionFailure>>,
         ) =>
           usingCache(signal => {
@@ -257,7 +274,7 @@ export class Mail extends Context.Service<
             Effect.flatMap(res =>
               res.ok
                 ? Effect.succeed(res.value)
-                : Effect.fail(failure(mailbox.address, mailbox.imap.host, res.error)),
+                : Effect.flatMap(mailServerError(mailbox, res.error, { operation }), Effect.fail),
             ),
           );
 
@@ -306,7 +323,10 @@ export class Mail extends Context.Service<
               Effect.flatMap(res =>
                 res.ok
                   ? Effect.succeed(res.value)
-                  : Effect.fail(failure(mailbox.address, mailbox.imap.host, res.error)),
+                  : Effect.flatMap(
+                      mailServerError(mailbox, res.error, { operation: 'imap.sync' }),
+                      Effect.fail,
+                    ),
               ),
             );
             if (!hasIdle) yield* Effect.sleep(`${POLL_SECONDS} seconds`);

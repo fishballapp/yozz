@@ -29,6 +29,8 @@ Driving yozz:
   - yozz list --wait <seconds> waits for new mail (a verification email, say).
   - Success is one JSON document on stdout. A failure is one line on stderr,
     {"error":{"code","message"}}, and exit 1. Nothing ever prompts.
+  - A mail server failure may carry "reportUrl": a feedback link pre-filled with its technical
+    details, for the person to read and send. An agent never opens or submits it itself.
 
 Start with yozz login, then yozz whoami.`),
   Command.withSubcommands([

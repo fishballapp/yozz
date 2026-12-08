@@ -2,7 +2,7 @@
 layout: ../layouts/Policy.astro
 title: Privacy policy
 description: What YOZZ's servers hold and can read, what they cannot, what your browser keeps, who else handles your data, why, for how long, and how to delete it.
-updated: 6 December 2026
+updated: 7 December 2026
 ---
 
 YOZZ is a zero-knowledge webmail client: a client over mail accounts you already have. Our servers
@@ -111,6 +111,22 @@ Feedback at feedback.fishball.app, a service Fishball Ltd runs for all its apps.
 until you press Send feedback. A note is not part of your encrypted vault: it is stored in plain
 text, and we can read it.
 
+- **Technical details of a mail error, only if you include them:** when you open Report a problem
+  beside an error from one of your mail servers, the dialog offers Include technical details. It
+  is off until you tick it, and View details shows the exact text first. Ticked, the note adds:
+  the step that failed (such as storing a copy in Sent), your mail server's host and port, the
+  standard kind of folder involved (such as Sent or Archive; this field never holds your own
+  folder names), the protocol code the server answered with, and one short line of the server's
+  reply. Before that line leaves your device, email addresses, message IDs, quoted text, IP
+  addresses and long codes are removed from it, and so are the addresses, logins, passwords and
+  recipients YOZZ knows for that message; it is then cut to 120 characters. A server can still
+  word its reply in ways we cannot predict, so read the text under View details before you send.
+- **From the `yozz` command-line tool:** when one of your mail servers fails, the tool may print a
+  `reportUrl`: a link to the feedback page at feedback.fishball.app, pre-filled with the same
+  technical details, the tool's version and the command that failed. The tool never opens it or
+  sends anything itself. The details sit after the `#` in the link, so they reach no server when
+  the page loads; the page shows the exact text, you can change it there, and nothing is sent
+  unless you submit it. A tool pointed at a server other than api.yozz.app prints no such link.
 - **What a note carries:** your message; the topic, if you pick one (bug, idea or other); a reply
   email, if you leave one (the dialog fills in the address you sign in with, and you can change or
   clear it); and any files you attach, up to 10, as you chose them, with their names. With them
@@ -118,7 +134,8 @@ text, and we can read it.
   kind of screen you opened the dialog on (such as `/settings/new` or `/m/[view]`, never the page
   address itself, which holds email addresses and message IDs), and your browser's language.
 - **What it does not carry:** your account ID, any analytics ID, your device or operating system
-  version, your mail servers, which message you were reading, or anything from your mailboxes.
+  version, your mail servers (unless you include technical details), which message you were
+  reading, or anything from your mailboxes.
 - **Where it goes:** the note and its files are stored on Cloudflare, in a database and a private
   file store. To limit how often notes can be sent, the service keeps a keyed hash of your IP
   address (not the address itself) with each note and file, and clears it after 48 hours. On the

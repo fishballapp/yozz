@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { Dialog } from '@base-ui/react/dialog';
-import type { SubmitFeedbackRequest } from '@internal/feedback';
+import { MAX_MESSAGE_LENGTH, type SubmitFeedbackRequest } from '@internal/feedback';
 import type { ComposeDraft } from '@yozz.app/mail/compose/draft';
+import { formatMailDiagnostic, type MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { act, type ReactNode, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,6 +68,7 @@ vi.mock('../store/MailProvider', () => ({
     draftError: null,
     resolveDraftConflict: vi.fn(),
     openSendState: null,
+    sendRefusal: null,
     isOpenDraftFrozen: false,
     isOpenSendOver: false,
     sendAgain: vi.fn(),
@@ -88,6 +90,7 @@ vi.mock('../store/MailProvider', () => ({
     junkFolders: {},
     ownedAddresses: [],
     drafts: [],
+    sentCopyError: null,
     sync: vi.fn(),
     readStoredFile: async () => null,
     watchSession: () => () => true,
@@ -380,6 +383,82 @@ describe('the form', () => {
     await press('Close');
     expect(question()).toBeNull();
     await vi.waitFor(() => expect(messageField()).toBeNull());
+  });
+});
+
+describe('technical details from a mail failure', () => {
+  const DIAGNOSTIC: MailDiagnostic = {
+    client: 'web',
+    operation: 'imap.append',
+    host: 'imap.qq.com',
+    port: 993,
+    folderRole: 'sent',
+    failureKind: 'imap',
+    protocolCode: 'NO [TRYCREATE]',
+    serverReply: 'Mailbox does not exist',
+  };
+  const checkbox = () => document.querySelector<HTMLElement>('[role="checkbox"]');
+  const tick = () =>
+    act(async () => {
+      const box = checkbox();
+      if (box === null) throw new Error('No checkbox');
+      box.click();
+    });
+  const openFromFailure = async () => {
+    await render(
+      <App>
+        <ReportProblemLink diagnostic={DIAGNOSTIC} />
+      </App>,
+    );
+    await press('Report a problem');
+  };
+
+  it('leaves them out until ticked, shows the exact text first, and then sends them without a message', async () => {
+    await openFromFailure();
+    expect(checkbox()?.getAttribute('aria-checked')).toBe('false');
+    await press('Send feedback');
+    expect(posts).toHaveLength(0);
+    expect(document.body.textContent).toContain(
+      'Write a message, or include technical details, before sending.',
+    );
+
+    await press('View details');
+    const shown = document.querySelector('#feedback-technical-details')?.textContent;
+    expect(shown).toBe(formatMailDiagnostic(DIAGNOSTIC));
+
+    await tick();
+    expect(checkbox()?.getAttribute('aria-checked')).toBe('true');
+    await press('Send feedback');
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.body.message).toBe(`Technical details:\n${shown}`);
+    expect(posts[0]?.body.kind).toBe('bug');
+  });
+
+  it('follows a typed message, and fits within the limit with it', async () => {
+    await openFromFailure();
+    await typeInto(messageField(), 'x'.repeat(MAX_MESSAGE_LENGTH));
+    // Ticking takes room from the message, so it goes over without a keystroke, and says so.
+    await tick();
+    const spoken = [...document.querySelectorAll('[aria-live="polite"]')].map(
+      ({ textContent }) => textContent,
+    );
+    expect(spoken).toContainEqual(
+      expect.stringMatching(/^Shorten by \d+ characters to stay within 3,\d{3}\.$/u),
+    );
+    await press('Send feedback');
+    expect(posts).toHaveLength(0);
+    await typeInto(messageField(), 'Copies never reach Sent.');
+    await press('Send feedback');
+    expect(posts[0]?.body.message).toBe(
+      `Copies never reach Sent.\n\n---\nTechnical details:\n${formatMailDiagnostic(DIAGNOSTIC)}`,
+    );
+  });
+
+  it('is not an edit: closing after only ticking asks nothing', async () => {
+    await openFromFailure();
+    await tick();
+    await press('Close');
+    expect(question()).toBeNull();
   });
 });
 

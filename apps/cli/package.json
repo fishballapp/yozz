@@ -35,6 +35,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@internal/cli-login": "workspace:*",
+    "@internal/feedback": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@yozz.app/imap": "workspace:*",

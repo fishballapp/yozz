@@ -490,7 +490,11 @@ describe('IMAP Client transcripts and state machine', () => {
       const res = await client.select('NonExistentMailbox');
       expect(res).toEqual({
         ok: false,
-        reason: { kind: 'no', text: 'Mailbox does not exist.' },
+        reason: {
+          kind: 'no',
+          text: 'Mailbox does not exist.',
+          code: { kind: 'other', code: 'NONEXISTENT', args: [] },
+        },
       });
     });
   });
@@ -530,6 +534,42 @@ describe('IMAP Client transcripts and state machine', () => {
       reason: { kind: 'bye', text: 'Server closing now.' },
     });
     await server;
+  });
+
+  it.each([
+    {
+      reply: 'A0001 NO [TRYCREATE] Mailbox does not exist\r\n',
+      reason: {
+        kind: 'no',
+        text: 'Mailbox does not exist',
+        code: { kind: 'other', code: 'TRYCREATE', args: [] },
+      },
+    },
+    {
+      reply: 'A0001 NO [OVERQUOTA] Quota exceeded\r\n',
+      reason: {
+        kind: 'no',
+        text: 'Quota exceeded',
+        code: { kind: 'other', code: 'OVERQUOTA', args: [] },
+      },
+    },
+    {
+      reply: '* BYE [ALERT] Server going down\r\n',
+      reason: { kind: 'bye', text: 'Server going down', code: { kind: 'alert' } },
+    },
+  ])('keeps the response code on a failure: $reply', async ({ reply, reason }) => {
+    const pair = createTestDuplexPair();
+    const client = createImapClient(pair.client);
+    const server = (async () => {
+      await pair.server.write(stringToBytes('* OK [CAPABILITY IMAP4rev1] Server ready.\r\n'));
+      const command = await pair.server.read();
+      expect(command === null ? null : new TextDecoder().decode(command)).toBe('A0001 NOOP\r\n');
+      await pair.server.write(stringToBytes(reply));
+    })();
+
+    await expect(client.noop()).resolves.toEqual({ ok: false, reason });
+    await server;
+    pair.close();
   });
 
   it('serialises concurrently requested commands', async () => {

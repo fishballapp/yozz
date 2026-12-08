@@ -7,6 +7,7 @@ import {
 import type { SentRecord } from '@yozz.app/mail/compose/sent-record';
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
+import type { MailDiagnostic, MailOperation } from '@yozz.app/mail/diagnostics';
 import type { FetchedBody } from '@yozz.app/mail/threads/bodies';
 import {
   type BodyEntry,
@@ -81,6 +82,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { flushSync } from 'react-dom';
+import { type MailProblem, mailProblemOf, webMailDiagnostic } from '../feedback/mail-problem';
 import { type ActivityTracker, createActivityTracker, isUnsavedWork } from '../relay/activity';
 import type { LiveManager, RunOn } from '../relay/live';
 import { createTxtLookup } from '../threads/dns-over-https';
@@ -114,7 +116,7 @@ type MailContextValue = ComposerShared & {
   isDemo: boolean;
   recordsError: string | null;
   /** What last failed (a flag write, a move, a body, an older page) and why; cleared by the next one that works. */
-  mailError: string | null;
+  mailError: MailProblem | null;
   syncStates: Readonly<Record<string, MailboxSyncState>>;
   sync: (address?: string) => Promise<void>;
   /** Pages one window further back, on every mailbox this view shows. Coalesced per mailbox and folder. */
@@ -148,6 +150,8 @@ type MailContextValue = ComposerShared & {
   toggleStar: (threadId: string) => boolean;
   /** Fetches a body, joining a fetch in flight, and resolves with the outcome itself. */
   loadBody: (threadId: string, messageId: string) => Promise<BodyOutcome>;
+  /** What a body's failed fetch may offer Report a problem, when the failure is worth one. */
+  bodyFailureDiagnostic: (messageId: string) => MailDiagnostic | undefined;
   /** True when the message has an exportable IMAP copy or a vault-held frozen claim (`SentRecord.message`). */
   canDownloadRaw: (message: Message) => boolean;
   /** Fetches the exact raw RFC 5322 bytes for one message on demand without caching them. */
@@ -267,8 +271,22 @@ const whereNow = (
   return next === null ? null : whereNow(moved, next);
 };
 
-const olderNotLoaded = (failure: MailConnectionFailure, { imap }: InboundAddress) =>
-  `older mail not loaded · ${describeMailFailure(failure, imap.host)}`;
+const olderNotLoaded = (
+  failure: MailConnectionFailure,
+  mailbox: InboundAddress,
+  operation: MailOperation,
+  folder?: Folder,
+): MailProblem =>
+  mailProblemOf(
+    `older mail not loaded · ${describeMailFailure(failure, mailbox.imap.host)}`,
+    webMailDiagnostic({
+      failure,
+      record: mailbox,
+      server: 'imap',
+      operation,
+      ...(folder !== undefined && { folderRole: folder }),
+    }),
+  );
 
 /** Retires the body fetches reading `mailbox`, which an edit or a removal has made stale. */
 const dropInFlightBodies = (
@@ -307,7 +325,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
   const [knownJunk, setKnownJunk] = useState<JunkFolders>({});
   const syncStatesRef = useRef(syncStates);
   syncStatesRef.current = syncStates;
-  const [mailError, setMailError] = useState<string | null>(null);
+  const [mailError, setMailError] = useState<MailProblem | null>(null);
   /** Each body fetch under way, by message id, and the mailbox it reads: an edit drops only its own. */
   const inFlightBodiesRef = useRef<
     Map<string, { readonly mailbox: string; readonly promise: Promise<BodyOutcome> }>
@@ -1134,7 +1152,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
           const res = await loadOlderPage(runOn(mailbox), cache.folder(folder), isStale);
           if (generation !== sessionGeneration.current) return;
           if (!res.ok) {
-            setMailError(olderNotLoaded(res.error, mailbox));
+            setMailError(olderNotLoaded(res.error, mailbox, 'imap.fetch', folder));
             return;
           }
           tearRunningSync(mailbox.address);
@@ -1160,6 +1178,8 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
             olderNotLoaded(
               { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
               mailbox,
+              'imap.fetch',
+              folder,
             ),
           );
         }
@@ -1201,7 +1221,9 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
         try {
           const page = await search.more();
           if (page === null) return;
-          setMailError(page.result.ok ? null : olderNotLoaded(page.result.error, page.mailbox));
+          setMailError(
+            page.result.ok ? null : olderNotLoaded(page.result.error, page.mailbox, 'imap.search'),
+          );
         } finally {
           setIsLoadingOlderInList(false);
         }
@@ -1417,12 +1439,19 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       const runOn = bindRunOn();
       /** Whether this batch has put a refusal under the box, which its own successes keep. */
       let isRefusalShown = false;
-      const refuse = (refused: readonly PendingOp[], reason: string) => {
+      const refuse = (
+        refused: readonly PendingOp[],
+        reason: string,
+        diagnostic?: MailDiagnostic,
+      ) => {
         const ids = new Set(refused.map(op => op.id));
         setOps(current => current.filter(candidate => !ids.has(candidate.id)));
         isRefusalShown = true;
         setMailError(
-          `${change.kind === 'move' ? 'thread not moved' : 'flag not saved'} · ${reason}`,
+          mailProblemOf(
+            `${change.kind === 'move' ? 'thread not moved' : 'flag not saved'} · ${reason}`,
+            diagnostic,
+          ),
         );
         report(reason);
       };
@@ -1510,6 +1539,12 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
           refuse(
             items.map(({ op }) => op),
             describeMailFailure(failure, mailbox.imap.host),
+            webMailDiagnostic({
+              failure,
+              record: mailbox,
+              server: 'imap',
+              operation: change.kind === 'move' ? 'imap.move' : 'imap.flag',
+            }),
           );
           // A write over several folders or uid sets can be half done, and the refusal has just
           // unmasked the half that landed too: the sync says which half happened, one per mailbox
@@ -1549,6 +1584,14 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       return taken.union(new Set(already));
     },
     [runThreadOps, threads],
+  );
+
+  const bodyFailureDiagnostic = useCallback(
+    (messageId: string): MailDiagnostic | undefined => {
+      const entry = bodiesById[messageId];
+      return entry?.status === 'failed' ? entry.diagnostic : undefined;
+    },
+    [bodiesById],
   );
 
   const loadBody = useCallback(
@@ -1642,7 +1685,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
           if (isRetired()) return failed;
           if (cached === null && placed === undefined) {
             setEntry(failed);
-            setMailError(`message not loaded · ${MOVE_PENDING}`);
+            setMailError({ message: `message not loaded · ${MOVE_PENDING}` });
             // The sync says where it went, so the Retry this offers can find it.
             void requestSync(mailbox);
             return failed;
@@ -1682,11 +1725,25 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
           );
           if (isRetired()) return failed;
           if (!res.ok) {
-            setEntry(failed);
+            const diagnostic = webMailDiagnostic({
+              failure: res.error,
+              record: mailbox,
+              server: 'imap',
+              operation: 'imap.fetch',
+              folderRole: folder,
+            });
+            const failedFetch: BodyOutcome = {
+              status: 'failed',
+              ...(diagnostic !== undefined && { diagnostic }),
+            };
+            setEntry(failedFetch);
             setMailError(
-              `message not loaded · ${describeMailFailure(res.error, mailbox.imap.host)}`,
+              mailProblemOf(
+                `message not loaded · ${describeMailFailure(res.error, mailbox.imap.host)}`,
+                diagnostic,
+              ),
             );
-            return failed;
+            return failedFetch;
           }
           // The body is readable now; its sender check reads as pending until it lands.
           const checking = loadedFrom(res.value.body, { status: 'checking' });
@@ -1713,12 +1770,13 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
         } catch (err) {
           if (isRetired()) return failed;
           setEntry(failed);
-          setMailError(
-            `message not loaded · ${describeMailFailure(
+          // This client's own failure: its text is never reported.
+          setMailError({
+            message: `message not loaded · ${describeMailFailure(
               { kind: 'error', detail: err instanceof Error ? err.message : String(err) },
               mailbox.imap.host,
             )}`,
-          );
+          });
           return failed;
         }
       })();
@@ -2006,6 +2064,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       markUnread,
       toggleStar,
       loadBody,
+      bodyFailureDiagnostic,
       canDownloadRaw,
       fetchRawMessage,
       toggleArchive,
@@ -2045,6 +2104,7 @@ export const MailProvider = ({ children }: { children: ReactNode }) => {
       markUnread,
       toggleStar,
       loadBody,
+      bodyFailureDiagnostic,
       canDownloadRaw,
       fetchRawMessage,
       toggleArchive,

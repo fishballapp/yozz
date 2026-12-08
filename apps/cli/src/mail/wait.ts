@@ -196,7 +196,7 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
     ];
     const searched = yield* eachOf(
       watching().filter(mailbox => wordsIn(mailbox).length > 0),
-      mailbox => mail.use(mailbox, run => run(bodySearchTask(wordsIn(mailbox)))),
+      mailbox => mail.use(mailbox, 'imap.search', run => run(bodySearchTask(wordsIn(mailbox)))),
     );
     const bodies = new Map(searched.map(({ mailbox, answer }) => [mailbox.address, answer]));
     const found = candidates.filter(({ copy, left }) =>
@@ -206,7 +206,9 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
   });
 
   const round = Effect.gen(function* () {
-    const looks = yield* eachOf(watching(), mailbox => mail.use(mailbox, run => run(lookTask)));
+    const looks = yield* eachOf(watching(), mailbox =>
+      mail.use(mailbox, 'imap.sync', run => run(lookTask)),
+    );
     if (watching().length === 0) {
       const [first] = failed.values();
       if (first !== undefined) return yield* first;
@@ -227,7 +229,7 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
         grown.map(({ mailbox }) => mailbox),
         mailbox => {
           const lastUid = reached.get(mailbox.address) ?? 0;
-          return mail.use(mailbox, run => run(arrivalsTask(lastUid)));
+          return mail.use(mailbox, 'imap.fetch', run => run(arrivalsTask(lastUid)));
         },
       );
       for (const { mailbox, answer } of fresh) {

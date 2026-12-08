@@ -24,6 +24,7 @@ import * as Schema from 'effect/Schema';
 import { Cache, MailboxLayer } from '../cache/cache.ts';
 import { type MailServerError, reportFailure, UsageError } from '../errors.ts';
 import { printJson } from '../output.ts';
+import { reportsAs } from '../report-url.ts';
 import { Settings } from '../settings.ts';
 import { Mail } from './mail.ts';
 import { failedOf, NOTICE, rowOf } from './rows.ts';
@@ -107,163 +108,169 @@ export const listCommand = Command.make(
       Flag.withDefault(false),
     ),
   },
-  Effect.fn('mail.list')(function* ({ mailbox, unread, query, limit, cursor, wait, sync }) {
-    const text = Option.getOrElse(query, () => '');
-    if (Option.isSome(mailbox) || unread) {
-      const replacement = [
-        ...Option.toArray(Option.map(mailbox, queryForMailbox)),
-        ...(unread ? ['is:unread'] : []),
-        ...(text === '' ? [] : [text]),
-      ].join(' ');
-      return yield* new UsageError({
-        message: `--mailbox and --unread are now part of the query: use --query '${replacement}'`,
-      });
-    }
-    const startedAt = yield* Clock.currentTimeMillis;
-    const mail = yield* Mail;
-    const cache = yield* Cache;
-    const { webUrl } = yield* Settings;
-    const parsed = parseQuery(Option.getOrElse(query, () => LANDING_QUERY));
-    const scope = resolveScope(parsed, mail.mailboxes);
-    if (!scope.ok) return yield* new UsageError({ message: scope.error.message });
-    const { folders, mailboxes: shown } = scope.value;
-    const view = viewOfFolders(folders);
-    const isSearch = hasCriteria(parsed);
-    const after = Option.isSome(cursor)
-      ? Option.some(yield* decodeCursor(cursor.value))
-      : Option.none();
-    const page = (threads: readonly ThreadState[]) =>
-      ordered(threads).filter(thread =>
-        Option.isNone(after) ? true : isAfter(after.value)(thread),
-      );
-
-    /**
-     * The rows in scope from what the cache holds or, with something to look for, the matches from
-     * the servers of `searched`, what the vault holds that no server can search, and the cached
-     * matches of an address that could not answer. Also whether any folder had more matches than
-     * were read, and the addresses whose server failed to search.
-     */
-    const candidates = Effect.fnUntraced(function* (searched: readonly InboundAddress[]) {
-      if (!isSearch) {
-        const threads = yield* cache.threads();
-        return {
-          found: page(threads.filter(isThreadInScope(scope.value))),
-          hasMoreMatches: false,
-          failed: [],
-        };
+  Effect.fn('mail.list')(
+    function* ({ mailbox, unread, query, limit, cursor, wait, sync }) {
+      const text = Option.getOrElse(query, () => '');
+      if (Option.isSome(mailbox) || unread) {
+        const replacement = [
+          ...Option.toArray(Option.map(mailbox, queryForMailbox)),
+          ...(unread ? ['is:unread'] : []),
+          ...(text === '' ? [] : [text]),
+        ].join(' ');
+        return yield* new UsageError({
+          message: `--mailbox and --unread are now part of the query: use --query '${replacement}'`,
+        });
       }
-      const { extra, isHit, hasMoreMatches, failed } = yield* searchMail({
-        mailboxes: searched,
-        folders,
-        query: parsed,
-      });
-      const answered = searched.filter(
-        ({ address }) => !failed.some(error => error.address === address),
-      );
-      const isHeldHere = isMessageInScope(scope.value);
-      const isUnanswered = isMessageInScope({
-        folders,
-        mailboxes: shown.filter(({ address }) => !answered.some(a => a.address === address)),
-        isEveryMailbox: false,
-      });
-      const isCachedHit = (thread: ThreadState) =>
-        thread.messages.some(
-          message =>
-            ((isHeldInVault(message) && isHeldHere(message)) || isUnanswered(message)) &&
-            messageMatches(parsed, message, thread.subject),
+      const startedAt = yield* Clock.currentTimeMillis;
+      const mail = yield* Mail;
+      const cache = yield* Cache;
+      const { webUrl } = yield* Settings;
+      const parsed = parseQuery(Option.getOrElse(query, () => LANDING_QUERY));
+      const scope = resolveScope(parsed, mail.mailboxes);
+      if (!scope.ok) return yield* new UsageError({ message: scope.error.message });
+      const { folders, mailboxes: shown } = scope.value;
+      const view = viewOfFolders(folders);
+      const isSearch = hasCriteria(parsed);
+      const after = Option.isSome(cursor)
+        ? Option.some(yield* decodeCursor(cursor.value))
+        : Option.none();
+      const page = (threads: readonly ThreadState[]) =>
+        ordered(threads).filter(thread =>
+          Option.isNone(after) ? true : isAfter(after.value)(thread),
         );
-      const threads = yield* cache.threads(extra);
-      const isScoped = isThreadInScope(scope.value);
-      return {
-        found: page(
-          threads.filter(thread => isScoped(thread) && (isHit(thread) || isCachedHit(thread))),
-        ),
-        hasMoreMatches,
-        failed,
-      };
-    });
 
-    if (Option.isSome(wait)) {
-      if (Option.isSome(after)) {
-        return yield* new UsageError({
-          message: '--wait answers new mail, so it takes no --cursor',
-        });
-      }
-      if (!folders.includes('inbox')) {
-        return yield* new UsageError({
-          message:
-            '--wait watches the inbox, so the query must cover it: add in:inbox, or drop --wait',
-        });
-      }
-      const { arrived, failed, syncedAt } = yield* waitForMail({
-        mailboxes: shown,
-        deadline: startedAt + wait.value * 1000,
-        query: parsed,
-      });
-      return yield* printJson({
-        notice: NOTICE,
-        threads: arrived.slice(0, limit).map(thread => rowOf(thread, { webUrl, view })),
-        nextCursor: null,
-        syncedAt,
-        ...failedOf(failed),
-      });
-    }
-
-    const { failed: unsynced } = yield* cache.syncSome(shown, { force: sync });
-    // An address whose sync failed answers from its cache; it is not asked for more.
-    const live = shown.filter(({ address }) => !unsynced.some(error => error.address === address));
-    // A short page reaches back as Older mail does, a few windows at most per call.
-    const paged = isSearch ? [] : folders.filter(folder => folder !== 'drafts');
-    const filled = (
-      windows: number,
-    ): Effect.Effect<
-      {
-        readonly found: readonly ThreadState[];
-        readonly hasOlder: boolean;
-        readonly hasMoreMatches: boolean;
-        readonly failed: readonly MailServerError[];
-      },
-      | Effect.Error<ReturnType<typeof candidates>>
-      | Effect.Error<ReturnType<typeof cache.loadOlder>>,
-      Cache | Mail
-    > =>
-      Effect.gen(function* () {
-        const { found, hasMoreMatches, failed } = yield* candidates(live);
-        const frontier = yield* cache.olderFrontier(live, paged);
-        // At or below the frontier a folder has not been read yet: a row there could hide mail above
-        // it for good, as the next page would start past it. Dates tie to the second.
-        const reached = withinReach(found, frontier);
-        const hasOlder = frontier !== null;
-        if (frontier === null || reached.length >= limit || windows === 0) {
-          return { found: reached, hasOlder, hasMoreMatches, failed };
+      /**
+       * The rows in scope from what the cache holds or, with something to look for, the matches from
+       * the servers of `searched`, what the vault holds that no server can search, and the cached
+       * matches of an address that could not answer. Also whether any folder had more matches than
+       * were read, and the addresses whose server failed to search.
+       */
+      const candidates = Effect.fnUntraced(function* (searched: readonly InboundAddress[]) {
+        if (!isSearch) {
+          const threads = yield* cache.threads();
+          return {
+            found: page(threads.filter(isThreadInScope(scope.value))),
+            hasMoreMatches: false,
+            failed: [],
+          };
         }
-        yield* cache.loadOlder(frontier.mailbox, frontier.folder);
-        return yield* filled(windows - 1);
+        const { extra, isHit, hasMoreMatches, failed } = yield* searchMail({
+          mailboxes: searched,
+          folders,
+          query: parsed,
+        });
+        const answered = searched.filter(
+          ({ address }) => !failed.some(error => error.address === address),
+        );
+        const isHeldHere = isMessageInScope(scope.value);
+        const isUnanswered = isMessageInScope({
+          folders,
+          mailboxes: shown.filter(({ address }) => !answered.some(a => a.address === address)),
+          isEveryMailbox: false,
+        });
+        const isCachedHit = (thread: ThreadState) =>
+          thread.messages.some(
+            message =>
+              ((isHeldInVault(message) && isHeldHere(message)) || isUnanswered(message)) &&
+              messageMatches(parsed, message, thread.subject),
+          );
+        const threads = yield* cache.threads(extra);
+        const isScoped = isThreadInScope(scope.value);
+        return {
+          found: page(
+            threads.filter(thread => isScoped(thread) && (isHit(thread) || isCachedHit(thread))),
+          ),
+          hasMoreMatches,
+          failed,
+        };
       });
-    const {
-      found,
-      hasOlder,
-      hasMoreMatches,
-      failed: unsearched,
-    } = yield* filled(OLDER_WINDOWS_PER_PAGE);
-    // Every field of a row is capped, so --limit alone bounds the page.
-    const rows = found.slice(0, limit);
-    const last = rows.at(-1);
-    const isMore = rows.length < found.length || hasOlder;
-    // A page can reach its windows and find nothing yet: the next one carries on from the same place.
-    const resumeAt =
-      last === undefined
-        ? Option.getOrElse(after, () => FROM_THE_TOP)
-        : { at: latestOf(last).at, id: last.id };
-    yield* printJson({
-      ...(rows.length > 0 ? { notice: NOTICE } : {}),
-      threads: rows.map(thread => rowOf(thread, { webUrl, view })),
-      nextCursor: isMore ? encodeCursor(resumeAt) : null,
-      ...(hasMoreMatches ? { moreMatches: true } : {}),
-      syncedAt: yield* cache.syncedAt(shown),
-      ...failedOf([...unsynced, ...unsearched]),
-    });
-  }, reportFailure),
+
+      if (Option.isSome(wait)) {
+        if (Option.isSome(after)) {
+          return yield* new UsageError({
+            message: '--wait answers new mail, so it takes no --cursor',
+          });
+        }
+        if (!folders.includes('inbox')) {
+          return yield* new UsageError({
+            message:
+              '--wait watches the inbox, so the query must cover it: add in:inbox, or drop --wait',
+          });
+        }
+        const { arrived, failed, syncedAt } = yield* waitForMail({
+          mailboxes: shown,
+          deadline: startedAt + wait.value * 1000,
+          query: parsed,
+        });
+        return yield* printJson({
+          notice: NOTICE,
+          threads: arrived.slice(0, limit).map(thread => rowOf(thread, { webUrl, view })),
+          nextCursor: null,
+          syncedAt,
+          ...failedOf(failed),
+        });
+      }
+
+      const { failed: unsynced } = yield* cache.syncSome(shown, { force: sync });
+      // An address whose sync failed answers from its cache; it is not asked for more.
+      const live = shown.filter(
+        ({ address }) => !unsynced.some(error => error.address === address),
+      );
+      // A short page reaches back as Older mail does, a few windows at most per call.
+      const paged = isSearch ? [] : folders.filter(folder => folder !== 'drafts');
+      const filled = (
+        windows: number,
+      ): Effect.Effect<
+        {
+          readonly found: readonly ThreadState[];
+          readonly hasOlder: boolean;
+          readonly hasMoreMatches: boolean;
+          readonly failed: readonly MailServerError[];
+        },
+        | Effect.Error<ReturnType<typeof candidates>>
+        | Effect.Error<ReturnType<typeof cache.loadOlder>>,
+        Cache | Mail
+      > =>
+        Effect.gen(function* () {
+          const { found, hasMoreMatches, failed } = yield* candidates(live);
+          const frontier = yield* cache.olderFrontier(live, paged);
+          // At or below the frontier a folder has not been read yet: a row there could hide mail above
+          // it for good, as the next page would start past it. Dates tie to the second.
+          const reached = withinReach(found, frontier);
+          const hasOlder = frontier !== null;
+          if (frontier === null || reached.length >= limit || windows === 0) {
+            return { found: reached, hasOlder, hasMoreMatches, failed };
+          }
+          yield* cache.loadOlder(frontier.mailbox, frontier.folder);
+          return yield* filled(windows - 1);
+        });
+      const {
+        found,
+        hasOlder,
+        hasMoreMatches,
+        failed: unsearched,
+      } = yield* filled(OLDER_WINDOWS_PER_PAGE);
+      // Every field of a row is capped, so --limit alone bounds the page.
+      const rows = found.slice(0, limit);
+      const last = rows.at(-1);
+      const isMore = rows.length < found.length || hasOlder;
+      // A page can reach its windows and find nothing yet: the next one carries on from the same place.
+      const resumeAt =
+        last === undefined
+          ? Option.getOrElse(after, () => FROM_THE_TOP)
+          : { at: latestOf(last).at, id: last.id };
+      yield* printJson({
+        ...(rows.length > 0 ? { notice: NOTICE } : {}),
+        threads: rows.map(thread => rowOf(thread, { webUrl, view })),
+        nextCursor: isMore ? encodeCursor(resumeAt) : null,
+        ...(hasMoreMatches ? { moreMatches: true } : {}),
+        syncedAt: yield* cache.syncedAt(shown),
+        ...failedOf([...unsynced, ...unsearched]),
+      });
+    },
+    reportFailure,
+    reportsAs('list'),
+  ),
 ).pipe(
   Command.withShortDescription('The conversations a query finds, newest first'),
   Command.withDescription(`The conversations a query finds, newest first; the inbox without one, and
