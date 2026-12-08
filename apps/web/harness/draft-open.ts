@@ -119,7 +119,9 @@ const run = async () => {
         Date.now(),
       );
       if (!other.ok) throw new Error(`second draft not created: ${other.reason}`);
-      await k.saveUnlockKeys(await u.unlockKeysOf(s));
+      const keys = await u.unlockKeysOf(s);
+      if (keys === null) throw new Error('unlock keys unavailable');
+      await k.saveUnlockKeys(keys);
       return { first: outcome.handle.draftKey, second: other.handle.draftKey };
     },
     { account, address: ADDRESS, UNLOCK, KEYS, DRAFTS },

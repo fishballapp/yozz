@@ -116,6 +116,9 @@ export const useSignInChange = <Area extends string>(
     void run(area, action, isCurrent);
   };
 
+  const hasWebAuthn = typeof PublicKeyCredential !== 'undefined';
+  const canConfirmPasskey = session?.mode !== 'passkey' || hasWebAuthn;
+
   const confirmDialog =
     pending === null || session === null ? null : (
       <ConfirmDialog
@@ -125,10 +128,13 @@ export const useSignInChange = <Area extends string>(
         }}
         title="Confirm it’s you"
         description={reasons[pending.area] ?? SIGN_IN_CHANGE_REASON}
+        cancelLabel={canConfirmPasskey ? 'Cancel' : 'Close'}
         confirmVariant="primary"
-        confirmLabel={session.mode === 'passkey' ? 'Confirm with your passkey' : 'Confirm'}
-        busyLabel={session.mode === 'passkey' ? 'Waiting for your authenticator…' : 'Confirming…'}
-        onConfirm={confirmAndRetry}
+        {...(canConfirmPasskey && {
+          confirmLabel: session.mode === 'passkey' ? 'Confirm with your passkey' : 'Confirm',
+          busyLabel: session.mode === 'passkey' ? 'Waiting for your authenticator…' : 'Confirming…',
+          onConfirm: confirmAndRetry,
+        })}
       >
         {session.mode === 'password' && (
           <div className="mt-4">
@@ -144,6 +150,18 @@ export const useSignInChange = <Area extends string>(
               />
             </FieldRow>
           </div>
+        )}
+        {session.mode === 'passkey' && hasWebAuthn && (
+          <p className="mt-3 text-2xs leading-relaxed text-paper-faint">
+            No passkey on this device? Do this on a device that has one, or link this browser again
+            from there.
+          </p>
+        )}
+        {session.mode === 'passkey' && !hasWebAuthn && (
+          <p className="mt-3 text-2xs leading-relaxed text-paper-faint">
+            This browser cannot use a passkey to confirm it's you. Do this on a device that has one,
+            or link this browser again from there.
+          </p>
         )}
         {confirmError !== null && (
           <p role="alert" className="mt-3 text-base text-danger">

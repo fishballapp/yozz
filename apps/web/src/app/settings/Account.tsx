@@ -13,12 +13,13 @@ import { signOut } from '../../vault/auth-client';
 import { useVault } from '../../vault/session';
 import { deleteAccount } from '../../vault/unlock';
 import { CLI_KEY_FRESH_SIGN_IN, CliKeysSection } from './CliKeys';
+import { LINK_DEVICE_FRESH_SIGN_IN, LinkDeviceSection } from './LinkDeviceSection';
 import { PasskeysSection } from './Passkeys';
 import { SettingsPane } from './SettingsPane';
 import { usePasskeyOffer, useSignInChange } from './SignInChange';
 
 /** The sections that run an action here, each with its own place for a failure. */
-type Area = 'passkeys' | 'cliKeys' | 'session' | 'delete';
+type Area = 'passkeys' | 'pairing' | 'cliKeys' | 'session' | 'delete';
 
 /** Typed to confirm: a word autofill cannot supply and a thumb will not type by accident. */
 const DELETE_WORD = 'DELETE';
@@ -43,6 +44,7 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
   const offer = usePasskeyOffer();
   const { isEnabled: isFeedbackEnabled } = useFeedback();
   const { busy, errors, run, confirmDialog } = useSignInChange<Area>({
+    pairing: LINK_DEVICE_FRESH_SIGN_IN,
     cliKeys: CLI_KEY_FRESH_SIGN_IN,
     delete: DELETE_FRESH_SIGN_IN,
   });
@@ -71,7 +73,7 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
       <SettingsPane title="Account">
         <PageSection
           label="Not logged in"
-          note="Your addresses and passwords are encrypted, and only you can open them. Your existing mail provider stays as it is. This device stays logged in until you log out."
+          note="Your addresses and passwords are encrypted, and only you can open them. Your existing mail provider stays as it is. This device stays logged in while you use it, up to 7 days of inactivity."
         >
           <div className="flex flex-wrap items-center gap-2">
             <Link
@@ -152,6 +154,13 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
           run={run}
         />
       )}
+
+      <LinkDeviceSection
+        session={session}
+        isBusy={busy !== null}
+        error={errors.pairing}
+        run={run}
+      />
 
       <CliKeysSection session={session} isBusy={busy !== null} error={errors.cliKeys} run={run} />
 

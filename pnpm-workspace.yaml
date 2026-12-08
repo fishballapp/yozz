@@ -13,6 +13,7 @@ packages:
   - internal/html-screenshot
   - internal/mail
   - internal/marketing
+  - internal/qr
   - internal/vault
   - internal/vault-contract
   - internal/vite-plugins
@@ -84,6 +85,7 @@ catalog:
   fake-indexeddb: ^6.2.5
   hono: ^4.13.8
   jsdom: ^30.0.1
+  jsqr: ^1.4.0
   node-html-parser: ^9.0.4
   parse5: ^8.0.1
   postal-mime: ^3.0.0

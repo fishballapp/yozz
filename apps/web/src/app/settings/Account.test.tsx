@@ -18,6 +18,8 @@ const sessionOf = (userId: string, email: string, mode: 'password' | 'passkey' =
   userId,
   email,
   mode,
+  vaultCreatedAt: 1000,
+  unlockVersion: 1,
   store: { owner: userId },
 });
 
@@ -29,6 +31,9 @@ const mocks = vi.hoisted(() => ({
   lock: vi.fn(async () => {}),
   navigate: vi.fn(async (_options: unknown) => {}),
   signingOut: Promise.withResolvers<{ error: null }>(),
+  createPairing: vi.fn(),
+  getPairingStatus: vi.fn(),
+  approveDevicePairing: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -70,9 +75,26 @@ vi.mock('../../vault/unlock', () => ({
   confirmIdentity: vi.fn(async () => {}),
   deleteAccount: vi.fn(async () => {}),
   listPasskeys: vi.fn(async () => []),
-  removePasskey: vi.fn(async () => {}),
+  removePasskey: vi.fn(async () => 2),
   renamePasskey: vi.fn(async () => {}),
 }));
+vi.mock('../../vault/api', () => ({
+  vaultApi: {
+    forAccount: () => ({
+      createPairing: (...args: unknown[]) => mocks.createPairing(...args),
+      getPairingStatus: (...args: unknown[]) => mocks.getPairingStatus(...args),
+      rejectPairing: vi.fn(async () => {}),
+      cancelPairing: vi.fn(async () => {}),
+    }),
+  },
+}));
+vi.mock('../../vault/pairing', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../vault/pairing')>();
+  return {
+    ...actual,
+    approveDevicePairing: (...args: unknown[]) => mocks.approveDevicePairing(...args),
+  };
+});
 vi.mock('../../vault/cli-keys', () => ({
   listCliKeys: vi.fn(async () => []),
   revokeCliKey: vi.fn(async () => {}),
@@ -106,14 +128,14 @@ vi.mock('../../ui/ConfirmDialog', async () => {
       title: string;
       description: string;
       children?: React.ReactNode;
-      confirmLabel: string;
+      confirmLabel?: string;
       cancelLabel?: string;
       triggerLabel?: string;
       trigger?: unknown;
       open?: boolean;
       onOpenChange?: (open: boolean) => void;
       isConfirmEnabled?: boolean;
-      onConfirm: () => Promise<void>;
+      onConfirm?: () => Promise<void>;
     }) => {
       const [openHere, setOpenHere] = useState(false);
       const isOpen = open ?? openHere;
@@ -136,18 +158,20 @@ vi.mock('../../ui/ConfirmDialog', async () => {
               <button type="button" onClick={() => setOpen(false)}>
                 {cancelLabel}
               </button>
-              <button
-                type="button"
-                disabled={!isConfirmEnabled}
-                onClick={() =>
-                  void onConfirm().then(
-                    () => setOpen(false),
-                    () => {},
-                  )
-                }
-              >
-                {confirmLabel}
-              </button>
+              {confirmLabel !== undefined && onConfirm !== undefined && (
+                <button
+                  type="button"
+                  disabled={!isConfirmEnabled}
+                  onClick={() =>
+                    void onConfirm().then(
+                      () => setOpen(false),
+                      () => {},
+                    )
+                  }
+                >
+                  {confirmLabel}
+                </button>
+              )}
             </div>
           )}
         </>
@@ -244,6 +268,111 @@ describe('Account', () => {
       expect(document.body.textContent).not.toContain('Confirm it’s you');
       expect(confirmIdentity).not.toHaveBeenCalled();
     });
+
+    it('omits the passkey confirmation button when PublicKeyCredential is unavailable', async () => {
+      const original = globalThis.PublicKeyCredential;
+      Object.defineProperty(globalThis, 'PublicKeyCredential', {
+        value: undefined,
+        configurable: true,
+      });
+      try {
+        vi.mocked(addPasskeyToSession).mockRejectedValueOnce('not fresh');
+        await mount();
+        await click('Add passkey');
+        expect(document.body.textContent).toContain('Confirm it’s you');
+        expect(button('Confirm with your passkey')).toBeUndefined();
+        expect(document.body.textContent).toContain(
+          "This browser cannot use a passkey to confirm it's you.",
+        );
+      } finally {
+        Object.defineProperty(globalThis, 'PublicKeyCredential', {
+          value: original,
+          configurable: true,
+        });
+      }
+    });
+  });
+
+  describe('other devices', () => {
+    it('shows Link a device on both password and passkey accounts', async () => {
+      mocks.session = sessionOf('user-alice', 'alice@example.com', 'password');
+      await mount();
+      expect(document.body.textContent).toContain('Other devices');
+      expect(button('Link a device')).toBeDefined();
+
+      mocks.session = sessionOf('user-alice', 'alice@example.com', 'passkey');
+      await rerender();
+      expect(document.body.textContent).toContain('Other devices');
+      expect(button('Link a device')).toBeDefined();
+    });
+
+    it('starts a fresh code instead of 404ing on the old session slot if Approve hits SESSION_NOT_FRESH', async () => {
+      const originalPk = globalThis.PublicKeyCredential;
+      const realSetTimeout = globalThis.setTimeout;
+      Object.defineProperty(globalThis, 'PublicKeyCredential', {
+        value: class {},
+        configurable: true,
+      });
+      vi.useFakeTimers();
+      try {
+        const firstId = `${'A'.repeat(42)}A`;
+        const freshId = `${'B'.repeat(42)}A`;
+        const peerPub = `${'C'.repeat(42)}A`;
+        mocks.session = sessionOf('user-alice', 'alice@example.com', 'passkey');
+        mocks.createPairing
+          .mockResolvedValueOnce({
+            pairingId: firstId,
+            expiresAt: Date.now() + 180_000,
+            expiresInMs: 180_000,
+          })
+          .mockResolvedValueOnce({
+            pairingId: freshId,
+            expiresAt: Date.now() + 180_000,
+            expiresInMs: 180_000,
+          });
+        mocks.getPairingStatus.mockResolvedValueOnce({
+          status: 'claimed',
+          direction: 'from-unlocked',
+          devicePublicKey: peerPub,
+          expiresAt: Date.now() + 180_000,
+          expiresInMs: 180_000,
+        });
+        mocks.approveDevicePairing.mockRejectedValueOnce('not fresh');
+
+        await mount();
+        await click('Link a device');
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_500);
+        });
+        for (let i = 0; i < 200; i++) {
+          const approveBtn = button('Approve');
+          if (approveBtn !== undefined && !approveBtn.disabled) break;
+          await act(async () => {
+            await new Promise<void>(resolve => realSetTimeout(resolve, 10));
+          });
+        }
+        expect(document.body.textContent).toContain('Approve another browser');
+        expect(button('Approve')?.disabled).toBe(false);
+
+        // Approving hits SESSION_NOT_FRESH -> Confirm it’s you opens -> confirming starts a fresh code!
+        await click('Approve');
+        expect(document.body.textContent).toContain('Confirm it’s you');
+        await click('Confirm with your passkey');
+        await act(async () => {
+          for (let i = 0; i < 8; i++) await Promise.resolve();
+        });
+
+        expect(mocks.approveDevicePairing).toHaveBeenCalledTimes(1);
+        expect(mocks.createPairing).toHaveBeenCalledTimes(2);
+        expect(document.body.textContent).toContain('Copy link');
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(globalThis, 'PublicKeyCredential', {
+          value: originalPk,
+          configurable: true,
+        });
+      }
+    });
   });
 
   describe('passkeys', () => {
@@ -277,6 +406,19 @@ describe('Account', () => {
       expect(listPasskeys).toHaveBeenLastCalledWith('user-bob');
       await act(async () => bobsList.resolve([PHONE]));
       expect(document.body.textContent).toContain('Passkey');
+    });
+
+    it('updates session unlockVersion after removing a passkey so this browser stays logged in', async () => {
+      await mount();
+      const removeBtn = document.body.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Remove MacBook"]',
+      );
+      if (!removeBtn) throw new Error('expected Remove MacBook button');
+      await act(async () => {
+        removeBtn.click();
+      });
+      await click('Remove passkey');
+      expect(mocks.setSession).toHaveBeenCalledWith(expect.objectContaining({ unlockVersion: 2 }));
     });
   });
 

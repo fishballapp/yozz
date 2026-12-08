@@ -4,6 +4,8 @@ interface Env {
   DB: D1Database;
   FILES: R2Bucket;
   RELAY_RATE_LIMIT: RateLimit;
+  PAIRING_RATE_LIMIT: RateLimit;
+  PAIRING_POLL_RATE_LIMIT: RateLimit;
   BETTER_AUTH_SECRET: string;
   FORWARD_EMAIL_ALIAS_PASSWORD: string;
   WEB_ORIGIN?: string;

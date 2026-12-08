@@ -334,7 +334,9 @@ const run = async () => {
             account: { userId: data.user.id, email: data.user.email },
             password: 'correct horse battery',
           });
-          await keys.saveUnlockKeys(await unlock.unlockKeysOf(session));
+          const unlockKeys = await unlock.unlockKeysOf(session);
+          if (unlockKeys === null) throw new Error('unlock keys unavailable');
+          await keys.saveUnlockKeys(unlockKeys);
         },
         { AUTH, UNLOCK, KEYS },
       );

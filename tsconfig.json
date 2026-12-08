@@ -21,6 +21,7 @@
     { "path": "./internal/email" },
     { "path": "./internal/feedback" },
     { "path": "./internal/marketing" },
+    { "path": "./internal/qr" },
     { "path": "./internal/vite-plugins" },
     { "path": "./internal/zk-vault" },
     { "path": "./internal/html-screenshot" }

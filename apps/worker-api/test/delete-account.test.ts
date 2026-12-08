@@ -61,6 +61,10 @@ const seedAccount = async ({ userId, email }: Person) => {
        VALUES (?, ?, 'box', 'pub', 'eph', 'wrap', 'hash', 1000)`,
     ).bind(`key-${userId}`, userId),
     env.DB.prepare(
+      `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, created_at, expires_at, cleanup_at)
+       VALUES (?, 'from-unlocked', 'awaiting_peer', ?, 'sess-1', 1000, 9999999999999, 9999999999999)`,
+    ).bind(`pair-${userId}`, userId),
+    env.DB.prepare(
       `INSERT INTO vault_file (user_id, file_id, size, created_at) VALUES (?, ?, 4, 1000)`,
     ).bind(userId, FILE_ID),
     ...['rec-1', 'rec-2'].map(id =>
@@ -99,6 +103,7 @@ const seedAccount = async ({ userId, email }: Person) => {
 /** Every table in the schema, which a test must be able to seed and a deletion must reach. */
 const TABLES = [
   'account',
+  'device_pairing',
   'passkey',
   'session',
   'user',
@@ -453,7 +458,7 @@ describe('DELETE /api/v1/account', () => {
             sessionId: 'a-session-that-went-with-the-account',
             now: 1000,
           }),
-        ).toBe(false);
+        ).toBeNull();
       }
       await expect(
         env.DB.prepare(

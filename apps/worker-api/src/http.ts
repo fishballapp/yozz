@@ -7,7 +7,7 @@ import { createAuth, SESSION_FRESH_AGE_SECONDS } from './auth.ts';
 import { isNamedAccount } from './auth-policy.ts';
 import { isTokenOf } from './cli-token.ts';
 import { findCliKey } from './db/cli-keys.ts';
-import type { RuntimeEnv } from './env.ts';
+import { getWebOrigin, type RuntimeEnv } from './env.ts';
 
 export type AuthSession = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createAuth>['api']['getSession']>>
@@ -63,10 +63,25 @@ export const requireNamedAccount = createMiddleware<AppEnv>(async (c, next) => {
   return next();
 });
 
+/** Explicit same-app origin check for routes that cannot rely on CORS preflight alone. */
+export const requireOrigin = createMiddleware<AppEnv>(async (c, next) => {
+  if (c.req.header('Origin') !== getWebOrigin(c.env)) {
+    return apiError(c, 403, 'FORBIDDEN', 'Forbidden');
+  }
+  return next();
+});
+
+/** Buffer subtracted from freshness on Direction A create: 3m slot + 1m redeem + 5m passkey save. */
+export const PAIRING_CREATE_FRESH_BUFFER_SECONDS = 540;
+
+/** Buffer subtracted from freshness on pairing approve: leaves ≥5 min before the 24h boundary to save a passkey. */
+export const PAIRING_APPROVE_FRESH_BUFFER_SECONDS = 300;
+
 /** The same age rule Better Auth applies to passkey registration. It guards what a stolen cookie must not do: change how the vault opens, or delete the account. */
-const isSessionFresh = (session: AuthSession['session']): boolean =>
+const isSessionFresh = (session: AuthSession['session'], bufferSeconds = 0): boolean =>
   // biome-ignore lint/plugin/no-date: Better Auth types a session's createdAt as Date.
-  Date.now() - new Date(session.createdAt).getTime() < SESSION_FRESH_AGE_SECONDS * 1000;
+  Date.now() - new Date(session.createdAt).getTime() <
+  (SESSION_FRESH_AGE_SECONDS - bufferSeconds) * 1000;
 
 const refuseStaleSession = (c: Context) =>
   apiError(c, 403, 'SESSION_NOT_FRESH', 'Sign in again to make this change');
@@ -74,6 +89,22 @@ const refuseStaleSession = (c: Context) =>
 /** After `requireSession`. */
 export const requireFreshSession = createMiddleware<AppEnv>(async (c, next) => {
   if (!isSessionFresh(c.get('session'))) return refuseStaleSession(c);
+  return next();
+});
+
+/** After `requireSession`, on Direction A create: leaves ≥9 min so a slot cannot age out mid-flow before approve. */
+export const requirePairingCreateFreshSession = createMiddleware<AppEnv>(async (c, next) => {
+  if (!isSessionFresh(c.get('session'), PAIRING_CREATE_FRESH_BUFFER_SECONDS)) {
+    return refuseStaleSession(c);
+  }
+  return next();
+});
+
+/** After `requireSession`, on pairing approve: leaves ≥5 min before the 24h freshness boundary. */
+export const requirePairingApproveFreshSession = createMiddleware<AppEnv>(async (c, next) => {
+  if (!isSessionFresh(c.get('session'), PAIRING_APPROVE_FRESH_BUFFER_SECONDS)) {
+    return refuseStaleSession(c);
+  }
   return next();
 });
 

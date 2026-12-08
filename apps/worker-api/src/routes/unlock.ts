@@ -1,8 +1,11 @@
 import {
   ChangePasswordRequestSchema,
   FinalizeUnlockRequestSchema,
+  FinalizeUnlockResponseSchema,
   PasskeyWrapResponseSchema,
+  RemovePasskeyResponseSchema,
   UnlockStatusResponseSchema,
+  UnlockStatusV2ResponseSchema,
 } from '@yozz.app/vault-contract';
 import { type Context, Hono } from 'hono';
 import { createAuth } from '../auth.ts';
@@ -10,11 +13,13 @@ import { deleteAllFileObjects } from '../db/files.ts';
 import {
   CredentialNotFoundError,
   changePasswordUnlock,
+  deleteUnwrappedPasskey,
   finalizePasskeyUnlock,
   finalizePasswordUnlock,
   getPasskeyWrap,
   getPasswordHash,
   getUnlockStatus,
+  getUnlockStatusV2,
   hasPasskey,
   removePasskeyUnlock,
   resetVault,
@@ -40,9 +45,16 @@ export const unlockRoute = new Hono<AppEnv>()
   .use('*', requireSession, requireNamedAccount)
   .get('/unlock', async c => {
     const user = c.get('user');
-    const status = await getUnlockStatus(c.env.DB, user.id);
-    const parsed = UnlockStatusResponseSchema.parse(status);
-    return c.json(parsed, 200);
+    const version = c.req.query('v');
+    if (version === undefined) {
+      const status = await getUnlockStatus(c.env.DB, user.id);
+      return c.json(UnlockStatusResponseSchema.parse(status), 200);
+    }
+    if (version === '2') {
+      const status = await getUnlockStatusV2(c.env.DB, user.id);
+      return c.json(UnlockStatusV2ResponseSchema.parse(status), 200);
+    }
+    return apiError(c, 400, 'BAD_REQUEST', 'Unsupported unlock status version');
   })
   .get('/unlock/passkey/:credentialId', async c => {
     const user = c.get('user');
@@ -65,6 +77,7 @@ export const unlockRoute = new Hono<AppEnv>()
     if (!body.ok) return body.response;
 
     const now = Date.now();
+    const sessionId = c.get('session').id;
     const { isNewVault, wrappedDek } = body.data;
     if (body.data.mode === 'password') {
       // Better Auth's `setPassword` is server-only and its credential write cannot join a batch, so
@@ -72,16 +85,17 @@ export const unlockRoute = new Hono<AppEnv>()
       // you already have is `PUT /unlock/password`, which asks for the current one: the batch
       // refuses an account that is in password mode by the time it runs.
       const { password } = await createAuth(c.env).$context;
-      const sessionId = c.get('session').id;
       try {
-        const isApplied = await finalizePasswordUnlock(c.env.DB, user.id, {
+        const applied = await finalizePasswordUnlock(c.env.DB, user.id, {
           isNewVault,
           wrappedDek,
           passwordHash: await password.hash(body.data.authValue),
           sessionId,
           now,
         });
-        if (isApplied) return c.json({ ok: true as const }, 200);
+        if (applied !== null) {
+          return c.json(FinalizeUnlockResponseSchema.parse({ ok: true, ...applied }), 200);
+        }
       } catch (err) {
         if (err instanceof VaultAlreadyExistsError) {
           return apiError(c, 409, 'CONFLICT', err.message);
@@ -91,14 +105,34 @@ export const unlockRoute = new Hono<AppEnv>()
       return refusedBatch(c, sessionId, 'This account already has a password; change it instead');
     }
 
+    const { intent, expectedVaultCreatedAt } = body.data;
+    if (intent !== undefined) {
+      if ((intent === 'create') !== isNewVault) {
+        return apiError(c, 400, 'BAD_REQUEST', 'Passkey unlock intent disagrees with isNewVault');
+      }
+      if (intent !== 'create' && expectedVaultCreatedAt === undefined) {
+        return apiError(
+          c,
+          400,
+          'BAD_REQUEST',
+          'expectedVaultCreatedAt is required when updating an existing vault',
+        );
+      }
+    }
+
     try {
-      await finalizePasskeyUnlock(c.env.DB, user.id, {
+      const applied = await finalizePasskeyUnlock(c.env.DB, user.id, {
         isNewVault,
+        intent,
+        expectedVaultCreatedAt,
         credentialId: body.data.credentialId,
         wrappedDek,
+        sessionId,
         now,
       });
-      return c.json({ ok: true as const }, 200);
+      if (applied !== null) {
+        return c.json(FinalizeUnlockResponseSchema.parse({ ok: true, ...applied }), 200);
+      }
     } catch (err) {
       if (err instanceof VaultAlreadyExistsError) return apiError(c, 409, 'CONFLICT', err.message);
       if (err instanceof CredentialNotFoundError) {
@@ -106,6 +140,15 @@ export const unlockRoute = new Hono<AppEnv>()
       }
       throw err;
     }
+    if (await sessionExists(c.env.DB, sessionId, user.id)) {
+      // Discard the provisional passkey row if it has no wrap so a 409 leaves no orphan behind.
+      await deleteUnwrappedPasskey(c.env.DB, user.id, {
+        credentialId: body.data.credentialId,
+        sessionId,
+      });
+      return apiError(c, 409, 'CONFLICT', 'Your vault changed before this passkey could be saved');
+    }
+    return apiError(c, 401, 'UNAUTHORIZED', 'This session ended while the change was being made');
   })
   .put('/unlock/password', requireFreshSession, async c => {
     const user = c.get('user');
@@ -122,25 +165,30 @@ export const unlockRoute = new Hono<AppEnv>()
       return apiError(c, 403, 'WRONG_PASSWORD', 'That is not the current password');
     }
 
-    const isChanged = await changePasswordUnlock(c.env.DB, user.id, {
+    const changed = await changePasswordUnlock(c.env.DB, user.id, {
       currentHash,
       newHash: await password.hash(body.data.newAuthValue),
       wrappedDek: body.data.wrappedDek,
       keepSessionId,
       now: Date.now(),
     });
-    if (!isChanged) {
+    if (changed === null) {
       return refusedBatch(c, keepSessionId, 'The password changed somewhere else first');
     }
-    return c.json({ ok: true as const }, 200);
+    return c.json(FinalizeUnlockResponseSchema.parse({ ok: true, ...changed }), 200);
   })
   .delete('/unlock/passkey/:credentialId', requireFreshSession, async c => {
     const user = c.get('user');
     const credentialId = c.req.param('credentialId');
     const sessionId = c.get('session').id;
 
-    const isRemoved = await removePasskeyUnlock(c.env.DB, user.id, { credentialId, sessionId });
-    if (isRemoved) return c.json({ ok: true as const }, 200);
+    const unlockVersion = await removePasskeyUnlock(c.env.DB, user.id, {
+      credentialId,
+      sessionId,
+    });
+    if (unlockVersion !== null) {
+      return c.json(RemovePasskeyResponseSchema.parse({ ok: true, unlockVersion }), 200);
+    }
 
     // Nothing applied: the session ended, the passkey is not this account's, or it is the last one.
     if (!(await sessionExists(c.env.DB, sessionId, user.id))) {

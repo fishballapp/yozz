@@ -73,9 +73,6 @@ export const PasskeysSection = ({
     void reload();
   }, [reload]);
 
-  /** The server's passkey list is part of what a reload checks the saved keys against. */
-  const keepThisDeviceSignedIn = () => setSession({ ...session });
-
   const passkeys = loaded?.store === store ? loaded.passkeys : null;
   const openRemoval = removal?.store === store ? removal.passkey : null;
   const openNaming = naming?.store === store ? naming : null;
@@ -146,7 +143,6 @@ export const PasskeysSection = ({
               const added = await addPasskeyToSession({ currentSession: session, isCurrent });
               if (added.outcome !== 'added') return;
               setIsAdded(true);
-              keepThisDeviceSignedIn();
               // It already carries this browser's name; the dialog offers a better one.
               setNaming({
                 store,
@@ -230,13 +226,20 @@ export const PasskeysSection = ({
           onConfirm={async () => {
             // A dialog that closes on a refusal would hide it; one asking for a fresh sign-in closes.
             const failure = await run('passkeys', async isCurrent => {
+              let nextUnlockVersion: number | undefined;
               try {
-                await removePasskey({ userId, credentialId: openRemoval.credentialId });
+                nextUnlockVersion = await removePasskey({
+                  userId,
+                  credentialId: openRemoval.credentialId,
+                });
               } finally {
                 // Whatever the answer, the list may no longer be what it was (another device).
                 if (isCurrent()) await reload();
               }
-              if (isCurrent()) keepThisDeviceSignedIn();
+              // Refresh this browser's stored stamp with the bumped unlock_version so it stays logged in across reloads.
+              if (isCurrent() && nextUnlockVersion !== undefined) {
+                setSession({ ...session, unlockVersion: nextUnlockVersion });
+              }
             });
             if (failure !== null) throw new Error(failure);
           }}

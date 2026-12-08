@@ -57,7 +57,7 @@ describe('D1 migrations and schema invariants', () => {
     expect(left?.n).toBe(0);
   });
 
-  it('vault_account has the EXACT five columns specified', async () => {
+  it('vault_account has the EXACT six columns specified', async () => {
     const info = await env.DB.prepare('PRAGMA table_info(vault_account)').all<{
       cid: number;
       name: string;
@@ -74,7 +74,9 @@ describe('D1 migrations and schema invariants', () => {
       'password_wrapped_dek',
       'created_at',
       'updated_at',
+      'unlock_version',
     ]);
+    expect(info.results.find(col => col.name === 'unlock_version')?.dflt_value).toBe('1');
   });
 
   it('vault_passkey_wrap has the EXACT five columns specified', async () => {
@@ -109,6 +111,101 @@ describe('D1 migrations and schema invariants', () => {
       { name: 'created_at', notnull: 1, pk: 0 },
       { name: 'last_used_at', notnull: 0, pk: 0 },
     ]);
+  });
+
+  it('device_pairing has the exact columns, CHECK constraints, cleanup_at index, and user FK cascade', async () => {
+    const info = await env.DB.prepare('PRAGMA table_info(device_pairing)').all<{
+      name: string;
+      notnull: number;
+      pk: number;
+    }>();
+    expect(info.results.map(({ name, notnull, pk }) => ({ name, notnull, pk }))).toEqual([
+      { name: 'id', notnull: 0, pk: 1 },
+      { name: 'direction', notnull: 1, pk: 0 },
+      { name: 'status', notnull: 1, pk: 0 },
+      { name: 'user_id', notnull: 0, pk: 0 },
+      { name: 'approver_session_id', notnull: 0, pk: 0 },
+      { name: 'approver_session_created_at', notnull: 0, pk: 0 },
+      { name: 'expected_vault_mode', notnull: 0, pk: 0 },
+      { name: 'expected_vault_created_at', notnull: 0, pk: 0 },
+      { name: 'expected_vault_updated_at', notnull: 0, pk: 0 },
+      { name: 'expected_vault_unlock_version', notnull: 0, pk: 0 },
+      { name: 'device_public_key', notnull: 0, pk: 0 },
+      { name: 'poll_token_hash', notnull: 0, pk: 0 },
+      { name: 'ephemeral_public_key', notnull: 0, pk: 0 },
+      { name: 'wrapped_dek', notnull: 0, pk: 0 },
+      { name: 'created_at', notnull: 1, pk: 0 },
+      { name: 'expires_at', notnull: 1, pk: 0 },
+      { name: 'redeem_expires_at', notnull: 0, pk: 0 },
+      { name: 'cleanup_at', notnull: 1, pk: 0 },
+    ]);
+
+    // Verify cleanup query uses the `device_pairing_cleanup_at` index instead of a full table scan.
+    const plan = await env.DB.prepare(
+      'EXPLAIN QUERY PLAN SELECT id FROM device_pairing WHERE cleanup_at <= ? LIMIT 50',
+    )
+      .bind(2000)
+      .all<{ detail: string }>();
+    expect(plan.results.map(r => r.detail).join(' ')).toContain('device_pairing_cleanup_at');
+
+    // Direction B cannot be awaiting_peer
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, created_at, expires_at, cleanup_at)
+         VALUES ('bad-1', 'from-new-device', 'awaiting_peer', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+
+    // Direction A requires user_id & approver_session_id
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, created_at, expires_at, cleanup_at)
+         VALUES ('bad-2', 'from-unlocked', 'awaiting_peer', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+
+    // awaiting_peer forbids device_public_key
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, device_public_key, created_at, expires_at, cleanup_at)
+         VALUES ('bad-3', 'from-unlocked', 'awaiting_peer', 'user-1', 'sess-1', 'pub', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+
+    // approved requires all approval fields
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, device_public_key, poll_token_hash, created_at, expires_at, cleanup_at)
+         VALUES ('bad-4', 'from-unlocked', 'approved', 'user-1', 'sess-1', 'pub', 'hash', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+
+    // Direction B claimed forbids user_id
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, device_public_key, poll_token_hash, created_at, expires_at, cleanup_at)
+         VALUES ('bad-5', 'from-new-device', 'claimed', 'user-1', 'sess-1', 'pub', 'hash', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/CHECK constraint failed/);
+
+    // Unknown user_id fails FK
+    await expect(
+      env.DB.prepare(
+        `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, created_at, expires_at, cleanup_at)
+         VALUES ('bad-fk', 'from-unlocked', 'awaiting_peer', 'ghost', 'sess-1', 1000, 2000, 2000)`,
+      ).run(),
+    ).rejects.toThrow(/FOREIGN KEY/);
+
+    // Deleting user cascades to device_pairing
+    await env.DB.prepare(
+      `INSERT INTO device_pairing (id, direction, status, user_id, approver_session_id, created_at, expires_at, cleanup_at)
+       VALUES ('good-a', 'from-unlocked', 'awaiting_peer', 'user-1', 'sess-1', 1000, 2000, 2000)`,
+    ).run();
+    await env.DB.prepare('DELETE FROM "user" WHERE id = ?').bind('user-1').run();
+    const left = await env.DB.prepare('SELECT COUNT(*) AS n FROM device_pairing').first<{
+      n: number;
+    }>();
+    expect(left?.n).toBe(0);
   });
 
   it('enforces row check: password mode requires non-null password_wrapped_dek', async () => {
@@ -283,6 +380,7 @@ describe('D1 migrations and schema invariants', () => {
         password_wrapped_dek: 'wrap',
         created_at: 1000,
         updated_at: 2000,
+        unlock_version: 1,
       },
     ]);
     expect(await rows('SELECT * FROM vault_passkey_wrap')).toEqual([

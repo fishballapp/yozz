@@ -656,7 +656,7 @@ describe('CLI keys', () => {
       });
 
       expect(wrong.status).toBe(403);
-      expect(raced).toBe(false);
+      expect(raced).toBeNull();
       expect(await cliKeyRows(alice.userId)).toHaveLength(1);
     });
 

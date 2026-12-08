@@ -24,7 +24,7 @@ export const ConfirmDialog = ({
   description: string;
   /** Between the prose and the buttons, such as a "don't ask" tick. */
   children?: ReactNode;
-  confirmLabel: string;
+  confirmLabel?: string;
   /** What the way out is called when it is a decision of its own, such as Skip. */
   cancelLabel?: string;
   /**
@@ -35,8 +35,8 @@ export const ConfirmDialog = ({
   confirmVariant?: 'danger' | 'primary' | 'ghost';
   /** False keeps Confirm disabled, and Enter with it, until something in `children` is answered. */
   isConfirmEnabled?: boolean;
-  busyLabel: string;
-  onConfirm: () => Promise<void>;
+  busyLabel?: string;
+  onConfirm?: () => Promise<void>;
 } & (
   | {
       /** The control that opens it. */
@@ -70,7 +70,7 @@ export const ConfirmDialog = ({
 
   /** Runs the action; closes only once it resolves. Enter in the form and the button both come here. */
   const confirm = () => {
-    if (isBusy || !isConfirmEnabled) return;
+    if (isBusy || !isConfirmEnabled || onConfirm === undefined) return;
     void (async () => {
       setIsBusy(true);
       try {
@@ -132,13 +132,15 @@ export const ConfirmDialog = ({
                 <AlertDialog.Close render={<Button variant="secondary" disabled={isBusy} />}>
                   {cancelLabel}
                 </AlertDialog.Close>
-                <Button
-                  type="submit"
-                  variant={confirmVariant === 'danger' ? 'dangerFilled' : confirmVariant}
-                  disabled={isBusy || !isConfirmEnabled}
-                >
-                  {isBusy ? busyLabel : confirmLabel}
-                </Button>
+                {confirmLabel !== undefined && onConfirm !== undefined && (
+                  <Button
+                    type="submit"
+                    variant={confirmVariant === 'danger' ? 'dangerFilled' : confirmVariant}
+                    disabled={isBusy || !isConfirmEnabled}
+                  >
+                    {isBusy ? (busyLabel ?? confirmLabel) : confirmLabel}
+                  </Button>
+                )}
               </div>
             </form>
           </AlertDialog.Popup>

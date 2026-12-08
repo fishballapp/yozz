@@ -26,6 +26,9 @@ personal data described here. Write to us at [yo@fishball.app](mailto:yo@fishbal
 
 - **Your mail passwords and server settings.** Your device encrypts them before YOZZ stores them,
   with a key made from your password or your passkey. That key never reaches us.
+- **Your vault key during device pairing.** When you link another browser with a QR code or link,
+  the unlocked browser wraps your vault key under an ephemeral key agreed directly between the two
+  browsers. Our servers relay that ciphertext for up to 60 seconds and cannot open it.
 - **Mail crossing the relay.** Your browser opens the encrypted connection (TLS) to your mail
   server itself. The relay copies bytes it has no key for, and stores none of them.
 - **What we store for you, sealed under your key:**
@@ -45,7 +48,8 @@ clear.
 - **How you sign in**: a password or a passkey. With a password, we keep a hash of a value your
   device derives from it, which cannot open your vault.
 - **Each sign-in session**: when it started, when it was last renewed and when it ends, and the IP
-  address and browser (user agent) it was made from.
+  address and browser (user agent) it was made from. A session created by linking from another
+  device inherits the approving session's start time for sensitive account actions.
 - **Your passkeys**: each one's public key, the name it is shown under (made from your browser and
   device, such as "Chrome on Mac", unless you rename it), the kind of authenticator, whether it is
   synced, how it connects (such as USB or built in) and when it was added.
@@ -55,6 +59,10 @@ clear.
   draft and so on), their sizes and when they changed.
 - **A sign-in link or passkey sign-in in progress**: the address or account it is for, and a
   random code that matches it.
+- **A device pairing in progress**: a random pairing ID, which side started it,
+  a hash of a single-use polling token, the ephemeral public keys exchanged by the two browsers,
+  the wrapped vault key once approved, when it expires, and (once tied to an account) your account
+  ID and the approving session's ID and start time.
 - **Which mail servers you connect to through the relay**, when, and how many bytes cross. Our
   servers keep none of this beyond the logs below.
 - **The domain of an address you add**, when YOZZ looks up its mail settings for you.
@@ -278,6 +286,11 @@ note of your cookie choice are strictly necessary, so they need no consent.
   is deleted when it is used or when you delete your account. One never used stays in our
   database, even for an address that never became an account, because we do not yet clear them on
   a schedule. Write to us and we will delete it.
+- **A device pairing in progress** expires after 3 minutes (or 60 seconds after approval if not
+  redeemed). Its record is deleted immediately when the new browser redeems it, when you cancel it,
+  or when you change your password, switch sign-in modes, remove a passkey, start again, or delete
+  your account. If you reload or log out without cancelling, the code becomes unusable and expired
+  records are cleared automatically as new pairings are started.
 - **Cloudflare's request logs:** 7 days.
 - **Visit counts for the home page and blog at PostHog:** no longer than 2 years.
 - **Feedback you send:** 365 days, its IP hash 48 hours, and its email copy until we delete it
@@ -288,11 +301,12 @@ note of your cookie choice are strictly necessary, so they need no consent.
 
 - **Delete account** (Settings › Account) deletes your account, your email address, every sign-in
   session and sign-in method, your passkeys, every encrypted record and file, your approved
-  command-line tools and any pending sign-in links. Request logs expire on their own within 7
-  days.
+  command-line tools, any pending device pairings and any pending sign-in links. Request logs
+  expire on their own within 7 days.
 - **Start again**, offered when you sign in with a link but cannot unlock, deletes every encrypted
-  record and file, your password or passkeys and your approved command-line tools. Your account,
-  your email address and your sign-in sessions stay, so you can make a new vault.
+  record and file, your password or passkeys, your approved command-line tools and any pending
+  device pairings. Your account, your email address and your sign-in sessions stay, so you can make
+  a new vault.
 - Neither reaches your mail. What is at your providers, including the Sent copies and drafts YOZZ
   put in your mailboxes, stays there.
 - Neither reaches feedback you have sent. Write to [yo@fishball.app](mailto:yo@fishball.app) to

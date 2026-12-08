@@ -1,16 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import {
+  ApprovePairingRequestSchema,
   BlindRecordIdSchema,
   FinalizePasswordUnlockRequestSchema,
   FinalizeUnlockRequestSchema,
   ListRecordsQuerySchema,
   MAX_CIPHERTEXT_BYTES,
+  PairingIdSchema,
   PRF_INPUT_LABEL,
   PutRecordRequestSchema,
   passkeyRpIdOf,
   RecordTypeSchema,
+  RedeemPairingResponseSchema,
   UnlockStatusResponseSchema,
+  UnlockStatusV2ResponseSchema,
   VaultRecordEnvelopeSchema,
 } from './index.ts';
 
@@ -194,6 +198,88 @@ describe('vault-contract invariants', () => {
     it('strictly rejects unknown properties in status', () => {
       expect(issuesOf(UnlockStatusResponseSchema, { mode: null, revision: 1 })).toEqual([
         expect.objectContaining({ code: 'unrecognized_keys', keys: ['revision'], path: [] }),
+      ]);
+      // v1 rejects createdAt (deploy-skew guard: v1 stays strict for already-open tabs).
+      expect(
+        issuesOf(UnlockStatusResponseSchema, { mode: 'passkey', passkeys: [], createdAt: 1000 }),
+      ).toEqual([
+        expect.objectContaining({ code: 'unrecognized_keys', keys: ['createdAt'], path: [] }),
+      ]);
+    });
+
+    it('v2 requires createdAt and unlockVersion for password and passkey modes and rejects unknown keys', () => {
+      expect(
+        UnlockStatusV2ResponseSchema.parse({
+          mode: 'passkey',
+          passkeys: [],
+          createdAt: 1000,
+          unlockVersion: 1,
+        }),
+      ).toEqual({ mode: 'passkey', passkeys: [], createdAt: 1000, unlockVersion: 1 });
+      expect(
+        UnlockStatusV2ResponseSchema.parse({
+          mode: 'password',
+          wrappedDek: 'd3JhcA==',
+          createdAt: 1000,
+          updatedAt: 2000,
+          unlockVersion: 2,
+        }),
+      ).toEqual({
+        mode: 'password',
+        wrappedDek: 'd3JhcA==',
+        createdAt: 1000,
+        updatedAt: 2000,
+        unlockVersion: 2,
+      });
+      expect(issuesOf(UnlockStatusV2ResponseSchema, { mode: 'passkey', passkeys: [] })).toEqual([
+        expect.objectContaining({ code: 'invalid_type', path: ['createdAt'] }),
+        expect.objectContaining({ code: 'invalid_type', path: ['unlockVersion'] }),
+      ]);
+    });
+  });
+
+  describe('device pairing schemas', () => {
+    const validId = `${'A'.repeat(42)}A`;
+
+    it('accepts canonical 32-byte base64url pairing IDs and rejects non-canonical trailing bits', () => {
+      expect(PairingIdSchema.parse(validId)).toBe(validId);
+      expect(issuesOf(PairingIdSchema, `${'A'.repeat(42)}B`)).toEqual([
+        expect.objectContaining({ code: 'invalid_format' }),
+      ]);
+      expect(issuesOf(PairingIdSchema, 'short')).toEqual([
+        expect.objectContaining({ code: 'invalid_format' }),
+      ]);
+    });
+
+    it('strictly validates approve request and redeem response shapes', () => {
+      const validApprove = {
+        pairingId: validId,
+        devicePublicKey: validId,
+        ephemeralPublicKey: validId,
+        wrappedDek: 'd3JhcA==',
+        vaultMode: 'passkey' as const,
+        vaultCreatedAt: 1000,
+        vaultUnlockVersion: 1,
+      };
+      expect(ApprovePairingRequestSchema.parse(validApprove)).toEqual(validApprove);
+      expect(issuesOf(ApprovePairingRequestSchema, { ...validApprove, extra: true })).toEqual([
+        expect.objectContaining({ code: 'unrecognized_keys', keys: ['extra'], path: [] }),
+      ]);
+
+      const validRedeem = {
+        userId: 'user-1',
+        email: 'alice@example.com',
+        direction: 'from-unlocked' as const,
+        mode: 'passkey' as const,
+        vaultCreatedAt: 1000,
+        vaultUpdatedAt: 2000,
+        unlockVersion: 1,
+        ephemeralPublicKey: validId,
+        wrappedDek: 'd3JhcA==',
+      };
+      expect(RedeemPairingResponseSchema.parse(validRedeem)).toEqual(validRedeem);
+      expect(issuesOf(RedeemPairingResponseSchema, { ...validRedeem, token: 'leak' })).toEqual([
+        expect.objectContaining({ code: 'unrecognized_keys', keys: ['token'], path: [] }),
       ]);
     });
   });

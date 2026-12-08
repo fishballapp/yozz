@@ -1,6 +1,6 @@
 import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
 import { describe, expect, it, vi } from 'vitest';
-import { createVaultApiClient } from './api';
+import { createPairingApiClient, createVaultApiClient } from './api';
 
 describe('Vault API client', () => {
   it('gets a record by type and id and validates response schema', async () => {
@@ -155,13 +155,14 @@ describe('Vault API client', () => {
 
   it('puts a password change to its own route, with the three fields and the account', async () => {
     const mockFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      Response.json({ ok: true }),
+      Response.json({ ok: true, createdAt: 1000, updatedAt: 2000, unlockVersion: 2 }),
     );
     const client = createVaultApiClient('https://api.test', mockFetch).forAccount('user-123');
     const input = { currentAuthValue: 'a', newAuthValue: 'b', wrappedDek: 'c' };
 
-    await client.changePassword(input);
+    const res = await client.changePassword(input);
 
+    expect(res).toEqual({ ok: true, createdAt: 1000, updatedAt: 2000, unlockVersion: 2 });
     const [url, init] = mockFetch.mock.calls[0] ?? [];
     expect(url).toBe('https://api.test/api/v1/vault/unlock/password');
     expect(init?.method).toBe('PUT');
@@ -171,12 +172,13 @@ describe('Vault API client', () => {
 
   it('removes a passkey by its credential id, URL-encoded, naming the account', async () => {
     const mockFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      Response.json({ ok: true }),
+      Response.json({ ok: true, unlockVersion: 2 }),
     );
     const client = createVaultApiClient('https://api.test', mockFetch).forAccount('user-123');
 
-    await client.removePasskey('cred/with+odd=chars');
+    const res = await client.removePasskey('cred/with+odd=chars');
 
+    expect(res).toEqual({ ok: true, unlockVersion: 2 });
     const [url, init] = mockFetch.mock.calls[0] ?? [];
     expect(url).toBe('https://api.test/api/v1/vault/unlock/passkey/cred%2Fwith%2Bodd%3Dchars');
     expect(init?.method).toBe('DELETE');
@@ -197,8 +199,10 @@ describe('Vault API client', () => {
   });
 
   it('names its account on every request', async () => {
-    const mockFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      Response.json({ ok: true }),
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
+      Response.json(
+        String(input).includes('/unlock/passkey/') ? { ok: true, unlockVersion: 2 } : { ok: true },
+      ),
     );
     const client = createVaultApiClient('https://api.test', mockFetch).forAccount('user-123');
     const sentAccounts = () =>
@@ -307,6 +311,88 @@ describe('Vault API client', () => {
         `https://api.test/api/v1/vault/files?after=${FILE_ID}`,
       );
       expect(mockFetch.mock.calls[1]?.[1]).toMatchObject({ method: 'DELETE' });
+    });
+  });
+
+  describe('unlock v2 and device pairing', () => {
+    const ID = `${'A'.repeat(42)}A`;
+    const PUB = `${'C'.repeat(42)}A`;
+    const POLL = `${'B'.repeat(42)}A`;
+
+    it('requests /api/v1/vault/unlock?v=2 and parses createdAt and unlockVersion', async () => {
+      const mockFetch = vi.fn().mockResolvedValue(
+        Response.json({
+          mode: 'passkey',
+          passkeys: [{ passkeyId: 'pk-1', createdAt: 100 }],
+          createdAt: 123456,
+          unlockVersion: 3,
+        }),
+      );
+      const client = createVaultApiClient('https://api.test', mockFetch).forAccount('user-123');
+      const status = await client.getUnlockStatus();
+      expect(status).toEqual({
+        mode: 'passkey',
+        passkeys: [{ passkeyId: 'pk-1', createdAt: 100 }],
+        createdAt: 123456,
+        unlockVersion: 3,
+      });
+      expect(mockFetch.mock.calls[0]?.[0]).toBe('https://api.test/api/v1/vault/unlock?v=2');
+    });
+
+    it('sends credentials: omit on anonymous pairing routes and credentials: include on redeem', async () => {
+      const mockFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({
+            pairingId: ID,
+            pollToken: POLL,
+            expiresAt: 200_000,
+            expiresInMs: 180_000,
+          }),
+        )
+        .mockResolvedValueOnce(Response.json({ status: 'approved' }))
+        .mockResolvedValueOnce(
+          Response.json({
+            userId: 'user-123',
+            email: 'alice@example.com',
+            direction: 'from-new-device',
+            mode: 'passkey',
+            vaultCreatedAt: 1000,
+            vaultUpdatedAt: 1000,
+            unlockVersion: 1,
+            ephemeralPublicKey: PUB,
+            wrappedDek: 'd3JhcHBlZA==',
+          }),
+        );
+
+      const client = createPairingApiClient('https://api.test', mockFetch);
+      await client.createAnonymousPairing(PUB);
+      await client.pollPairing({ pairingId: ID, pollToken: POLL });
+      await client.redeemPairing({ pairingId: ID, pollToken: POLL });
+
+      expect(mockFetch.mock.calls[0]?.[0]).toBe('https://api.test/api/v1/pairings');
+      expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', credentials: 'omit' });
+      expect(mockFetch.mock.calls[1]?.[0]).toBe('https://api.test/api/v1/pairings/poll');
+      expect(mockFetch.mock.calls[1]?.[1]).toMatchObject({ method: 'POST', credentials: 'omit' });
+      expect(mockFetch.mock.calls[2]?.[0]).toBe('https://api.test/api/auth/device-pairing/redeem');
+      expect(mockFetch.mock.calls[2]?.[1]).toMatchObject({
+        method: 'POST',
+        credentials: 'include',
+      });
+    });
+
+    it('maps Better Auth top-level { code, message } errors on redeem to VaultApiError', async () => {
+      const mockFetch = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ code: 'RATE_LIMITED', message: 'Too many requests' }, { status: 429 }),
+        );
+      const client = createPairingApiClient('https://api.test', mockFetch);
+      await expect(client.redeemPairing({ pairingId: ID, pollToken: POLL })).rejects.toMatchObject({
+        name: 'VaultApiError',
+        code: 'RATE_LIMITED',
+        status: 429,
+      });
     });
   });
 });

@@ -98,6 +98,8 @@ describe('approveCliLogin', () => {
       userId: 'user-1',
       email: 'jason@example.com',
       mode: 'password',
+      vaultCreatedAt: 1000,
+      unlockVersion: 1,
       encKey,
       wrappedDek,
       vault,

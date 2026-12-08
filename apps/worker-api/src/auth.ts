@@ -5,6 +5,7 @@ import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { magicLink } from 'better-auth/plugins';
 import { withCloudflare } from 'better-auth-cloudflare';
 import { ENDPOINT_POLICIES } from './auth-policy.ts';
+import { devicePairingPlugin } from './device-pairing-plugin.ts';
 import { consoleEmailSender, createProductionEmailSender, type EmailSender } from './email.ts';
 
 import { getBaseUrl, getPasskeyRpId, getWebOrigin, type RuntimeEnv } from './env.ts';
@@ -98,6 +99,7 @@ export const createAuth = (
             origin: webOrigin,
             // PRF is requested by the client: the plugin's `extensions` type has no `prf` member.
           }),
+          devicePairingPlugin(env),
         ],
       },
     ),

@@ -13,9 +13,11 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as EnrolRouteImport } from './routes/enrol'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PairRouteImport } from './routes/pair'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as CliApproveRouteImport } from './routes/cli.approve'
+import { Route as PairApproveRouteImport } from './routes/pair_.approve'
 import { Route as AppMViewRouteImport } from './routes/_app.m.$view'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app.settings.index'
 import { Route as AppSettingsAccountRouteImport } from './routes/_app.settings.account'
@@ -47,6 +49,11 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PairRoute = PairRouteImport.update({
+  id: '/pair',
+  path: '/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
   path: '/welcome',
@@ -60,6 +67,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const CliApproveRoute = CliApproveRouteImport.update({
   id: '/cli/approve',
   path: '/cli/approve',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PairApproveRoute = PairApproveRouteImport.update({
+  id: '/pair_/approve',
+  path: '/pair/approve',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppMViewRoute = AppMViewRouteImport.update({
@@ -125,9 +137,11 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/enrol': typeof EnrolRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/settings': typeof AppSettingsRouteWithChildren
   '/cli/approve': typeof CliApproveRoute
+  '/pair/approve': typeof PairApproveRoute
   '/m/$view': typeof AppMViewRouteWithChildren
   '/settings/account': typeof AppSettingsAccountRoute
   '/settings/images': typeof AppSettingsImagesRoute
@@ -144,8 +158,10 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/enrol': typeof EnrolRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/cli/approve': typeof CliApproveRoute
+  '/pair/approve': typeof PairApproveRoute
   '/settings/account': typeof AppSettingsAccountRoute
   '/settings/images': typeof AppSettingsImagesRoute
   '/settings/new': typeof AppSettingsNewRoute
@@ -163,9 +179,11 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/enrol': typeof EnrolRoute
   '/login': typeof LoginRoute
+  '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/cli/approve': typeof CliApproveRoute
+  '/pair_/approve': typeof PairApproveRoute
   '/_app/m/$view': typeof AppMViewRouteWithChildren
   '/_app/settings/account': typeof AppSettingsAccountRoute
   '/_app/settings/images': typeof AppSettingsImagesRoute
@@ -184,9 +202,11 @@ export interface FileRouteTypes {
     | '/'
     | '/enrol'
     | '/login'
+    | '/pair'
     | '/welcome'
     | '/settings'
     | '/cli/approve'
+    | '/pair/approve'
     | '/m/$view'
     | '/settings/account'
     | '/settings/images'
@@ -203,8 +223,10 @@ export interface FileRouteTypes {
     | '/'
     | '/enrol'
     | '/login'
+    | '/pair'
     | '/welcome'
     | '/cli/approve'
+    | '/pair/approve'
     | '/settings/account'
     | '/settings/images'
     | '/settings/new'
@@ -221,9 +243,11 @@ export interface FileRouteTypes {
     | '/_app'
     | '/enrol'
     | '/login'
+    | '/pair'
     | '/welcome'
     | '/_app/settings'
     | '/cli/approve'
+    | '/pair_/approve'
     | '/_app/m/$view'
     | '/_app/settings/account'
     | '/_app/settings/images'
@@ -242,8 +266,10 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   EnrolRoute: typeof EnrolRoute
   LoginRoute: typeof LoginRoute
+  PairRoute: typeof PairRoute
   WelcomeRoute: typeof WelcomeRoute
   CliApproveRoute: typeof CliApproveRoute
+  PairApproveRoute: typeof PairApproveRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -276,6 +302,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pair': {
+      id: '/pair'
+      path: '/pair'
+      fullPath: '/pair'
+      preLoaderRoute: typeof PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/welcome': {
       id: '/welcome'
       path: '/welcome'
@@ -295,6 +328,13 @@ declare module '@tanstack/react-router' {
       path: '/cli/approve'
       fullPath: '/cli/approve'
       preLoaderRoute: typeof CliApproveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pair_/approve': {
+      id: '/pair_/approve'
+      path: '/pair/approve'
+      fullPath: '/pair/approve'
+      preLoaderRoute: typeof PairApproveRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/m/$view': {
@@ -435,8 +475,10 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   EnrolRoute: EnrolRoute,
   LoginRoute: LoginRoute,
+  PairRoute: PairRoute,
   WelcomeRoute: WelcomeRoute,
   CliApproveRoute: CliApproveRoute,
+  PairApproveRoute: PairApproveRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

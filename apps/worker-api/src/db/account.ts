@@ -20,6 +20,7 @@ export const deleteAccount = async (
   await db.batch([
     db.prepare('DELETE FROM vault_record WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM vault_file WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM device_pairing WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM vault_passkey_wrap WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM vault_cli_key WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM vault_account WHERE user_id = ?').bind(userId),

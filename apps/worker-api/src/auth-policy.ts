@@ -3,7 +3,7 @@ import { ACCOUNT_HEADER, PASSKEY_NAME_MAX_LENGTH } from '@yozz.app/vault-contrac
 import { APIError } from 'better-auth/api';
 import { type CreateAuthOverrides, createAuth } from './auth.ts';
 import { isPasskeyWrapped } from './db/unlock.ts';
-import type { RuntimeEnv } from './env.ts';
+import { getWebOrigin, type RuntimeEnv } from './env.ts';
 
 type PolicyContext = {
   readonly env: RuntimeEnv;
@@ -184,6 +184,13 @@ const refuseRecoveryOfUnknownEmail = async ({ env, body }: PolicyContext): Promi
   }
 };
 
+/** Better Auth's own origin check skips cookie-less requests; pairing redeem carries no cookie yet. */
+const requireWebOrigin = async ({ env, headers }: PolicyContext): Promise<void> => {
+  if (headers?.get('Origin') !== getWebOrigin(env)) {
+    throw new APIError('FORBIDDEN', { message: 'Forbidden', code: 'FORBIDDEN' });
+  }
+};
+
 /**
  * Every Better Auth path the app calls, each with what the vault requires of it, run in order. Any
  * other path is refused: a password change or reset, an email change or signup would each change a
@@ -206,4 +213,5 @@ export const ENDPOINT_POLICIES: Readonly<
   '/passkey/update-passkey': [requireNamedAccount, requireOwnPasskeyWithShortName],
   '/passkey/delete-passkey': [requireNamedAccount, refuseWrappedPasskeyDeletion],
   '/sign-out': [requireNamedAccount],
+  '/device-pairing/redeem': [requireWebOrigin],
 };

@@ -60,10 +60,15 @@ const API_ERRORS: Record<
   },
   INTERNAL_ERROR: { message: 'Something went wrong on our side. Try again.', isReportable: true },
   INVALID_MODE: {
-    message: "This account doesn't log in that way. Reload the page and try again.",
+    message:
+      "This account doesn't log in that way. Try a passkey or password instead, or link with a device where you're already logged in.",
     isReportable: false,
   },
-  SESSION_NOT_FRESH: { message: 'Log in again to change how you log in.', isReportable: false },
+  SESSION_NOT_FRESH: {
+    message:
+      "Your login is more than a day old. Confirm it's you, or do this on a device where you can log in directly.",
+    isReportable: false,
+  },
   WRONG_PASSWORD: { message: 'That is not your current password.', isReportable: false },
   ACCOUNT_MISMATCH: {
     message:
@@ -103,12 +108,14 @@ const PASSKEY_CANCELLED = 'The passkey prompt was cancelled or timed out. Try ag
 /**
  * A dismissed or timed-out WebAuthn prompt arrives as `NotAllowedError`, re-thrown by
  * SimpleWebAuthn as a plain Error carrying the spec boilerplate, or replaced by Better Auth's
- * passkey client with its `AUTH_CANCELLED` message.
+ * passkey client with its `AUTH_CANCELLED` / `ERROR_CEREMONY_ABORTED` message.
  */
-const isPasskeyCancelled = (error: Error) =>
-  error.name === 'NotAllowedError' ||
-  /timed out or was not allowed/i.test(error.message) ||
-  error.message === 'Auth cancelled';
+export const isPasskeyCancelled = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.name === 'NotAllowedError' ||
+    /timed out or was not allowed/i.test(error.message) ||
+    error.message === 'Auth cancelled' ||
+    error.message === 'Registration cancelled');
 
 /** A failure as a screen shows it: the sentence, and whether to offer Report a problem beside it. */
 export type ScreenFailure = { readonly message: string; readonly isReportable: boolean };

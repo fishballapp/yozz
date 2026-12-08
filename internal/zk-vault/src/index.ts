@@ -1,4 +1,10 @@
 import { type CliKeys, cliKeys, openCliLogin, sealCliLogin } from './cli-key.ts';
+import {
+  devicePairing,
+  generatePairingKeyPair,
+  type PairingDirection,
+  type PairingKeyPair,
+} from './device-pairing.ts';
 import { vaultKeys } from './keys.ts';
 import { vaults } from './vault.ts';
 
@@ -26,7 +32,14 @@ export {
   pairingCode,
   privateKeyFromBytes,
 } from './x25519.ts';
-export { type CliKeys, openCliLogin, sealCliLogin };
+export {
+  type CliKeys,
+  generatePairingKeyPair,
+  openCliLogin,
+  type PairingDirection,
+  type PairingKeyPair,
+  sealCliLogin,
+};
 
 /**
  * One product's vault scheme. `namespace` prefixes every key-derivation label, so it is fixed for
@@ -39,4 +52,5 @@ export const zkVault = <const Purpose extends string = never>(scheme: {
   ...vaultKeys(scheme.namespace),
   ...vaults(scheme),
   ...cliKeys(scheme.namespace),
+  ...devicePairing(scheme.namespace),
 });

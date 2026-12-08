@@ -85,4 +85,12 @@ describe('VaultProvider', () => {
     await act(async () => mocks.stamp.resolve());
     expect(mocks.saveUnlockKeys.mock.calls).toEqual([[{ userId: 'user-2' }]]);
   });
+
+  it('skips the background save when the caller already persisted unlock keys', async () => {
+    const vault = await mount();
+    act(() => vault().setSession(sessionOf('user-1'), { hasPersistedKeys: true }));
+    await act(async () => mocks.stamp.resolve());
+    expect(mocks.saveUnlockKeys).not.toHaveBeenCalled();
+    expect(vault().session?.userId).toBe('user-1');
+  });
 });

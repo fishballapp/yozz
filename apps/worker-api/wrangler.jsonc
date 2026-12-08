@@ -46,6 +46,16 @@
       "name": "RELAY_RATE_LIMIT",
       "namespace_id": "1001",
       "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "PAIRING_RATE_LIMIT",
+      "namespace_id": "1002",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "PAIRING_POLL_RATE_LIMIT",
+      "namespace_id": "1003",
+      "simple": { "limit": 120, "period": 60 }
     }
   ]
 }

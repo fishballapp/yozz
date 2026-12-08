@@ -9,7 +9,7 @@ import {
   type Vault,
   VaultError,
 } from '@yozz.app/vault';
-import type { UnlockStatusResponse } from '@yozz.app/vault-contract';
+import type { UnlockStatusV2Response } from '@yozz.app/vault-contract';
 import { type AccountVaultApi, type VaultApiClient, vaultApi } from './api';
 import {
   addPasskeyAuthenticator as authAddPasskey,
@@ -32,7 +32,7 @@ import {
   PasskeyPrfError,
 } from './passkey-prf';
 import { forgetRevisionMarks } from './revision-marks';
-import { forgetUnlockKeys, loadUnlockKeys, type UnlockKeys } from './unlock-keys';
+import { forgetUnlockKeys, loadUnlockKeys, saveUnlockKeys, type UnlockKeys } from './unlock-keys';
 
 /**
  * The password is the only entropy in password mode, so this floor plus PBKDF2's 650,000 iterations
@@ -62,6 +62,16 @@ export class WrongPasswordError extends UnlockError {
   }
 }
 
+/** The authenticator or password manager already holds a passkey for this account (`excludeCredentials` matched). */
+export class PasskeyAlreadyRegisteredError extends UnlockError {
+  constructor() {
+    super(
+      "A passkey for this account is already in this device's password manager, so a second one was not saved.",
+    );
+    this.name = 'PasskeyAlreadyRegisteredError';
+  }
+}
+
 /** Who a vault belongs to; every request names `userId`, so the Worker refuses it for anyone else. */
 export type VaultAccount = {
   readonly userId: string;
@@ -70,6 +80,10 @@ export type VaultAccount = {
 
 export type UnlockedVaultSession = VaultAccount & {
   readonly mode: 'password' | 'passkey';
+  /** `vault_account.created_at` of the vault generation this session opened. */
+  readonly vaultCreatedAt: number;
+  /** Server-controlled `vault_account.unlock_version`, bumped on revocation and mode switches. */
+  readonly unlockVersion: number;
   /** What wraps the DEK on this device; `rewrapDek` needs it to change mode. */
   readonly encKey: CryptoKey;
   readonly wrappedDek: string;
@@ -101,6 +115,8 @@ const accountOf = (user: { readonly id: string; readonly email: string }): Vault
 const openSession = async ({
   account,
   mode,
+  vaultCreatedAt,
+  unlockVersion,
   encKey,
   wrappedDek,
   vault,
@@ -110,6 +126,8 @@ const openSession = async ({
 }: {
   readonly account: VaultAccount;
   readonly mode: 'password' | 'passkey';
+  readonly vaultCreatedAt: number;
+  readonly unlockVersion: number;
   readonly encKey: CryptoKey;
   readonly wrappedDek: string;
   readonly vault: Vault;
@@ -128,14 +146,19 @@ const openSession = async ({
   return {
     ...account,
     mode,
+    vaultCreatedAt,
+    unlockVersion,
     encKey,
     wrappedDek,
     vault,
     store,
     files,
-    ...(isNewVault ? { isNewVault: true } : {}),
+    ...(isNewVault && { isNewVault: true }),
   };
 };
+
+/** Opens an already-unwrapped vault obtained through cross-device pairing. */
+export const openPairedSession = openSession;
 
 /** `account` is the one the screen showed; the vault is created for it or not at all. */
 export const createPasswordVault = async ({
@@ -157,11 +180,17 @@ export const createPasswordVault = async ({
 
   const { vault, wrappedDek } = await createVault(keys);
   // The Worker sets the Better Auth credential inside this call: its `setPassword` is serverOnly.
-  await named.finalizePasswordUnlock({ isNewVault: true, wrappedDek, authValue: keys.authValue });
+  const finalized = await named.finalizePasswordUnlock({
+    isNewVault: true,
+    wrappedDek,
+    authValue: keys.authValue,
+  });
 
   return openSession({
     account,
     mode: 'password',
+    vaultCreatedAt: finalized.createdAt,
+    unlockVersion: finalized.unlockVersion,
     encKey: keys.encKey,
     wrappedDek,
     vault,
@@ -199,6 +228,8 @@ export const loginWithPassword = async ({
   return openSession({
     account,
     mode: 'password',
+    vaultCreatedAt: status.createdAt,
+    unlockVersion: status.unlockVersion,
     encKey: keys.encKey,
     wrappedDek: status.wrappedDek,
     vault,
@@ -239,7 +270,9 @@ const discardProvisionalPasskey = async ({
   const result = await deletePasskeyAuthenticator({ userId, passkeyId }).catch(err => ({
     error: err,
   }));
-  if ((result as { error?: unknown } | undefined)?.error) {
+  const err = (result as { error?: { status?: number; code?: string } } | undefined)?.error;
+  // A 404 / PASSKEY_NOT_FOUND means the server already discarded the unwrapped provisional row.
+  if (err && err.status !== 404 && err.code !== 'PASSKEY_NOT_FOUND') {
     throw new PasskeyPrfError(
       `${cause instanceof Error ? cause.message : String(cause)} — and the provisional passkey could not be removed; delete it from your authenticator`,
     );
@@ -285,11 +318,28 @@ const registerPrfPasskey = async (userId: string): Promise<PasskeyCeremony> => {
     );
   }
 
-  const regRes = await authAddPasskey({ userId, extensions: getPrfEnableInput() });
+  let regRes: Awaited<ReturnType<typeof authAddPasskey>>;
+  try {
+    regRes = await authAddPasskey({ userId, extensions: getPrfEnableInput() });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'InvalidStateError') {
+      throw new PasskeyAlreadyRegisteredError();
+    }
+    throw err;
+  }
   // The error union only sometimes carries a `code`; the vault's own refusals always do.
   const code = regRes.error && 'code' in regRes.error ? regRes.error.code : undefined;
   if (code === 'SESSION_NOT_FRESH' || code === 'ACCOUNT_MISMATCH') {
     throw new VaultApiError(code, regRes.error?.message ?? code, 403);
+  }
+  if (
+    code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED' ||
+    regRes.error?.message === 'Previously registered'
+  ) {
+    throw new PasskeyAlreadyRegisteredError();
+  }
+  if (code === 'ERROR_CEREMONY_ABORTED' || regRes.error?.message === 'Registration cancelled') {
+    throw new PasskeyPrfError('Registration cancelled');
   }
   if (regRes.error || !regRes.data) {
     throw new PasskeyPrfError(regRes.error?.message || 'Passkey registration failed');
@@ -332,9 +382,11 @@ export const createPasskeyVault = async ({
   const encKey = await derivePasskeyKey(account.userId, passkey);
   const { vault, wrappedDek } = await createVault({ encKey });
 
+  let finalized: { readonly createdAt: number; readonly unlockVersion: number };
   try {
-    await named.finalizePasskeyUnlock({
+    finalized = await named.finalizePasskeyUnlock({
       isNewVault: true,
+      intent: 'create',
       credentialId: passkey.credentialId,
       wrappedDek,
     });
@@ -350,6 +402,8 @@ export const createPasskeyVault = async ({
   return openSession({
     account,
     mode: 'passkey',
+    vaultCreatedAt: finalized.createdAt,
+    unlockVersion: finalized.unlockVersion,
     encKey,
     wrappedDek,
     vault,
@@ -378,7 +432,14 @@ export const loginWithPasskey = async ({
   const { credentialId, clientExtensionResults } = readCeremony(authRes);
   const encKey = await derivePasskeyEncKey(extractPrfOutput(clientExtensionResults));
 
-  const wrappedDek = await api.forAccount(account.userId).getPasskeyWrap(credentialId);
+  const named = api.forAccount(account.userId);
+  const [status, wrappedDek] = await Promise.all([
+    named.getUnlockStatus(),
+    named.getPasskeyWrap(credentialId),
+  ]);
+  if (status.mode !== 'passkey') {
+    throw new UnlockError(`Account is not in passkey mode, found: ${status.mode}`);
+  }
   const vault = await openVault({ encKey }, wrappedDek).catch((error: unknown) => {
     // The server accepted the passkey, so a wrap that will not open means this device's PRF
     // output differs from the one it was enrolled with: synced passkeys need not agree
@@ -391,6 +452,8 @@ export const loginWithPasskey = async ({
   return openSession({
     account,
     mode: 'passkey',
+    vaultCreatedAt: status.createdAt,
+    unlockVersion: status.unlockVersion,
     encKey,
     wrappedDek,
     vault,
@@ -410,18 +473,18 @@ type SessionChange = {
   readonly api?: VaultApiClient;
 };
 
-/** Adding a passkey and switching to one are the same writes: register it, then wrap the DEK under it. */
-const wrapUnderNewPasskey = async ({
-  currentSession,
-  isCurrent,
-  api = vaultApi,
-}: SessionChange): Promise<
+/** Adding a passkey and switching to one share registration + DEK rewrap, with explicit server intent. */
+const wrapUnderNewPasskey = async (
+  { currentSession, isCurrent, api = vaultApi }: SessionChange,
+  intent: 'add' | 'switch-to-passkey',
+): Promise<
   | {
       readonly outcome: 'wrapped';
       readonly encKey: CryptoKey;
       readonly wrappedDek: string;
       readonly passkeyId: string;
       readonly name: string;
+      readonly unlockVersion: number;
     }
   | SessionEnded
 > => {
@@ -433,9 +496,12 @@ const wrapUnderNewPasskey = async ({
   const wrappedDek = await rewrapDek(currentSession, { encKey }, currentSession.wrappedDek);
   if (!isCurrent()) return SESSION_ENDED;
 
+  let finalized: { readonly unlockVersion: number };
   try {
-    await api.forAccount(userId).finalizePasskeyUnlock({
+    finalized = await api.forAccount(userId).finalizePasskeyUnlock({
       isNewVault: false,
+      intent,
+      expectedVaultCreatedAt: currentSession.vaultCreatedAt,
       credentialId: passkey.credentialId,
       wrappedDek,
     });
@@ -446,7 +512,14 @@ const wrapUnderNewPasskey = async ({
   const name = await nameNewPasskey(userId, passkey.rowId);
   // The tab may have signed out or moved to another account while the name was being written.
   if (!isCurrent()) return SESSION_ENDED;
-  return { outcome: 'wrapped', encKey, wrappedDek, passkeyId: passkey.rowId, name };
+  return {
+    outcome: 'wrapped',
+    encKey,
+    wrappedDek,
+    passkeyId: passkey.rowId,
+    name,
+    unlockVersion: finalized.unlockVersion,
+  };
 };
 
 export const addPasskeyToSession = async (
@@ -460,15 +533,15 @@ export const addPasskeyToSession = async (
     }
   | SessionEnded
 > => {
-  // Not a mode switch: the finalisation sets `unlock_mode = 'passkey'` and deletes the
-  // password credential. `switchModeToPasskey` is the deliberate version.
+  // Not a mode switch: the server rejects `intent: 'add'` unless the vault is still in passkey mode
+  // with the exact `created_at` generation this session unlocked.
   if (change.currentSession.mode !== 'passkey') {
     throw new PasskeyPrfError(
       'This account is in password mode; use switchModeToPasskey to change mode, not addPasskeyToSession',
     );
   }
 
-  const wrapped = await wrapUnderNewPasskey(change);
+  const wrapped = await wrapUnderNewPasskey(change, 'add');
   if (wrapped.outcome === 'ended') return wrapped;
   return { outcome: 'added', passkeyId: wrapped.passkeyId, name: wrapped.name };
 };
@@ -539,8 +612,9 @@ const nameNewPasskey = async (userId: string, passkeyId: string): Promise<string
 };
 
 /**
- * The Worker deletes the passkey with its wrap and keeps the last one that can sign in. The DEK
- * does not rotate, so this device (even one that signed in with this passkey) carries on unchanged.
+ * The Worker deletes the passkey with its wrap and keeps the last one that can sign in, bumping
+ * `unlock_version` so revoked browsers can never revive cached keys. Returns the new `unlockVersion`
+ * so the calling browser refreshes its own IndexedDB stamp and stays logged in across reloads.
  */
 export const removePasskey = async ({
   userId,
@@ -550,9 +624,9 @@ export const removePasskey = async ({
   readonly userId: string;
   readonly credentialId: string;
   readonly api?: VaultApiClient;
-}): Promise<void> => {
+}): Promise<number> => {
   try {
-    await api.forAccount(userId).removePasskey(credentialId);
+    return (await api.forAccount(userId).removePasskey(credentialId)).unlockVersion;
   } catch (error) {
     if (error instanceof VaultApiError && error.code === 'CONFLICT') {
       throw new UnlockError(
@@ -581,7 +655,7 @@ export const switchModeToPassword = async ({
   const newWrappedDek = await rewrapDek(currentSession, newKeys, currentSession.wrappedDek);
   if (!isCurrent()) return SESSION_ENDED;
 
-  await api.forAccount(currentSession.userId).finalizePasswordUnlock({
+  const finalized = await api.forAccount(currentSession.userId).finalizePasswordUnlock({
     isNewVault: false,
     wrappedDek: newWrappedDek,
     authValue: newKeys.authValue,
@@ -593,6 +667,7 @@ export const switchModeToPassword = async ({
     session: {
       ...currentSession,
       mode: 'password',
+      unlockVersion: finalized.unlockVersion,
       encKey: newKeys.encKey,
       wrappedDek: newWrappedDek,
     },
@@ -603,9 +678,10 @@ export const switchModeToPassword = async ({
 type PasswordChanged = { readonly outcome: 'changed'; readonly session: UnlockedVaultSession };
 
 /**
- * The DEK stays, so no record is re-encrypted: it is unwrapped under the current password's keys
- * (which a wrong password cannot do) and wrapped under the new one's. The Worker changes the
- * credential and the wrap in one batch and signs every other device out.
+ * The DEK stays, so no record is re-encrypted: it is unwrapped under this device's active wrap key
+ * (which may be a paired browser's local key as well as a password-derived key) and wrapped under
+ * the new password's keys. The Worker verifies `currentAuthValue`, updates the credential and wrap
+ * in one batch, bumps `unlock_version`, and signs every other device out.
  */
 export const changePasswordOfSession = async ({
   currentSession,
@@ -627,16 +703,10 @@ export const changePasswordOfSession = async ({
   const newKeys = await deriveAccountKeys({ email, password: newPassword });
   if (!isCurrent()) return SESSION_ENDED;
 
-  const wrappedDek = await rewrapDek(currentKeys, newKeys, currentSession.wrappedDek).catch(
-    (error: unknown) => {
-      if (error instanceof VaultError && error.code === 'unreadable') {
-        throw new WrongPasswordError();
-      }
-      throw error;
-    },
-  );
+  const wrappedDek = await rewrapDek(currentSession, newKeys, currentSession.wrappedDek);
+  let changed: { readonly unlockVersion: number };
   try {
-    await api.forAccount(userId).changePassword({
+    changed = await api.forAccount(userId).changePassword({
       currentAuthValue: currentKeys.authValue,
       newAuthValue: newKeys.authValue,
       wrappedDek,
@@ -656,20 +726,26 @@ export const changePasswordOfSession = async ({
 
   return {
     outcome: 'changed',
-    session: { ...currentSession, encKey: newKeys.encKey, wrappedDek },
+    session: {
+      ...currentSession,
+      unlockVersion: changed.unlockVersion,
+      encKey: newKeys.encKey,
+      wrappedDek,
+    },
   };
 };
 
 export const switchModeToPasskey = async (
   change: SessionChange,
 ): Promise<ModeSwitched | SessionEnded> => {
-  const wrapped = await wrapUnderNewPasskey(change);
+  const wrapped = await wrapUnderNewPasskey(change, 'switch-to-passkey');
   if (wrapped.outcome === 'ended') return wrapped;
   return {
     outcome: 'switched',
     session: {
       ...change.currentSession,
       mode: 'passkey',
+      unlockVersion: wrapped.unlockVersion,
       encKey: wrapped.encKey,
       wrappedDek: wrapped.wrappedDek,
     },
@@ -722,32 +798,51 @@ export const confirmIdentity = async ({
   }
 };
 
-/** The server's view of the vault as one string; the only thing that can notice a reset or re-enrolment elsewhere. */
-export const vaultStamp = (status: UnlockStatusResponse): string => {
+/** Pre-v2 passkey stamp (`passkey:<sorted ids>`), accepted once on resume and upgraded in place. */
+export const legacyPasskeyStamp = (
+  status: Extract<UnlockStatusV2Response, { readonly mode: 'passkey' }>,
+): string =>
+  `passkey:${status.passkeys
+    .map(p => p.passkeyId)
+    .sort()
+    .join(',')}`;
+
+/** The server's view of the vault as one string; notices reset, mode switch, passkey removal, or password change. */
+export const vaultStamp = (status: UnlockStatusV2Response): string => {
   switch (status.mode) {
     case null:
       return 'none';
     case 'password':
       return `password:${status.updatedAt}`;
     case 'passkey':
-      return `passkey:${status.passkeys
-        .map(p => p.passkeyId)
-        .sort()
-        .join(',')}`;
+      return `passkey:v2:${status.createdAt}:${status.unlockVersion}`;
   }
 };
 
-/** What `VaultProvider` persists after an unlock; `null` when the server cannot be asked. */
+/**
+ * What `VaultProvider` persists after an unlock; `null` if the server now describes a different
+ * vault generation or mode so a stale DEK is never stamped under a newer vault.
+ */
 export const unlockKeysOf = async (
   session: UnlockedVaultSession,
   api: VaultApiClient = vaultApi,
-): Promise<UnlockKeys> => ({
-  userId: session.userId,
-  mode: session.mode,
-  encKey: session.encKey,
-  wrappedDek: session.wrappedDek,
-  stamp: vaultStamp(await api.forAccount(session.userId).getUnlockStatus()),
-});
+): Promise<UnlockKeys | null> => {
+  const status = await api.forAccount(session.userId).getUnlockStatus();
+  if (
+    status.mode !== session.mode ||
+    status.createdAt !== session.vaultCreatedAt ||
+    status.unlockVersion !== session.unlockVersion
+  ) {
+    return null;
+  }
+  return {
+    userId: session.userId,
+    mode: session.mode,
+    encKey: session.encKey,
+    wrappedDek: session.wrappedDek,
+    stamp: vaultStamp(status),
+  };
+};
 
 /**
  * Reopen with persisted keys if the server still describes the vault they were saved against; stale
@@ -765,18 +860,28 @@ export const resumeSession = async ({
   const user = (await getSession())?.data?.user;
   if (!user) return null;
 
-  const [stamp, keys] = await Promise.all([
+  const [status, keys] = await Promise.all([
     api
       .forAccount(user.id)
       .getUnlockStatus()
-      .then(vaultStamp, () => null),
+      .catch(() => null),
     loadUnlockKeys(user.id, idbFactory),
   ]);
-  if (stamp === null || keys === null) return null;
+  if (status === null || keys === null) return null;
 
-  if (stamp !== keys.stamp) {
+  const expectedStamp = vaultStamp(status);
+  const isLegacyPasskeyMatch =
+    status.mode === 'passkey' &&
+    keys.stamp !== expectedStamp &&
+    keys.stamp === legacyPasskeyStamp(status);
+
+  if (status.mode === null || (keys.stamp !== expectedStamp && !isLegacyPasskeyMatch)) {
     await forgetUnlockKeys(user.id, idbFactory);
     return null;
+  }
+
+  if (isLegacyPasskeyMatch) {
+    await saveUnlockKeys({ ...keys, stamp: expectedStamp }, idbFactory).catch(() => {});
   }
 
   const vault = await openVault({ encKey: keys.encKey }, keys.wrappedDek);
@@ -788,7 +893,15 @@ export const resumeSession = async ({
     idbFactory,
   });
   const files = createFileStore({ vault, api: accountApi });
-  return { ...keys, email: user.email, vault, store, files };
+  return {
+    ...keys,
+    email: user.email,
+    vaultCreatedAt: status.createdAt,
+    unlockVersion: status.unlockVersion,
+    vault,
+    store,
+    files,
+  };
 };
 
 export const resetVaultAccount = async (

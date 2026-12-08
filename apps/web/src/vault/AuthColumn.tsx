@@ -22,7 +22,7 @@ export const AuthColumn = ({
   children,
   footer,
 }: {
-  title: string;
+  title: ReactNode;
   description?: ReactNode;
   /** Where this screen sits in setting up an account, above the title. */
   progress?: ReactNode;

@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { deriveAccountKeys } from '@yozz.app/vault';
-import type { UnlockStatusResponse } from '@yozz.app/vault-contract';
+import type { UnlockStatusV2Response } from '@yozz.app/vault-contract';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountVaultApi, VaultApiClient } from './api';
@@ -13,17 +13,21 @@ import {
   createPasskeyVault,
   createPasswordVault,
   deleteAccount,
+  legacyPasskeyStamp,
   listPasskeys,
   loginWithPasskey,
   loginWithPassword,
   needsFreshSession,
   PASSKEY_DERIVES_ANOTHER_KEY,
+  PasskeyAlreadyRegisteredError,
   removePasskey,
   renamePasskey,
   resumeSession,
   switchModeToPasskey,
   switchModeToPassword,
+  type UnlockedVaultSession,
   unlockKeysOf,
+  vaultStamp,
   WrongPasswordError,
 } from './unlock';
 import { loadUnlockKeys, saveUnlockKeys } from './unlock-keys';
@@ -75,8 +79,10 @@ const createMockWorker = () => {
     let mode: 'password' | 'passkey' | null = null;
     let wrappedDek = '';
     let authValue = '';
-    /** The server's clock for the vault row: it moves on every change, as `updated_at` does. */
+    /** The server's clock for the vault row: `createdAt` changes only on a fresh vault, `updatedAt` on every change. */
+    let createdAt = 1000;
     let updatedAt = 1000;
+    let unlockVersion = 1;
     const passkeyWraps = new Map<string, string>();
 
     const answer = async <T>(call: AccountCall, run: () => T): Promise<T> => {
@@ -101,12 +107,16 @@ const createMockWorker = () => {
       ),
       removeFile: vi.fn(async () => answer('removeFile', () => undefined)),
       getUnlockStatus: vi.fn(async () =>
-        answer('getUnlockStatus', (): UnlockStatusResponse => {
-          if (mode === 'password') return { mode: 'password', wrappedDek, updatedAt };
+        answer('getUnlockStatus', (): UnlockStatusV2Response => {
+          if (mode === 'password') {
+            return { mode: 'password', wrappedDek, createdAt, updatedAt, unlockVersion };
+          }
           if (mode === 'passkey') {
             return {
               mode: 'passkey',
               passkeys: [...passkeyWraps.keys()].map(passkeyId => ({ passkeyId, createdAt: 1000 })),
+              createdAt,
+              unlockVersion,
             };
           }
           return { mode: null };
@@ -124,11 +134,18 @@ const createMockWorker = () => {
         async (input: { isNewVault: boolean; wrappedDek: string; authValue: string }) =>
           answer('finalizePasswordUnlock', () => {
             if (input.isNewVault && mode !== null) throw new Error('409 CONFLICT');
+            if (input.isNewVault) {
+              createdAt += 100;
+              unlockVersion = 1;
+            } else {
+              unlockVersion += 1;
+            }
             mode = 'password';
             wrappedDek = input.wrappedDek;
             authValue = input.authValue;
             updatedAt += 1;
             passkeyWraps.clear();
+            return { ok: true as const, createdAt, updatedAt, unlockVersion };
           }),
       ),
       changePassword: vi.fn(
@@ -141,15 +158,43 @@ const createMockWorker = () => {
             authValue = input.newAuthValue;
             wrappedDek = input.wrappedDek;
             updatedAt += 1;
+            unlockVersion += 1;
+            return { ok: true as const, createdAt, updatedAt, unlockVersion };
           }),
       ),
       finalizePasskeyUnlock: vi.fn(
-        async (input: { isNewVault: boolean; credentialId: string; wrappedDek: string }) =>
+        async (input: {
+          isNewVault: boolean;
+          intent?: 'create' | 'add' | 'switch-to-passkey';
+          expectedVaultCreatedAt?: number;
+          credentialId: string;
+          wrappedDek: string;
+        }) =>
           answer('finalizePasskeyUnlock', () => {
             if (input.isNewVault && mode !== null) throw new Error('409 CONFLICT');
+            if (
+              input.intent === 'add' &&
+              (mode !== 'passkey' || input.expectedVaultCreatedAt !== createdAt)
+            ) {
+              throw new VaultApiError('CONFLICT', 'Vault changed', 409);
+            }
+            if (
+              input.intent === 'switch-to-passkey' &&
+              (mode !== 'password' || input.expectedVaultCreatedAt !== createdAt)
+            ) {
+              throw new VaultApiError('CONFLICT', 'Vault changed', 409);
+            }
+            if (input.isNewVault) {
+              createdAt += 100;
+              unlockVersion = 1;
+            } else if (input.intent === 'switch-to-passkey' || mode === 'password') {
+              unlockVersion += 1;
+            }
             mode = 'passkey';
             wrappedDek = input.wrappedDek;
+            updatedAt += 1;
             passkeyWraps.set(input.credentialId, input.wrappedDek);
+            return { ok: true as const, createdAt, updatedAt, unlockVersion };
           }),
       ),
       removePasskey: vi.fn(async (credentialId: string) =>
@@ -161,6 +206,8 @@ const createMockWorker = () => {
             throw new VaultApiError('CONFLICT', 'The last passkey that can sign in', 409);
           }
           passkeyWraps.delete(credentialId);
+          unlockVersion += 1;
+          return { ok: true as const, unlockVersion };
         }),
       ),
       resetVault: vi.fn(async () =>
@@ -176,6 +223,21 @@ const createMockWorker = () => {
       }),
       listCliKeys: vi.fn(async () => answer('listCliKeys', () => [])),
       revokeCliKey: vi.fn(async () => answer('revokeCliKey', () => undefined)),
+      createPairing: vi.fn(async () => {
+        throw new Error('not modelled');
+      }),
+      getPairingStatus: vi.fn(async () => {
+        throw new Error('not modelled');
+      }),
+      approvePairing: vi.fn(async () => {
+        throw new Error('not modelled');
+      }),
+      rejectPairing: vi.fn(async () => {
+        throw new Error('not modelled');
+      }),
+      cancelPairing: vi.fn(async () => {
+        throw new Error('not modelled');
+      }),
       deleteAccount: vi.fn(async () =>
         answer('deleteAccount', () => {
           mode = null;
@@ -314,6 +376,7 @@ describe('Vault unlock and session orchestration', () => {
     });
     expect(alice.finalizePasskeyUnlock).toHaveBeenCalledWith({
       isNewVault: true,
+      intent: 'create',
       credentialId: 'pk-registered-id',
       wrappedDek: session.wrappedDek,
     });
@@ -574,16 +637,25 @@ describe('Vault unlock and session orchestration', () => {
   ] as const)(
     'reports the session as ended when it ended while %s was being named',
     async (_label, flow) => {
-      const password = await createPasswordVault({
-        account: ALICE,
-        password: 'password123456',
-        api,
-        idbFactory,
-      });
-      const passkeySession: Awaited<ReturnType<typeof createPasswordVault>> = {
-        ...password,
-        mode: flow === 'add' ? 'passkey' : 'password',
-      };
+      let baseSession: UnlockedVaultSession;
+      if (flow === 'add') {
+        mocks.addPasskey.mockResolvedValueOnce({
+          data: { id: 'pk-init' },
+          webauthn: {
+            response: { id: 'initcred1234' },
+            clientExtensionResults: { prf: { enabled: true } },
+          },
+        });
+        mockPrfAssertion('initcred1234', new Uint8Array(32).fill(3));
+        baseSession = await createPasskeyVault({ account: ALICE, api, idbFactory });
+      } else {
+        baseSession = await createPasswordVault({
+          account: ALICE,
+          password: 'password123456',
+          api,
+          idbFactory,
+        });
+      }
       mocks.addPasskey.mockResolvedValue({
         data: { id: 'pk-row' },
         webauthn: {
@@ -595,8 +667,9 @@ describe('Vault unlock and session orchestration', () => {
       // The naming request is held; the tab moves to another account while it is pending.
       const naming = Promise.withResolvers<{ data: object; error: null }>();
       mocks.renamePasskey.mockReturnValue(naming.promise);
+      mocks.renamePasskey.mockClear();
       let isCurrent = true;
-      const change = { currentSession: passkeySession, isCurrent: () => isCurrent, api };
+      const change = { currentSession: baseSession, isCurrent: () => isCurrent, api };
 
       const outcome = flow === 'add' ? addPasskeyToSession(change) : switchModeToPasskey(change);
       await vi.waitFor(() => expect(mocks.renamePasskey).toHaveBeenCalled());
@@ -604,7 +677,7 @@ describe('Vault unlock and session orchestration', () => {
       naming.resolve({ data: {}, error: null });
 
       expect(await outcome).toEqual({ outcome: 'ended' });
-      password.store.close();
+      baseSession.store.close();
     },
   );
 
@@ -739,14 +812,53 @@ describe('Vault unlock and session orchestration', () => {
         reopened.store.close();
       });
 
-      it('refuses a wrong current password before the server is asked, and says so as that', async () => {
+      it('refuses a wrong current password via the server and maps WRONG_PASSWORD to WrongPasswordError', async () => {
         const pw = await passwordSession();
 
         await expect(change(pw, { currentPassword: 'not-the-password-1' })).rejects.toBeInstanceOf(
           WrongPasswordError,
         );
-        expect(alice.changePassword).not.toHaveBeenCalled();
+        expect(alice.changePassword).toHaveBeenCalledTimes(1);
         pw.store.close();
+      });
+
+      it('works on a paired password-mode browser whose wrappedDek uses a local random encKey', async () => {
+        const pw = await passwordSession();
+        // Simulate a paired password browser: same DEK wrapped under a random local AES-GCM key.
+        const localEncKey = await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['wrapKey', 'unwrapKey'],
+        );
+        const { rewrapDek } = await import('@yozz.app/vault');
+        const localWrappedDek = await rewrapDek(pw, { encKey: localEncKey }, pw.wrappedDek);
+        const pairedPw: UnlockedVaultSession = {
+          ...pw,
+          encKey: localEncKey,
+          wrappedDek: localWrappedDek,
+        };
+
+        // Wrong current password is rejected by the server as WrongPasswordError.
+        await expect(
+          change(pairedPw, { currentPassword: 'wrong-password-123' }),
+        ).rejects.toBeInstanceOf(WrongPasswordError);
+
+        // Right current password succeeds and rewraps the same DEK under the new password!
+        const changed = await change(pairedPw);
+        if (changed.outcome !== 'changed') throw new Error('expected changed outcome');
+        expect(changed.session.unlockVersion).toBe(pw.unlockVersion + 1);
+
+        const reopened = await loginWithPassword({
+          email: ALICE.email,
+          password: 'newpassword456789',
+          api,
+          idbFactory,
+        });
+        expect(await reopened.vault.recordId('account', 'x')).toBe(
+          await pw.vault.recordId('account', 'x'),
+        );
+        pw.store.close();
+        reopened.store.close();
       });
 
       it('sends the current password’s authValue, which is what the server checks it by', async () => {
@@ -818,6 +930,12 @@ describe('Vault unlock and session orchestration', () => {
         let isOpen = true;
         vi.mocked(alice.changePassword).mockImplementationOnce(async () => {
           isOpen = false;
+          return {
+            ok: true as const,
+            createdAt: pw.vaultCreatedAt,
+            updatedAt: 2000,
+            unlockVersion: 2,
+          };
         });
 
         expect(await change(pw, { isCurrent: () => isOpen })).toEqual({ outcome: 'ended' });
@@ -836,7 +954,9 @@ describe('Vault unlock and session orchestration', () => {
         const pw = await passwordSession();
         const changed = await change(pw);
         if (changed.outcome !== 'changed') throw new Error('the change ended');
-        await saveUnlockKeys(await unlockKeysOf(changed.session, api), idbFactory);
+        const changedKeys = await unlockKeysOf(changed.session, api);
+        if (changedKeys === null) throw new Error('expected unlock keys');
+        await saveUnlockKeys(changedKeys, idbFactory);
         pw.store.close();
 
         const resumed = await resumeSession({ api, idbFactory });
@@ -847,7 +967,9 @@ describe('Vault unlock and session orchestration', () => {
 
       it('leaves a device that saved its keys before the change with nothing to resume from', async () => {
         const pw = await passwordSession();
-        await saveUnlockKeys(await unlockKeysOf(pw, api), idbFactory);
+        const pwKeys = await unlockKeysOf(pw, api);
+        if (pwKeys === null) throw new Error('expected unlock keys');
+        await saveUnlockKeys(pwKeys, idbFactory);
         await change(pw);
         pw.store.close();
 
@@ -930,6 +1052,12 @@ describe('Vault unlock and session orchestration', () => {
       let isOpen = true;
       vi.mocked(alice.finalizePasswordUnlock).mockImplementationOnce(async () => {
         isOpen = false;
+        return {
+          ok: true as const,
+          createdAt: pw.vaultCreatedAt,
+          updatedAt: 2000,
+          unlockVersion: 2,
+        };
       });
 
       expect(
@@ -952,7 +1080,9 @@ describe('Vault unlock and session orchestration', () => {
       api,
       idbFactory,
     });
-    await saveUnlockKeys(await unlockKeysOf(created, api), idbFactory);
+    const keys = await unlockKeysOf(created, api);
+    if (keys === null) throw new Error('expected unlock keys');
+    await saveUnlockKeys(keys, idbFactory);
     created.store.close();
     vi.mocked(api.forAccount).mockClear();
     vi.mocked(alice.getUnlockStatus).mockClear();
@@ -996,7 +1126,9 @@ describe('Vault unlock and session orchestration', () => {
       api,
       idbFactory,
     });
-    await saveUnlockKeys(await unlockKeysOf(created, api), idbFactory);
+    const keys = await unlockKeysOf(created, api);
+    if (keys === null) throw new Error('expected unlock keys');
+    await saveUnlockKeys(keys, idbFactory);
     created.store.close();
 
     vi.mocked(alice.getUnlockStatus).mockRejectedValueOnce(new Error('offline'));
@@ -1012,6 +1144,249 @@ describe('Vault unlock and session orchestration', () => {
     worker.signInAs(null);
     expect(await resumeSession({ api, idbFactory })).toBeNull();
     expect(api.forAccount).not.toHaveBeenCalled();
+  });
+
+  describe('vaultStamp v2 and legacy passkey migration', () => {
+    it('keeps a passkey device signed in when another device adds a passkey', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(11));
+      const first = await createPasskeyVault({ account: ALICE, api, idbFactory });
+      const keys = await unlockKeysOf(first, api);
+      if (keys === null) throw new Error('expected unlock keys');
+      expect(keys.stamp).toBe(`passkey:v2:${first.vaultCreatedAt}:${first.unlockVersion}`);
+      await saveUnlockKeys(keys, idbFactory);
+
+      // Adding a second passkey changes the passkey list but not `vault_account.created_at`.
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-2' },
+        webauthn: {
+          response: { id: 'pk-cred-0002' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(22));
+      await addPasskeyToSession({ currentSession: first, isCurrent: () => true, api });
+      first.store.close();
+
+      const resumed = await resumeSession({ api, idbFactory });
+      expect(resumed).not.toBeNull();
+      expect(resumed?.vaultCreatedAt).toBe(first.vaultCreatedAt);
+      resumed?.store.close();
+    });
+
+    it('accepts a legacy passkey stamp once on resume and upgrades it in place to v2', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(33));
+      const created = await createPasskeyVault({ account: ALICE, api, idbFactory });
+      const status = await alice.getUnlockStatus();
+      if (status.mode !== 'passkey') throw new Error('expected passkey status');
+      const oldStamp = legacyPasskeyStamp(status);
+      expect(oldStamp).toBe('passkey:pk-cred-0001');
+      expect(vaultStamp(status)).toBe(`passkey:v2:${status.createdAt}:${status.unlockVersion}`);
+
+      await saveUnlockKeys(
+        {
+          userId: ALICE.userId,
+          mode: 'passkey',
+          encKey: created.encKey,
+          wrappedDek: created.wrappedDek,
+          stamp: oldStamp,
+        },
+        idbFactory,
+      );
+      created.store.close();
+
+      const resumed = await resumeSession({ api, idbFactory });
+      expect(resumed).not.toBeNull();
+      expect(resumed?.vaultCreatedAt).toBe(status.createdAt);
+      expect(resumed?.unlockVersion).toBe(status.unlockVersion);
+      resumed?.store.close();
+
+      const upgraded = await loadUnlockKeys(ALICE.userId, idbFactory);
+      expect(upgraded?.stamp).toBe(`passkey:v2:${status.createdAt}:${status.unlockVersion}`);
+    });
+
+    it('rejects resume after a vault reset gives a new passkey vault createdAt', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(44));
+      const first = await createPasskeyVault({ account: ALICE, api, idbFactory });
+      const firstKeys = await unlockKeysOf(first, api);
+      if (firstKeys === null) throw new Error('expected unlock keys');
+      await saveUnlockKeys(firstKeys, idbFactory);
+      first.store.close();
+
+      await alice.resetVault();
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-2' },
+        webauthn: {
+          response: { id: 'pk-cred-0002' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(55));
+      const second = await createPasskeyVault({ account: ALICE, api, idbFactory });
+      expect(second.vaultCreatedAt).not.toBe(first.vaultCreatedAt);
+      second.store.close();
+
+      expect(await resumeSession({ api, idbFactory })).toBeNull();
+      expect(await loadUnlockKeys(ALICE.userId, idbFactory)).toBeNull();
+    });
+
+    it('unlock_version bump on removePasskey blocks revival of old IDB keys on another browser while caller stays logged in', async () => {
+      const revokedIdb = new IDBFactory();
+      const callerIdb = new IDBFactory();
+
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(11));
+      const caller = await createPasskeyVault({ account: ALICE, api, idbFactory: callerIdb });
+      const initialKeys = await unlockKeysOf(caller, api);
+      if (initialKeys === null) throw new Error('expected initial unlock keys');
+      // Both the calling browser and another browser hold IDB keys stamped at unlockVersion 1.
+      await saveUnlockKeys(initialKeys, callerIdb);
+      await saveUnlockKeys(initialKeys, revokedIdb);
+
+      // Add a 2nd passkey so one can be removed (unlockVersion stays 1).
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-2' },
+        webauthn: {
+          response: { id: 'pk-cred-0002' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(22));
+      await addPasskeyToSession({ currentSession: caller, isCurrent: () => true, api });
+
+      // Caller removes pk-cred-0001 -> server bumps unlock_version to 2 and returns it.
+      const nextUnlockVersion = await removePasskey({
+        userId: ALICE.userId,
+        credentialId: 'pk-cred-0001',
+        api,
+      });
+      expect(nextUnlockVersion).toBe(2);
+
+      // Stale session (still carrying unlockVersion 1) refuses to re-stamp keys with the new status!
+      expect(await unlockKeysOf(caller, api)).toBeNull();
+
+      // Caller updates its session with the returned unlockVersion and persists the updated stamp.
+      const updatedCaller: UnlockedVaultSession = { ...caller, unlockVersion: nextUnlockVersion };
+      const refreshedKeys = await unlockKeysOf(updatedCaller, api);
+      if (refreshedKeys === null) throw new Error('expected refreshed unlock keys');
+      expect(refreshedKeys.stamp).toBe(`passkey:v2:${caller.vaultCreatedAt}:2`);
+      await saveUnlockKeys(refreshedKeys, callerIdb);
+      caller.store.close();
+
+      // Revoked browser opens a recovery link later -> resumeSession rejects its old v1 IDB keys and clears them!
+      expect(await resumeSession({ api, idbFactory: revokedIdb })).toBeNull();
+      expect(await loadUnlockKeys(ALICE.userId, revokedIdb)).toBeNull();
+
+      // Calling browser reloads -> stays logged in cleanly!
+      const callerResumed = await resumeSession({ api, idbFactory: callerIdb });
+      expect(callerResumed).not.toBeNull();
+      expect(callerResumed?.unlockVersion).toBe(2);
+      callerResumed?.store.close();
+    });
+
+    it('unlockKeysOf returns null when server mode or createdAt no longer matches the session', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(19));
+      const first = await createPasskeyVault({ account: ALICE, api, idbFactory });
+
+      // Another device resets and creates a fresh passkey vault (new createdAt).
+      await alice.resetVault();
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-2' },
+        webauthn: {
+          response: { id: 'pk-cred-0002' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(29));
+      const second = await createPasskeyVault({ account: ALICE, api, idbFactory });
+
+      expect(await unlockKeysOf(first, api)).toBeNull();
+      expect(await unlockKeysOf(second, api)).not.toBeNull();
+      first.store.close();
+      second.store.close();
+    });
+  });
+
+  describe('already-registered passkey detection', () => {
+    it('surfaces PasskeyAlreadyRegisteredError for ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(66));
+      const session = await createPasskeyVault({ account: ALICE, api, idbFactory });
+
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: null,
+        error: {
+          code: 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED',
+          message: 'Previously registered',
+          status: 400,
+        },
+      });
+
+      await expect(
+        addPasskeyToSession({ currentSession: session, isCurrent: () => true, api }),
+      ).rejects.toBeInstanceOf(PasskeyAlreadyRegisteredError);
+      session.store.close();
+    });
+
+    it('surfaces PasskeyAlreadyRegisteredError for InvalidStateError thrown by WebAuthn', async () => {
+      mocks.addPasskey.mockResolvedValueOnce({
+        data: { id: 'pk-row-1' },
+        webauthn: {
+          response: { id: 'pk-cred-0001' },
+          clientExtensionResults: { prf: { enabled: true } },
+        },
+      });
+      mockPrfAssertion('pk-cred-0001', new Uint8Array(32).fill(77));
+      const session = await createPasskeyVault({ account: ALICE, api, idbFactory });
+
+      const invalidState = new Error('The authenticator was previously registered');
+      invalidState.name = 'InvalidStateError';
+      mocks.addPasskey.mockRejectedValueOnce(invalidState);
+
+      await expect(
+        addPasskeyToSession({ currentSession: session, isCurrent: () => true, api }),
+      ).rejects.toBeInstanceOf(PasskeyAlreadyRegisteredError);
+      session.store.close();
+    });
   });
 });
 

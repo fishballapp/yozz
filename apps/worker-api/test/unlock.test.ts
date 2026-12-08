@@ -319,7 +319,7 @@ describe('Worker unlock and finalisation routes', () => {
         now: PINNED_NOW_MS,
       });
 
-      expect(isChanged).toBe(false);
+      expect(isChanged).toBeNull();
       expect(await stored(account.userId)).toEqual(before);
     });
 
@@ -456,7 +456,7 @@ describe('Worker unlock and finalisation routes', () => {
       await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
       const before = await vaultOf(account.userId);
 
-      expect(await switchTo(account.userId, sessionId, 'dek-late', 'hash-late')).toBe(false);
+      expect(await switchTo(account.userId, sessionId, 'dek-late', 'hash-late')).toBeNull();
 
       expect(await vaultOf(account.userId)).toEqual(before);
       expect(before).toMatchObject({ mode: 'passkey', credentials: 0, passkeys: 1 });
@@ -475,7 +475,7 @@ describe('Worker unlock and finalisation routes', () => {
           sessionId,
           now: PINNED_NOW_MS,
         }),
-      ).toBe(false);
+      ).toBeNull();
 
       expect((await vaultOf(userId)).mode).toBeUndefined();
     });
@@ -495,7 +495,7 @@ describe('Worker unlock and finalisation routes', () => {
         now: PINNED_NOW_MS,
       });
 
-      expect(isChanged).toBe(false);
+      expect(isChanged).toBeNull();
       expect(await vaultOf(account.userId)).toEqual(before);
     });
 
@@ -987,12 +987,12 @@ describe('Worker unlock and finalisation routes', () => {
       await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
       const before = await storedPasskeys(account.userId);
 
-      const isRemoved = await removePasskeyUnlock(env.DB, account.userId, {
+      const unlockVersion = await removePasskeyUnlock(env.DB, account.userId, {
         credentialId: 'cred-one',
         sessionId,
       });
 
-      expect(isRemoved).toBe(false);
+      expect(unlockVersion).toBeNull();
       expect(await storedPasskeys(account.userId)).toEqual(before);
     });
 

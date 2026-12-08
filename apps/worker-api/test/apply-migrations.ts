@@ -8,6 +8,7 @@ import migration0006 from '../migrations/0006_remove_better_auth_account_issuer.
 import migration0007 from '../migrations/0007_vault_user_foreign_keys.sql?raw';
 import migration0008 from '../migrations/0008_vault_cli_key.sql?raw';
 import migration0009 from '../migrations/0009_vault_file.sql?raw';
+import migration0010 from '../migrations/0010_device_pairing.sql?raw';
 
 const splitSql = (sql: string): string[] => {
   const statements: string[] = [];
@@ -80,6 +81,10 @@ const MIGRATIONS = [
   {
     name: '0009_vault_file.sql',
     queries: splitSql(migration0009),
+  },
+  {
+    name: '0010_device_pairing.sql',
+    queries: splitSql(migration0010),
   },
 ];
 

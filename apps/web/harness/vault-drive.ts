@@ -224,7 +224,9 @@ const passwordMode = async (page: Page) => {
       const u = (await import(UNLOCK)) as UnlockModule;
       const k = (await import(KEYS)) as KeysModule;
       const s = await u.loginWithPassword({ email: e, password: 'correct horse' });
-      await k.saveUnlockKeys(await u.unlockKeysOf(s));
+      const keys = await u.unlockKeysOf(s);
+      if (keys === null) throw new Error('unlock keys unavailable');
+      await k.saveUnlockKeys(keys);
       return s.userId;
     },
     { e: email, UNLOCK, KEYS },
@@ -276,7 +278,9 @@ const passwordChange = async (page: Page) => {
         newPassword: 'battery staple',
       });
       if (result.outcome !== 'changed') throw new Error('the change ended');
-      await k.saveUnlockKeys(await u.unlockKeysOf(result.session));
+      const keys = await u.unlockKeysOf(result.session);
+      if (keys === null) throw new Error('unlock keys unavailable');
+      await k.saveUnlockKeys(keys);
       return await result.session.store.get(record.type, record.naturalKey);
     },
     { e: email, record: RECORD, UNLOCK, KEYS },
@@ -380,7 +384,9 @@ const passkeyMode = async (page: Page) => {
       const u = (await import(UNLOCK)) as UnlockModule;
       const k = (await import(KEYS)) as KeysModule;
       const s = await u.loginWithPasskey();
-      await k.saveUnlockKeys(await u.unlockKeysOf(s));
+      const keys = await u.unlockKeysOf(s);
+      if (keys === null) throw new Error('unlock keys unavailable');
+      await k.saveUnlockKeys(keys);
       return s.userId;
     },
     { UNLOCK, KEYS },
@@ -576,7 +582,9 @@ const passkeyRemoval = async (page: Page) => {
       const k = (await import(KEYS)) as KeysModule;
       const s = await u.createPasskeyVault({ account });
       await s.store.put(record);
-      await k.saveUnlockKeys(await u.unlockKeysOf(s));
+      const keys = await u.unlockKeysOf(s);
+      if (keys === null) throw new Error('unlock keys unavailable');
+      await k.saveUnlockKeys(keys);
     },
     { account, record: RECORD, UNLOCK, KEYS },
   );

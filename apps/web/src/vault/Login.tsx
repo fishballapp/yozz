@@ -1,12 +1,13 @@
 import { Link, Navigate, useNavigate } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ReportProblemLink } from '../feedback/ReportProblemLink';
-import { Button, LinkButton } from '../ui/Button';
+import { Button, buttonClass, LinkButton } from '../ui/Button';
 import { FieldRow, Input, PasswordInput } from '../ui/Field';
 import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from './AuthColumn';
 import { requestRecoveryLink } from './auth-client';
 import { LinkSentActions } from './LinkSentActions';
+import { type PairApproveFragment, parseLoginPairApproveHash, scrubLocationHash } from './pairing';
 import { type ScreenFailure, vaultFailureOf } from './screen-policy';
 import { useVault } from './session';
 import { loginWithPasskey, loginWithPassword } from './unlock';
@@ -59,21 +60,45 @@ export const Login = ({
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
 
+  const [pairApproval] = useState<PairApproveFragment | null>(() =>
+    typeof window !== 'undefined' ? parseLoginPairApproveHash(window.location.hash) : null,
+  );
+  useEffect(() => {
+    if (pairApproval !== null) scrubLocationHash();
+  }, [pairApproval]);
+
   const isBusy = busyKind !== null;
 
-  const navigateOnward = () =>
-    cliApproval === undefined
+  const navigateOnward = () => {
+    if (pairApproval !== null) {
+      return navigate({
+        to: '/pair/approve',
+        hash: `${pairApproval.pairingId}.${pairApproval.devicePublicKey}`,
+        replace: true,
+      });
+    }
+    return cliApproval === undefined
       ? navigate({
           to: '/m/$view',
           params: { view: 'unified' },
           search: previous => previous,
         })
       : navigate({ href: approvalHref(cliApproval), replace: true });
+  };
 
   // One session per tab for now: an unlocked vault has nowhere to log in to. Multi-account
   // sessions, when they come, replace this redirect with an account switch.
   if (isResuming) return null;
   if (session !== null) {
+    if (pairApproval !== null) {
+      return (
+        <Navigate
+          to="/pair/approve"
+          hash={`${pairApproval.pairingId}.${pairApproval.devicePublicKey}`}
+          replace
+        />
+      );
+    }
     if (cliApproval !== undefined) {
       return <Navigate to="/cli/approve" href={approvalHref(cliApproval)} replace />;
     }
@@ -267,6 +292,17 @@ export const Login = ({
           </p>
         )}
       </form>
+
+      <section className="mt-8 border-t border-rule-soft pt-8">
+        <h2 className={authHeadingClass}>Already logged in elsewhere?</h2>
+        <Link
+          to="/pair"
+          search={previous => previous}
+          className={cn(buttonClass({ variant: 'secondary' }), 'mt-4', authActionClass)}
+        >
+          Link with another device
+        </Link>
+      </section>
 
       <LinkButton
         className="mt-8"

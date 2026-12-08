@@ -26,6 +26,7 @@
     "@fontsource-variable/geist": "catalog:",
     "@fontsource-variable/geist-mono": "catalog:",
     "@internal/feedback": "workspace:*",
+    "@internal/qr": "workspace:*",
     "@phosphor-icons/react": "catalog:",
     "@tanstack/markdown": "catalog:",
     "@tanstack/react-router": "catalog:",

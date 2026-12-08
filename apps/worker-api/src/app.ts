@@ -7,6 +7,7 @@ import { type AppEnv, apiError, isForeignKeyViolation, jsonBodyLimit } from './h
 import { accountRoute } from './routes/account.ts';
 import { autoconfigRoute } from './routes/autoconfig.ts';
 import { cliKeysRoute } from './routes/cli-keys.ts';
+import { approverPairingsRoute, publicPairingsRoute } from './routes/device-pairing.ts';
 import { filesRoute } from './routes/files.ts';
 import { recordsRoute } from './routes/records.ts';
 import { relayRoute } from './routes/relay.ts';
@@ -42,6 +43,8 @@ export const createApp = (overrides?: CreateAuthOverrides) => {
   app.route('/api/v1/account', accountRoute);
   app.route('/api/v1/vault/records', recordsRoute);
   // Before `unlockRoute`, whose session middleware covers every path under `/api/v1/vault`.
+  app.route('/api/v1/vault/pairings', approverPairingsRoute);
+  app.route('/api/v1/pairings', publicPairingsRoute);
   app.route('/api/v1/vault', cliKeysRoute);
   app.route('/api/v1/vault', unlockRoute);
   app.route('/api/v1/relay', relayRoute);

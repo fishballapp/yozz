@@ -16,7 +16,10 @@ type VaultContextValue = {
   /** True until the mount-time resume has settled; the app gate waits on it. */
   readonly isResuming: boolean;
   /** One session per tab: an unlocked one is closed and its keys forgotten before the next opens. */
-  readonly setSession: (session: UnlockedVaultSession) => void;
+  readonly setSession: (
+    session: UnlockedVaultSession,
+    options?: { readonly hasPersistedKeys?: boolean },
+  ) => void;
   /** Resolves once the persisted keys are gone; sign-out and reset await it. */
   readonly lock: () => Promise<void>;
 };
@@ -60,21 +63,29 @@ export const VaultProvider = ({ children }: { children: ReactNode }) => {
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  const setSession = useCallback((next: UnlockedVaultSession) => {
-    const previous = sessionRef.current;
-    // A sign-in over an unlocked vault (an agent, a stale tab) must not leave the old account's
-    // store open and its keys resumable. The mail store tears the old session down in its effect
-    // cleanup, the same way it does for a lock.
-    // A mode switch in Settings returns a session over the same store; only another one is closed.
-    if (previous !== null && previous.store !== next.store) void close(previous).catch(() => {});
-    sessionRef.current = next;
-    setSessionState(next);
-    // Best effort: the next reload asks again. Saved only while `next` is still the open session:
-    // a lock or the next sign-in under the round trip has forgotten its keys already.
-    unlockKeysOf(next)
-      .then(keys => (sessionRef.current === next ? saveUnlockKeys(keys) : undefined))
-      .catch(() => {});
-  }, []);
+  const setSession = useCallback(
+    (next: UnlockedVaultSession, options?: { readonly hasPersistedKeys?: boolean }) => {
+      const previous = sessionRef.current;
+      // A sign-in over an unlocked vault (an agent, a stale tab) must not leave the old account's
+      // store open and its keys resumable. The mail store tears the old session down in its effect
+      // cleanup, the same way it does for a lock.
+      // A mode switch in Settings returns a session over the same store; only another one is closed.
+      if (previous !== null && previous.store !== next.store) void close(previous).catch(() => {});
+      sessionRef.current = next;
+      setSessionState(next);
+      // Pairing completion awaits `saveUnlockKeys` before calling `setSession`; skip the redundant
+      // background write so it cannot race with a subsequent sign-out or account switch.
+      if (options?.hasPersistedKeys === true) return;
+      // Best effort: the next reload asks again. Saved only while `next` is still the open session:
+      // a lock or the next sign-in under the round trip has forgotten its keys already.
+      unlockKeysOf(next)
+        .then(keys =>
+          keys !== null && sessionRef.current === next ? saveUnlockKeys(keys) : undefined,
+        )
+        .catch(() => {});
+    },
+    [],
+  );
 
   const lock = useCallback(async () => {
     sessionRef.current = null;
