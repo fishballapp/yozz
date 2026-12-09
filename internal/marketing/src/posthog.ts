@@ -22,6 +22,19 @@ declare global {
 }
 
 /**
+ * Pattern matching developer-local and loopback hostnames whose visits are never counted.
+ * Exported as a string so `PostHog.astro` can pass it into its `is:inline` script via `define:vars`
+ * without keeping a second copy.
+ */
+export const LOCAL_HOSTNAME_PATTERN =
+  '^(?:(?:.+\\.)?(?:localhost|localtest\\.me)\\.?|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]|::1)$';
+
+const LOCAL_HOSTNAME = new RegExp(LOCAL_HOSTNAME_PATTERN, 'i');
+
+/** Whether a page is served from a developer's own machine, whose visits are never counted. */
+export const isLocalHostname = (hostname: string): boolean => LOCAL_HOSTNAME.test(hostname);
+
+/**
  * Capture a marketing event, whatever the visitor's consent: PostHog counts it cookieless until
  * they accept (see `PostHog.astro`). A no-op where the snippet isn't on the page. Events go out in
  * batches a few seconds apart; pass `{ send_instantly: true }` for one that a navigation may

@@ -1,5 +1,5 @@
 import posthog from 'posthog-js/dist/module.slim.no-external';
-import { syncPostHogWithConsent } from './posthog';
+import { isLocalHostname, syncPostHogWithConsent } from './posthog';
 
 /**
  * Starts PostHog from npm, bundled into the page's own files, for a page whose CSP runs no
@@ -50,9 +50,9 @@ const readMeta = (name: string): string => {
 /**
  * Starts the PostHog that `PostHogBundled.astro` configured. The page calls it once it knows the
  * visit should be counted (YOZZ's landing page first rules out someone who uses the app).
- * Localhost is skipped, as by PostHog.astro: dev visits stay out of the project.
+ * Local dev hosts are skipped, as by PostHog.astro: dev visits stay out of the project.
  */
 export const startBundledPostHog = (): void => {
-  if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') return;
+  if (isLocalHostname(location.hostname)) return;
   initBundledPostHog({ apiKey: readMeta('posthog-api-key'), host: readMeta('posthog-host') });
 };
