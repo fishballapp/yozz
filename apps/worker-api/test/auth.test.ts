@@ -407,7 +407,7 @@ describe('Worker auth policies and magic link', () => {
   });
 
   /**
-   * Every path Better Auth 1.7.5 mounts with these plugins that the app does not call. A password,
+   * Every path Better Auth 1.7.29 mounts with these plugins that the app does not call. A password,
    * email or signup route would change an unlock credential without re-wrapping the DEK; the rest
    * would act on whichever account holds the cookie.
    */

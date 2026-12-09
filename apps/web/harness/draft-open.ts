@@ -35,12 +35,12 @@ const latestMagicLink = (): string => {
       '--local',
       '--json',
       '--command',
-      'SELECT identifier FROM verification ORDER BY createdAt DESC LIMIT 1',
+      "SELECT identifier FROM verification WHERE identifier LIKE 'magic-link:%' ORDER BY createdAt DESC LIMIT 1",
     ],
     { encoding: 'utf8' },
   );
   const rows = JSON.parse(out.slice(out.indexOf('[')))[0]?.results as { identifier: string }[];
-  const token = rows[0]?.identifier;
+  const token = rows[0]?.identifier.replace('magic-link:', '');
   if (!token) throw new Error('no verification row in the local D1');
   return `${API}/api/auth/magic-link/verify?token=${token}&callbackURL=${encodeURIComponent(`${WEB}/`)}`;
 };
