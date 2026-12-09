@@ -44,7 +44,7 @@ describe('splitMessage', () => {
       // A CR CR LF line ends postal-mime's headers here; ours would run on into the next ones.
       'X-Mailer: x\r\n\r\r\nX-A: <b>evil</b><!--\r\nFrom: a@b.example\r\n\r\n',
       'Subject: a\rb\r\nFrom: a@b.example\r\n\r\n',
-      // A first line that opens with WSP: dropped by a strict reader, a From to postal-mime.
+      // A first line that opens with WSP: dropped by one reader, a From to another.
       ' From: ceo@victim.example\r\nFrom: a@b.example\r\n\r\n',
       // A name folded before its colon.
       'From\r\n : ceo@victim.example\r\n\r\n',

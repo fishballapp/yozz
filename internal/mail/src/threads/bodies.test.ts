@@ -802,6 +802,47 @@ describe('fetchOpenBodyAt', () => {
     await cached.promise;
     expect(await folder.getBody(1)).toMatchObject({ dkim: null });
   });
+
+  it('withholds verification when a signed MIME header puts whitespace before its colon', async () => {
+    const key = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicKey = new Uint8Array(
+      await crypto.subtle.exportKey('raw', key.publicKey),
+    ).toBase64();
+    const lookup: TxtLookup = async () => [`v=DKIM1; k=ed25519; p=${publicKey}`];
+    const signWith = (contentTypeHeader: string) =>
+      signMessage(
+        ['From: a@x.example', 'Subject: Hi', contentTypeHeader, '', '<p>Hello</p>', ''].join(
+          '\r\n',
+        ),
+        {
+          key: key.privateKey,
+          algorithm: 'ed25519-sha256',
+          domain: 'x.example',
+          selector: 's',
+          headers: ['from', 'subject', 'content-type'],
+        },
+      );
+
+    const clean = await openBody(
+      new TextEncoder().encode(await signWith('Content-Type: text/html; charset=utf-8')),
+      lookup,
+    );
+    expect(clean.body.html).toContain('<p>Hello</p>');
+    expect(await clean.check).toEqual({
+      dkim: { from: 'a@x.example', domain: 'x.example' },
+      isFinal: true,
+    });
+
+    const ambiguous = await openBody(
+      new TextEncoder().encode(await signWith('Content-Type : text/html; charset=utf-8')),
+      lookup,
+    );
+    expect(ambiguous.body.html).toBeUndefined();
+    expect(await ambiguous.check).toEqual({ dkim: null, isFinal: true });
+  });
 });
 
 describe('fetchRawAt and live SELECT UIDVALIDITY', () => {

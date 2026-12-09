@@ -22,7 +22,7 @@ export type TxtLookup = (name: string) => Promise<readonly string[] | null>;
 
 /** Why a message is unverified: for tests and debugging, never shown as a verdict. */
 export type UnverifiedReason =
-  /** A CR outside CRLF, or a line that is neither a field nor a fold: other parsers may read other headers. */
+  /** A CR outside CRLF, whitespace before a colon, or a line that is neither a field nor a fold: other parsers may read other headers. */
   | 'malformed-headers'
   | 'no-signature'
   /** DMARC reads exactly one author: one From field, one mailbox in it, on a plain host name. */
@@ -58,8 +58,8 @@ export type UnverifiedReason =
  * nothing here calls mail forged. `reason` is for tests and debugging.
  *
  * Callers must compare `from` with the address they show (IMAP's ENVELOPE) and treat a mismatch as
- * unverified: postal-mime's address parser misreads RFC 5322 comments and nested angle brackets,
- * and that comparison, not this module, is what catches it.
+ * unverified: postal-mime's address parser and the server's can read different mailboxes from an
+ * odd header (nested angle brackets), and that comparison, not this module, is what catches it.
  */
 export type DkimVerdict =
   | {
@@ -419,7 +419,11 @@ const isLookupFailed = (verdict: DkimVerdict) =>
  */
 export const verifySender = async (raw: Uint8Array, lookupTxt: TxtLookup): Promise<DkimVerdict> => {
   const message = splitMessage(raw);
-  if (message === null) return { status: 'unverified', reason: 'malformed-headers' };
+  // postal-mime 4 keeps whitespace before `:` in the header key, so it ignores e.g. `Content-Type :`
+  // while RFC 6376 relaxed canonicalisation would strip the space and treat it as signed.
+  if (message === null || message.headers.some(header => header.raw[header.name.length] !== ':')) {
+    return { status: 'unverified', reason: 'malformed-headers' };
+  }
   const fields = message.headers.filter(header => header.name === 'dkim-signature');
   if (fields.length === 0) return { status: 'unverified', reason: 'no-signature' };
   const from = singleFrom(message.headers);

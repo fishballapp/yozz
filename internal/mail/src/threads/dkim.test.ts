@@ -527,16 +527,29 @@ describe('verifySender: hostile input', () => {
     }
   });
 
-  it('refuses a From whose domain is not a plain host name', async () => {
-    // postal-mime reads the address as `ceo@victim.example(@evil.example/)`, and a URL-minded
-    // host extraction would cut its domain down to evil.example.
-    const message = MESSAGE.replace(
-      'Joe SixPack <joe@example.com>',
-      'CEO <ceo@victim.example(@evil.example/)>',
-    );
+  it('refuses headers with whitespace before the colon, which postal-mime 4 ignores', async () => {
+    for (const mimeHeader of [
+      'Content-Type : text/html; charset=utf-8\r\n',
+      'Content-Transfer-Encoding\t: base64\r\n',
+    ]) {
+      const signed = await signRsa(mimeHeader + MESSAGE, {
+        headers: ['from', 'subject', 'content-type', 'content-transfer-encoding'],
+      });
+      expect(await verify(signed)).toEqual(unverified('malformed-headers'));
+    }
+  });
+
+  it.each([
+    // postal-mime takes this domain whole, and a URL-minded host extraction would cut it down to
+    // evil.example.
+    { from: 'CEO <ceo@evil.example/.victim.example>', reason: 'from-not-single' },
+    // A comment naming the signer is not part of the address.
+    { from: 'CEO <ceo@victim.example(@evil.example/)>', reason: 'not-aligned' },
+  ] as const)('does not let evil.example vouch for $from', async ({ from, reason }) => {
+    const message = MESSAGE.replace('Joe SixPack <joe@example.com>', from);
     const signed = await signRsa(message, { domain: 'evil.example' });
     const records = { 'rsa._domainkey.evil.example': keys['rsa._domainkey.example.com'] ?? [] };
-    expect(await verify(signed, records)).toEqual(unverified('from-not-single'));
+    expect(await verify(signed, records)).toEqual(unverified(reason));
   });
 
   it('reads a long whitespace run in a tag value in linear time', async () => {

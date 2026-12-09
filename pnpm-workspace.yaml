@@ -78,17 +78,17 @@ catalog:
   better-auth-cloudflare: ^0.3.1
   class-variance-authority: ^0.7.1
   cn: ^0.4.0
-  dompurify: ^3.4.15
+  dompurify: ^3.5.0
   effect: 4.0.0
   expo: 57.0.22
   expo-file-system: ~57.0.7
   fake-indexeddb: ^6.2.5
-  hono: ^4.13.8
+  hono: ^4.13.23
   jsdom: ^30.0.1
   jsqr: ^1.4.0
   node-html-parser: ^9.0.4
   parse5: ^8.0.1
-  postal-mime: ^3.0.0
+  postal-mime: ^4.2.1
   posthog-js: ^1.433.4
   puppeteer: ^25.13.0
   react-native: 0.86.3

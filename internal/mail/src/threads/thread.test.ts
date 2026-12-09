@@ -156,8 +156,8 @@ describe('senderCheckOf', () => {
   });
 
   it('does not vouch for a verdict about another domain than the address the server shows', () => {
-    // postal-mime may read a different mailbox from a header than the server's ENVELOPE does (RFC 5322
-    // comments); the shown address is the server's, so a signature for another From vouches for nothing.
+    // postal-mime may read a different mailbox from a header than the server's ENVELOPE does (nested
+    // angle brackets); the shown address is the server's, so a signature for another From vouches for nothing.
     expect(
       senderCheckOf({ from: 'attacker@evil.com', domain: 'evil.com' }, 'ceo@victim.com'),
     ).toEqual({ status: 'unverified' });
