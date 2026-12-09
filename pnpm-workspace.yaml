@@ -83,7 +83,6 @@ catalog:
   expo: 57.0.22
   expo-file-system: ~57.0.7
   fake-indexeddb: ^6.2.5
-  hono: ^4.13.23
   jsdom: ^30.0.1
   jsqr: ^1.4.0
   node-html-parser: ^9.0.4

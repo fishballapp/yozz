@@ -13,7 +13,8 @@
     "db:generate-auth": "node scripts/generate-auth-schema.ts",
     "db:check-auth": "node scripts/generate-auth-schema.ts --check",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check:effect": "effect-tsgo diagnostics --project tsconfig.json --format text"
   },
   "dependencies": {
     "@better-auth/passkey": "catalog:",
@@ -21,7 +22,7 @@
     "@yozz.app/vault-contract": "workspace:*",
     "better-auth": "catalog:",
     "better-auth-cloudflare": "catalog:",
-    "hono": "catalog:",
+    "effect": "catalog:",
     "temporal-polyfill": "catalog:",
     "zod": "catalog:"
   },

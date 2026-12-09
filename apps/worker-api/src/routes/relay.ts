@@ -1,51 +1,78 @@
 import { connect } from 'cloudflare:sockets';
-import { Hono } from 'hono';
+import * as Effect from 'effect/Effect';
+import * as HttpRouter from 'effect/http/HttpRouter';
+import * as HttpServerRequest from 'effect/http/HttpServerRequest';
+import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { getWebOrigin } from '../env.ts';
-import { type AppEnv, apiError, requireSession } from '../http.ts';
+import { ApiHttpError, dieOnReject, ExecutionCtx, requireSession, WorkerEnv } from '../http.ts';
 import { pipeSocket } from '../relay/pipe.ts';
 import { resolvePublicAddress } from '../relay/resolve.ts';
 import { parseRelayTarget } from '../relay/target.ts';
 
 /** `secureTransport` is never set on the socket: TLS belongs in the browser. */
-export const relayRoute = new Hono<AppEnv>()
-  .use('/', async (c, next) => {
-    if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
-      return apiError(c, 426, 'UPGRADE_REQUIRED', 'WebSocket upgrade required');
+export const RelayRoutes = HttpRouter.add(
+  'GET',
+  '/api/v1/relay',
+  Effect.gen(function* () {
+    const { method, headers, originalUrl } = yield* HttpServerRequest.HttpServerRequest;
+    if (method !== 'GET' || headers.upgrade?.toLowerCase() !== 'websocket') {
+      return yield* new ApiHttpError({
+        status: 426,
+        code: 'UPGRADE_REQUIRED',
+        message: 'WebSocket upgrade required',
+      });
     }
     // CORS never applies to an upgrade, so this is the cross-site check.
-    if (c.req.header('Origin') !== getWebOrigin(c.env)) {
-      return apiError(c, 403, 'FORBIDDEN', 'Forbidden');
+    const env = yield* WorkerEnv;
+    if (headers.origin !== getWebOrigin(env)) {
+      return yield* new ApiHttpError({ status: 403, code: 'FORBIDDEN', message: 'Forbidden' });
     }
-    return next();
-  })
-  .use('/', requireSession)
-  .get('/', async c => {
-    const target = parseRelayTarget(new URL(c.req.url).searchParams);
+    const { user } = yield* requireSession;
+
+    const target = parseRelayTarget(new URL(originalUrl).searchParams);
     if (!target) {
-      return apiError(c, 400, 'BAD_REQUEST', 'Invalid relay target');
+      return yield* new ApiHttpError({
+        status: 400,
+        code: 'BAD_REQUEST',
+        message: 'Invalid relay target',
+      });
     }
 
-    const { success } = await c.env.RELAY_RATE_LIMIT.limit({ key: c.get('user').id });
+    const { success } = yield* dieOnReject(() => env.RELAY_RATE_LIMIT.limit({ key: user.id }));
     if (!success) {
-      return apiError(c, 429, 'RATE_LIMITED', 'Rate limit exceeded');
+      return yield* new ApiHttpError({
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Rate limit exceeded',
+      });
     }
 
     // Connect to the address that passed the check, not the name.
-    const address = await resolvePublicAddress(target.hostname);
+    const address = yield* dieOnReject(() => resolvePublicAddress(target.hostname));
     if (!address) {
-      return apiError(c, 403, 'FORBIDDEN', 'Host is not publicly routable');
+      return yield* new ApiHttpError({
+        status: 403,
+        code: 'FORBIDDEN',
+        message: 'Host is not publicly routable',
+      });
     }
 
     const socket = connect({ hostname: address, port: target.port }, { allowHalfOpen: true });
-    try {
-      await socket.opened;
-    } catch {
-      await socket.close().catch(() => {});
-      return apiError(c, 502, 'UPSTREAM_UNREACHABLE', 'Upstream host unreachable');
+    const isOpen = yield* Effect.tryPromise(() => socket.opened).pipe(
+      Effect.match({ onFailure: () => false, onSuccess: () => true }),
+    );
+    if (!isOpen) {
+      yield* Effect.tryPromise(() => socket.close()).pipe(Effect.ignore);
+      return yield* new ApiHttpError({
+        status: 502,
+        code: 'UPSTREAM_UNREACHABLE',
+        message: 'Upstream host unreachable',
+      });
     }
 
     const pair = new WebSocketPair();
     pair[1].accept();
-    pipeSocket(pair[1], socket, target, c.executionCtx);
-    return new Response(null, { status: 101, webSocket: pair[0] });
-  });
+    pipeSocket(pair[1], socket, target, yield* ExecutionCtx);
+    return HttpServerResponse.raw(new Response(null, { status: 101, webSocket: pair[0] }));
+  }),
+);

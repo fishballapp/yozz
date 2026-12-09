@@ -449,4 +449,30 @@ describe('Worker records CRUD and isolation routes', () => {
     expect(res.status).toBe(413);
     expect(await res.json()).toMatchObject({ error: { code: 'PAYLOAD_TOO_LARGE' } });
   });
+
+  it('returns the JSON error shape with CORS headers when a request body stream fails', async () => {
+    const user1 = await loginWithMagicLink('streamfail@example.com');
+    const app = createApp();
+    const brokenBody = new ReadableStream({
+      start(controller) {
+        controller.error(new Error('stream aborted'));
+      },
+    });
+
+    const res = await app.request(
+      'http://localhost/api/v1/vault/records/account/id-broken',
+      {
+        method: 'PUT',
+        headers: { ...user1.headers, Origin: 'https://mail.yozz.app' },
+        body: brokenBody,
+        // @ts-expect-error duplex is required for streaming request bodies in fetch
+        duplex: 'half',
+      },
+      env,
+    );
+
+    expect(res.status).toBe(500);
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://mail.yozz.app');
+    expect(await res.json()).toMatchObject({ error: { code: 'INTERNAL_ERROR' } });
+  });
 });

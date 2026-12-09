@@ -98,7 +98,7 @@ share, and `apps/` is what runs at yozz.app, mail.yozz.app and api.yozz.app; bot
 | [`internal/vault`](internal/vault/) | The key schedule, DEK wrap and AES-GCM records for the encrypted settings store. | AGPL-3.0 |
 | [`internal/vault-contract`](internal/vault-contract/) | Wire schemas for the vault HTTP API. | AGPL-3.0 |
 | [`internal/mail`](internal/mail/) | The mail logic every client runs: threading, sync, MIME bodies, the vault's draft and sent records, reply seeding and the send state machine, behind ports for the IMAP session, the mail cache and the vault API. | AGPL-3.0 |
-| [`apps/worker-api`](apps/worker-api/) | Hono + Better Auth on Cloudflare Workers: the vault routes, the D1 migrations and the relay, a session-gated WebSocket-to-TCP pipe to ports 993 and 465 only. | AGPL-3.0 |
+| [`apps/worker-api`](apps/worker-api/) | Effect `HttpRouter` + Better Auth on Cloudflare Workers: the vault routes, the D1 migrations and the relay, a session-gated WebSocket-to-TCP pipe to ports 993 and 465 only. | AGPL-3.0 |
 | [`apps/web`](apps/web/) | The Vite/React app, at mail.yozz.app. | AGPL-3.0 |
 | [`apps/web-marketing`](apps/web-marketing/) | The landing page at yozz.app/, the blog at `/blog` (with RSS at `/blog/rss.xml`), and the policy pages, in Astro. | AGPL-3.0 |
 | [`apps/worker-web`](apps/worker-web/) | Serves the app at mail.yozz.app, as static assets. | AGPL-3.0 |

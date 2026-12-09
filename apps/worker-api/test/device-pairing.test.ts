@@ -650,7 +650,7 @@ describe('Cross-device QR pairing', () => {
       }
     });
 
-    it('4. refuses wrong or missing Origin on all Hono pairing routes AND on /api/auth/device-pairing/redeem (without cookie)', async () => {
+    it('4. refuses wrong or missing Origin on all pairing routes AND on /api/auth/device-pairing/redeem (without cookie)', async () => {
       const alice = await signUpWithVault('origin@example.com');
       const dirB = await createDirB();
       expect(

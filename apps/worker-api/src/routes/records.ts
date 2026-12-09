@@ -5,7 +5,10 @@ import {
   PutRecordRequestSchema,
   RecordTypeSchema,
 } from '@yozz.app/vault-contract';
-import { type Context, Hono } from 'hono';
+import * as Clock from 'effect/Clock';
+import * as Effect from 'effect/Effect';
+import * as HttpRouter from 'effect/http/HttpRouter';
+import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { z } from 'zod';
 import {
   deleteRecord,
@@ -16,105 +19,139 @@ import {
   RecordConflictError,
   RecordStaleError,
 } from '../db/records.ts';
-import { apiError, type CallerEnv, readJsonBody, requireCaller } from '../http.ts';
+import {
+  ApiHttpError,
+  dieOnReject,
+  queryRecord,
+  readJsonBody,
+  requireCaller,
+  WorkerEnv,
+} from '../http.ts';
 
 const RecordKeySchema = z.object({ type: RecordTypeSchema, id: BlindRecordIdSchema });
 
-const readRecordKey = (c: Context<CallerEnv>) => {
-  const parsed = RecordKeySchema.safeParse(c.req.param());
-  return parsed.success
-    ? parsed
-    : {
-        success: false as const,
-        response: apiError(c, 400, 'BAD_REQUEST', 'Invalid type or id format'),
-      };
-};
+const readRecordKey = Effect.gen(function* () {
+  const parsed = RecordKeySchema.safeParse(yield* HttpRouter.params);
+  if (!parsed.success) {
+    return yield* new ApiHttpError({
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: 'Invalid type or id format',
+    });
+  }
+  return parsed.data;
+});
+
+const invalidQuery = new ApiHttpError({
+  status: 400,
+  code: 'BAD_REQUEST',
+  message: 'Invalid query parameters',
+});
+
+/** A revision that moved on since the client read it. */
+const staleRevision = new ApiHttpError({
+  status: 409,
+  code: 'CONFLICT',
+  message: 'Record revision is stale',
+});
 
 /** A browser session or a CLI key: the records are what a CLI key exists to reach. */
-export const recordsRoute = new Hono<CallerEnv>()
-  .use('*', requireCaller)
-  .get('/:type/:id', async c => {
-    const key = readRecordKey(c);
-    if (!key.success) return key.response;
+export const RecordsRoutes = HttpRouter.addAll([
+  HttpRouter.route(
+    'GET',
+    '/api/v1/vault/records/:type/:id',
+    Effect.gen(function* () {
+      const { userId } = yield* requireCaller;
+      const { type, id } = yield* readRecordKey;
 
-    const { userId } = c.get('caller');
-    const record = await getRecord(c.env.DB, userId, key.data.type, key.data.id);
+      const env = yield* WorkerEnv;
+      const record = yield* dieOnReject(() => getRecord(env.DB, userId, type, id));
+      if (!record) {
+        return yield* new ApiHttpError({
+          status: 404,
+          code: 'NOT_FOUND',
+          message: 'Record not found',
+        });
+      }
+      return HttpServerResponse.jsonUnsafe(record);
+    }),
+  ),
+  HttpRouter.route(
+    'GET',
+    '/api/v1/vault/records/:type',
+    Effect.gen(function* () {
+      const { userId } = yield* requireCaller;
+      const type = RecordTypeSchema.safeParse((yield* HttpRouter.params).type);
+      if (!type.success) {
+        return yield* new ApiHttpError({
+          status: 400,
+          code: 'BAD_REQUEST',
+          message: 'Invalid record type',
+        });
+      }
+      const query = ListRecordsQuerySchema.safeParse(yield* queryRecord);
+      if (!query.success) return yield* invalidQuery;
 
-    if (!record) {
-      return apiError(c, 404, 'NOT_FOUND', 'Record not found');
-    }
-
-    return c.json(record, 200);
-  })
-  .get('/:type', async c => {
-    const typeParsed = RecordTypeSchema.safeParse(c.req.param('type'));
-    if (!typeParsed.success) {
-      return apiError(c, 400, 'BAD_REQUEST', 'Invalid record type');
-    }
-
-    const queryParsed = ListRecordsQuerySchema.safeParse(c.req.query());
-    if (!queryParsed.success) {
-      return apiError(c, 400, 'BAD_REQUEST', 'Invalid query parameters');
-    }
-
-    const { userId } = c.get('caller');
-    const result = await listRecords(c.env.DB, userId, typeParsed.data, queryParsed.data.after);
-
-    return c.json(result, 200);
-  })
-  .put('/:type/:id', async c => {
-    const key = readRecordKey(c);
-    if (!key.success) return key.response;
-
-    const body = await readJsonBody(c, PutRecordRequestSchema, 'record payload');
-    if (!body.ok) return body.response;
-
-    const { userId } = c.get('caller');
-    const stated = body.data.precondition;
-    const precondition = ((): PutPrecondition | undefined => {
-      if (stated === undefined) return undefined;
-      if (stated.expect === 'absent') return 'create';
-      return { ifRevision: stated.revision };
-    })();
-    try {
-      await putRecord(
-        c.env.DB,
-        userId,
-        key.data.type,
-        key.data.id,
-        body.data.ciphertext,
-        body.data.revision,
-        Date.now(),
-        precondition,
+      const env = yield* WorkerEnv;
+      const page = yield* dieOnReject(() =>
+        listRecords(env.DB, userId, type.data, query.data.after),
       );
-      return c.json({ ok: true as const }, 200);
-    } catch (err) {
-      if (err instanceof RecordStaleError) {
-        return apiError(c, 409, 'CONFLICT', 'Record revision is stale');
-      }
-      if (err instanceof RecordConflictError) {
-        return apiError(c, 409, 'CONFLICT', err.message);
-      }
-      throw err;
-    }
-  })
-  .delete('/:type/:id', async c => {
-    const key = readRecordKey(c);
-    if (!key.success) return key.response;
+      return HttpServerResponse.jsonUnsafe(page);
+    }),
+  ),
+  HttpRouter.route(
+    'PUT',
+    '/api/v1/vault/records/:type/:id',
+    Effect.gen(function* () {
+      const { userId } = yield* requireCaller;
+      const { type, id } = yield* readRecordKey;
+      const {
+        ciphertext,
+        revision,
+        precondition: stated,
+      } = yield* readJsonBody(PutRecordRequestSchema, 'record payload');
 
-    const query = DeleteRecordQuerySchema.safeParse(c.req.query());
-    if (!query.success) {
-      return apiError(c, 400, 'BAD_REQUEST', 'Invalid query parameters');
-    }
+      const precondition = ((): PutPrecondition | undefined => {
+        if (stated === undefined) return undefined;
+        if (stated.expect === 'absent') return 'create';
+        return { ifRevision: stated.revision };
+      })();
+      const env = yield* WorkerEnv;
+      const now = yield* Clock.currentTimeMillis;
+      yield* Effect.tryPromise(() =>
+        putRecord(env.DB, userId, type, id, ciphertext, revision, now, precondition),
+      ).pipe(
+        Effect.catchTag('UnknownError', ({ cause }) => {
+          if (cause instanceof RecordStaleError) return Effect.fail(staleRevision);
+          if (cause instanceof RecordConflictError) {
+            return Effect.fail(
+              new ApiHttpError({ status: 409, code: 'CONFLICT', message: cause.message }),
+            );
+          }
+          return Effect.die(cause);
+        }),
+      );
+      return HttpServerResponse.jsonUnsafe({ ok: true });
+    }),
+  ),
+  HttpRouter.route(
+    'DELETE',
+    '/api/v1/vault/records/:type/:id',
+    Effect.gen(function* () {
+      const { userId } = yield* requireCaller;
+      const { type, id } = yield* readRecordKey;
+      const query = DeleteRecordQuerySchema.safeParse(yield* queryRecord);
+      if (!query.success) return yield* invalidQuery;
 
-    const { userId } = c.get('caller');
-    try {
-      await deleteRecord(c.env.DB, userId, key.data.type, key.data.id, query.data.ifRevision);
-      return c.json({ ok: true as const }, 200);
-    } catch (err) {
-      if (err instanceof RecordStaleError) {
-        return apiError(c, 409, 'CONFLICT', 'Record revision is stale');
-      }
-      throw err;
-    }
-  });
+      const env = yield* WorkerEnv;
+      yield* Effect.tryPromise(() =>
+        deleteRecord(env.DB, userId, type, id, query.data.ifRevision),
+      ).pipe(
+        Effect.catchTag('UnknownError', ({ cause }) =>
+          cause instanceof RecordStaleError ? Effect.fail(staleRevision) : Effect.die(cause),
+        ),
+      );
+      return HttpServerResponse.jsonUnsafe({ ok: true });
+    }),
+  ),
+]);

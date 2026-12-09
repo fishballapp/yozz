@@ -259,6 +259,20 @@ describe('Relay route HTTP checks', () => {
     expect(body.error.code).toBe('UPGRADE_REQUIRED');
   });
 
+  it('rejects HEAD requests even when carrying Upgrade: websocket with 426', async () => {
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/v1/relay?host=imap.gmail.com&port=993',
+      {
+        method: 'HEAD',
+        headers: { Upgrade: 'websocket', Origin: getWebOrigin(env) },
+      },
+      env,
+    );
+
+    expect(res.status).toBe(426);
+  });
+
   it('rejects requests with Upgrade but no session with 401 UNAUTHORIZED', async () => {
     const app = createApp();
     const res = await app.request(

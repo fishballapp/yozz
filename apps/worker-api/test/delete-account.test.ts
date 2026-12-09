@@ -291,6 +291,21 @@ describe('DELETE /api/v1/account', () => {
     expect(await mentionsOf(alice)).toEqual(before);
   });
 
+  it('refuses a session with an unparseable createdAt timestamp and deletes nothing', async () => {
+    const alice = await signIn('alice@example.com');
+    await seedAccount(alice);
+    await env.DB.prepare('UPDATE session SET createdAt = ? WHERE userId = ?')
+      .bind('not-a-timestamp', alice.userId)
+      .run();
+    const before = await mentionsOf(alice);
+
+    const response = await deleteAccount(alice, alice.userId);
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: 'SESSION_NOT_FRESH' } });
+    expect(await mentionsOf(alice)).toEqual(before);
+  });
+
   it('refuses a signed-out request and deletes nothing', async () => {
     const alice = await signIn('alice@example.com');
     await seedAccount(alice);

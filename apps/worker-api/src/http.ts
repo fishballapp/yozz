@@ -1,7 +1,11 @@
-import { type ApiErrorCode, CliTokenSchema } from '@yozz.app/vault-contract';
-import type { Context } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
-import { createMiddleware } from 'hono/factory';
+import { ApiErrorCodeSchema, CliTokenSchema } from '@yozz.app/vault-contract';
+import * as Clock from 'effect/Clock';
+import * as Context from 'effect/Context';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import * as HttpServerRequest from 'effect/http/HttpServerRequest';
+import * as HttpServerResponse from 'effect/http/HttpServerResponse';
+import * as Schema from 'effect/Schema';
 import type { z } from 'zod';
 import { createAuth, SESSION_FRESH_AGE_SECONDS } from './auth.ts';
 import { isNamedAccount } from './auth-policy.ts';
@@ -9,66 +13,103 @@ import { isTokenOf } from './cli-token.ts';
 import { findCliKey } from './db/cli-keys.ts';
 import { getWebOrigin, type RuntimeEnv } from './env.ts';
 
+/** The Workers `env` of the request being served: `fetch` hands it to the handler per request. */
+export class WorkerEnv extends Context.Service<WorkerEnv, RuntimeEnv>()(
+  '@yozz.app/worker-api/WorkerEnv',
+) {}
+
+/** The Workers `ctx` of the request being served, for work the response does not wait for. */
+export class ExecutionCtx extends Context.Service<
+  ExecutionCtx,
+  Pick<ExecutionContext, 'waitUntil'>
+>()('@yozz.app/worker-api/ExecutionCtx') {}
+
 export type AuthSession = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createAuth>['api']['getSession']>>
 >;
 
-export type AppEnv = {
-  Bindings: RuntimeEnv;
-  Variables: {
-    user: AuthSession['user'];
-    session: AuthSession['session'];
-  };
-};
+export const apiErrorResponse = (status: number, code: ApiHttpError['code'], message: string) =>
+  HttpServerResponse.jsonUnsafe({ error: { code, message } }, { status });
 
-export const apiError = (
-  c: Context,
-  status: 400 | 401 | 403 | 404 | 409 | 411 | 413 | 426 | 429 | 500 | 502,
-  code: ApiErrorCode,
-  message: string,
-) => {
-  return c.json(
-    {
-      error: {
-        code,
-        message,
-      },
-    },
-    status,
-  );
-};
+/** A request refused with the API's `{ error: { code, message } }` answer. */
+export class ApiHttpError extends Schema.TaggedError<ApiHttpError>()('ApiHttpError', {
+  status: Schema.Literals([400, 401, 403, 404, 409, 411, 413, 426, 429, 500, 502]),
+  code: Schema.Literals(ApiErrorCodeSchema.options),
+  message: Schema.String,
+}) {}
 
-export const requireSession = createMiddleware<AppEnv>(async (c, next) => {
-  const session = await createAuth(c.env).api.getSession({
-    headers: c.req.raw.headers,
-  });
+/** A promise whose rejection is a fault: it dies, and the error contract answers for it. */
+export const dieOnReject = <A>(evaluate: () => Promise<A>): Effect.Effect<A> =>
+  Effect.tryPromise(evaluate).pipe(Effect.orDie);
 
-  if (!session) {
-    return apiError(c, 401, 'UNAUTHORIZED', 'Authentication required');
+/**
+ * Forks `work` detached and keeps the isolate alive until it settles, so neither the response
+ * being sent nor a dropped connection cuts it short.
+ */
+export const forkKeptAlive = Effect.fn(function* <A, E>(work: Effect.Effect<A, E>) {
+  const ctx = yield* ExecutionCtx;
+  const fiber = yield* Effect.forkDetach(work);
+  ctx.waitUntil(new Promise<void>(resolve => fiber.addObserver(() => resolve())));
+  return fiber;
+});
+
+/** Best-effort work after the response: it is logged if it fails, and the response stands. */
+export const afterResponse = Effect.fn(function* (work: Effect.Effect<void>, message: string) {
+  yield* forkKeptAlive(work.pipe(Effect.ignoreCause({ log: true, message })));
+});
+
+/** `work` beside the request rather than in it: it runs to the end even if the client goes. */
+export const runKeptAlive = Effect.fn(function* <A, E>(work: Effect.Effect<A, E>) {
+  return yield* Fiber.join(yield* forkKeptAlive(work));
+});
+
+/** The request's headers as the Web `Headers` the Better Auth API and our policies read. */
+const requestHeaders = Effect.map(
+  HttpServerRequest.HttpServerRequest,
+  ({ headers }) => new Headers(headers),
+);
+
+export const requireSession = Effect.gen(function* () {
+  const env = yield* WorkerEnv;
+  const headers = yield* requestHeaders;
+  const session = yield* dieOnReject(() => createAuth(env).api.getSession({ headers }));
+  if (session === null) {
+    return yield* new ApiHttpError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    });
   }
-
-  c.set('user', session.user);
-  c.set('session', session.session);
-  return next();
+  return session;
 });
 
 /**
  * After `requireSession`, on every vault route, before anything is read or written: a request one
  * tab made for its account can arrive with the session another tab signed in since.
  */
-export const requireNamedAccount = createMiddleware<AppEnv>(async (c, next) => {
-  if (!isNamedAccount(c.req.raw.headers, c.get('user').id)) {
-    return apiError(c, 403, 'ACCOUNT_MISMATCH', 'This browser is signed in to another account now');
+export const requireNamedAccount = Effect.fn(function* (userId: string) {
+  if (!isNamedAccount(yield* requestHeaders, userId)) {
+    return yield* new ApiHttpError({
+      status: 403,
+      code: 'ACCOUNT_MISMATCH',
+      message: 'This browser is signed in to another account now',
+    });
   }
-  return next();
+});
+
+/** `requireSession`, then `requireNamedAccount`: the guard of every session-only vault route. */
+export const requireNamedSession = Effect.gen(function* () {
+  const session = yield* requireSession;
+  yield* requireNamedAccount(session.user.id);
+  return session;
 });
 
 /** Explicit same-app origin check for routes that cannot rely on CORS preflight alone. */
-export const requireOrigin = createMiddleware<AppEnv>(async (c, next) => {
-  if (c.req.header('Origin') !== getWebOrigin(c.env)) {
-    return apiError(c, 403, 'FORBIDDEN', 'Forbidden');
+export const requireOrigin = Effect.gen(function* () {
+  const { headers } = yield* HttpServerRequest.HttpServerRequest;
+  if (headers.origin !== getWebOrigin(yield* WorkerEnv)) {
+    return yield* new ApiHttpError({ status: 403, code: 'FORBIDDEN', message: 'Forbidden' });
   }
-  return next();
 });
 
 /** Buffer subtracted from freshness on Direction A create: 3m slot + 1m redeem + 5m passkey save. */
@@ -77,36 +118,38 @@ export const PAIRING_CREATE_FRESH_BUFFER_SECONDS = 540;
 /** Buffer subtracted from freshness on pairing approve: leaves ≥5 min before the 24h boundary to save a passkey. */
 export const PAIRING_APPROVE_FRESH_BUFFER_SECONDS = 300;
 
-/** The same age rule Better Auth applies to passkey registration. It guards what a stolen cookie must not do: change how the vault opens, or delete the account. */
-const isSessionFresh = (session: AuthSession['session'], bufferSeconds = 0): boolean =>
+/** Better Auth types a session's `createdAt` as a `Date`; it arrives as one or as its ISO string. */
+export const sessionCreatedAtMs = (session: AuthSession['session']): number =>
   // biome-ignore lint/plugin/no-date: Better Auth types a session's createdAt as Date.
-  Date.now() - new Date(session.createdAt).getTime() <
-  (SESSION_FRESH_AGE_SECONDS - bufferSeconds) * 1000;
+  new Date(session.createdAt).getTime();
 
-const refuseStaleSession = (c: Context) =>
-  apiError(c, 403, 'SESSION_NOT_FRESH', 'Sign in again to make this change');
+/** The same age rule Better Auth applies to passkey registration. It guards what a stolen cookie must not do: change how the vault opens, or delete the account. */
+const requireSessionFresherThan = Effect.fn(function* (
+  session: AuthSession['session'],
+  bufferSeconds: number,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  // Positive comparison so an unparseable `createdAt` (`NaN`) fails closed.
+  if (!(now - sessionCreatedAtMs(session) < (SESSION_FRESH_AGE_SECONDS - bufferSeconds) * 1000)) {
+    return yield* new ApiHttpError({
+      status: 403,
+      code: 'SESSION_NOT_FRESH',
+      message: 'Sign in again to make this change',
+    });
+  }
+});
 
 /** After `requireSession`. */
-export const requireFreshSession = createMiddleware<AppEnv>(async (c, next) => {
-  if (!isSessionFresh(c.get('session'))) return refuseStaleSession(c);
-  return next();
-});
+export const requireFreshSession = (session: AuthSession['session']) =>
+  requireSessionFresherThan(session, 0);
 
 /** After `requireSession`, on Direction A create: leaves ≥9 min so a slot cannot age out mid-flow before approve. */
-export const requirePairingCreateFreshSession = createMiddleware<AppEnv>(async (c, next) => {
-  if (!isSessionFresh(c.get('session'), PAIRING_CREATE_FRESH_BUFFER_SECONDS)) {
-    return refuseStaleSession(c);
-  }
-  return next();
-});
+export const requirePairingCreateFreshSession = (session: AuthSession['session']) =>
+  requireSessionFresherThan(session, PAIRING_CREATE_FRESH_BUFFER_SECONDS);
 
 /** After `requireSession`, on pairing approve: leaves ≥5 min before the 24h freshness boundary. */
-export const requirePairingApproveFreshSession = createMiddleware<AppEnv>(async (c, next) => {
-  if (!isSessionFresh(c.get('session'), PAIRING_APPROVE_FRESH_BUFFER_SECONDS)) {
-    return refuseStaleSession(c);
-  }
-  return next();
-});
+export const requirePairingApproveFreshSession = (session: AuthSession['session']) =>
+  requireSessionFresherThan(session, PAIRING_APPROVE_FRESH_BUFFER_SECONDS);
 
 /**
  * The vault tables reference `user`, so a write that passed its session check and then lost a race
@@ -115,35 +158,32 @@ export const requirePairingApproveFreshSession = createMiddleware<AppEnv>(async 
 export const isForeignKeyViolation = (err: unknown): boolean =>
   err instanceof Error && /FOREIGN KEY constraint failed/.test(err.message);
 
-export const jsonBodyLimit = bodyLimit({
-  maxSize: 2 * 1024 * 1024,
-  onError: c =>
-    apiError(c, 413, 'PAYLOAD_TOO_LARGE', 'Request payload exceeds maximum allowed size'),
+export const readJsonBody = Effect.fn(function* <S extends z.ZodType>(schema: S, what: string) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const json = yield* request.json.pipe(
+    Effect.mapError(
+      () => new ApiHttpError({ status: 400, code: 'BAD_REQUEST', message: 'Invalid JSON body' }),
+    ),
+  );
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    return yield* new ApiHttpError({
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: `Invalid ${what}`,
+    });
+  }
+  return parsed.data;
 });
 
-export const readJsonBody = async <S extends z.ZodType>(
-  c: Context,
-  schema: S,
-  what: string,
-): Promise<
-  | { readonly ok: true; readonly data: z.output<S> }
-  | { readonly ok: false; readonly response: Response }
-> => {
-  const parsed = await (async () => {
-    try {
-      return schema.safeParse(await c.req.json());
-    } catch {
-      return null;
-    }
-  })();
-  if (parsed === null) {
-    return { ok: false, response: apiError(c, 400, 'BAD_REQUEST', 'Invalid JSON body') };
-  }
-  if (!parsed.success) {
-    return { ok: false, response: apiError(c, 400, 'BAD_REQUEST', `Invalid ${what}`) };
-  }
-  return { ok: true, data: parsed.data };
-};
+/**
+ * The query string as one value per key, the first where a key repeats. Unknown keys stay, so a
+ * strict schema refuses them.
+ */
+export const queryRecord = Effect.map(HttpServerRequest.HttpServerRequest, ({ originalUrl }) => {
+  const { searchParams } = new URL(originalUrl);
+  return Object.fromEntries(searchParams.keys().map(key => [key, searchParams.get(key) ?? '']));
+});
 
 /**
  * Who a route that a CLI key may reach is acting for. A CLI key reaches the record and file routes
@@ -158,8 +198,6 @@ export type Caller =
   | { readonly kind: 'cli-key'; readonly userId: string; readonly keyId: string };
 
 export type CliKeyCaller = Extract<Caller, { kind: 'cli-key' }>;
-
-export type CallerEnv = { Bindings: RuntimeEnv; Variables: { caller: Caller } };
 
 const BEARER = /^Bearer (?<token>\S+)$/;
 
@@ -181,52 +219,58 @@ const sessionOf = async (env: RuntimeEnv, headers: Headers): Promise<Caller | nu
 };
 
 /** A CLI key answers for its own account only, as a session does (`requireNamedAccount`). */
-const refuseUnnamedAccount = (c: Context, caller: Caller) =>
-  isNamedAccount(c.req.raw.headers, caller.userId)
-    ? null
-    : apiError(
-        c,
-        403,
-        'ACCOUNT_MISMATCH',
-        caller.kind === 'session'
-          ? 'This browser is signed in to another account now'
-          : 'This CLI key belongs to another account',
-      );
+const refuseUnnamedAccount = Effect.fn(function* (caller: Caller) {
+  if (isNamedAccount(yield* requestHeaders, caller.userId)) return;
+  return yield* new ApiHttpError({
+    status: 403,
+    code: 'ACCOUNT_MISMATCH',
+    message:
+      caller.kind === 'session'
+        ? 'This browser is signed in to another account now'
+        : 'This CLI key belongs to another account',
+  });
+});
 
 /**
  * A browser session or a CLI key, for the named account. A request carrying a bearer is judged on
  * the bearer alone, never on a cookie beside it.
  */
-export const requireCaller = createMiddleware<CallerEnv>(async (c, next) => {
-  const authorization = c.req.header('Authorization');
-  const caller =
-    authorization === undefined
-      ? await sessionOf(c.env, c.req.raw.headers)
-      : await cliKeyOf(c.env.DB, authorization);
-  if (caller === null) return apiError(c, 401, 'UNAUTHORIZED', 'Authentication required');
-  const refused = refuseUnnamedAccount(c, caller);
-  if (refused !== null) return refused;
-  c.set('caller', caller);
-  return next();
+export const requireCaller = Effect.gen(function* () {
+  const env = yield* WorkerEnv;
+  const headers = yield* requestHeaders;
+  const authorization = headers.get('Authorization');
+  const caller = yield* dieOnReject(() =>
+    authorization === null ? sessionOf(env, headers) : cliKeyOf(env.DB, authorization),
+  );
+  if (caller === null) {
+    return yield* new ApiHttpError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    });
+  }
+  yield* refuseUnnamedAccount(caller);
+  return caller;
 });
 
 /** A CLI key's bearer only, for the named account. */
-export const requireCliKey = createMiddleware<{
-  Bindings: RuntimeEnv;
-  Variables: { cliKey: CliKeyCaller };
-}>(async (c, next) => {
-  const authorization = c.req.header('Authorization');
-  const cliKey = authorization === undefined ? null : await cliKeyOf(c.env.DB, authorization);
-  if (cliKey === null) return apiError(c, 401, 'UNAUTHORIZED', 'A CLI key is required');
-  const refused = refuseUnnamedAccount(c, cliKey);
-  if (refused !== null) return refused;
-  c.set('cliKey', cliKey);
-  return next();
+export const requireCliKey = Effect.gen(function* () {
+  const env = yield* WorkerEnv;
+  const authorization = (yield* requestHeaders).get('Authorization');
+  const cliKey =
+    authorization === null ? null : yield* dieOnReject(() => cliKeyOf(env.DB, authorization));
+  if (cliKey === null) {
+    return yield* new ApiHttpError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'A CLI key is required',
+    });
+  }
+  yield* refuseUnnamedAccount(cliKey);
+  return cliKey;
 });
 
 /** After `requireCaller`, on a change a CLI key may make to itself: a session making it must be fresh. */
-export const requireFreshCaller = createMiddleware<CallerEnv>(async (c, next) => {
-  const caller = c.get('caller');
-  if (caller.kind === 'session' && !isSessionFresh(caller.session)) return refuseStaleSession(c);
-  return next();
+export const requireFreshCaller = Effect.fn(function* (caller: Caller) {
+  if (caller.kind === 'session') yield* requireFreshSession(caller.session);
 });
