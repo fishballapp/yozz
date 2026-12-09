@@ -143,7 +143,7 @@ layer(NodeServices.layer)(it => {
                 socket.write('not http\r\n\r\n'),
               );
               const chunks: Buffer[] = [];
-              socket.on('data', chunk => chunks.push(chunk));
+              socket.on('data', (chunk: Buffer) => chunks.push(chunk));
               socket.on('end', () => resolve(Buffer.concat(chunks).toString()));
               socket.on('error', reject);
             }),

@@ -79,7 +79,7 @@ const peerWriteDuringClose = async (
     await writeChunk(peer, UNREAD);
 
     const heard: number[] = [];
-    peer.on('data', chunk => heard.push(...chunk));
+    peer.on('data', (chunk: Buffer) => heard.push(...chunk));
     const peerSawPeerClose = Promise.withResolvers<void>();
     for (const event of ['end', 'close', 'error'] as const) {
       peer.once(event, () => peerSawPeerClose.resolve());

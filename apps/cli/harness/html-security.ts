@@ -1102,7 +1102,7 @@ try {
     { key: certificates.key, cert: certificates.cert, minVersion: 'TLSv1.3' },
     socket => {
       const { duplex, destroy } = imap.open();
-      socket.on('data', chunk => void duplex.write(new Uint8Array(chunk)));
+      socket.on('data', (chunk: Buffer) => void duplex.write(new Uint8Array(chunk)));
       socket.on('close', () => destroy());
       socket.on('error', () => socket.destroy());
       void (async () => {

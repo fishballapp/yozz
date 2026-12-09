@@ -17,7 +17,7 @@ export const socketTransport = (socket: Socket): ByteDuplex => {
     pending(chunk);
   };
 
-  socket.on('data', data => {
+  socket.on('data', (data: Buffer) => {
     const chunk = new Uint8Array(data);
     if (waiter !== null) {
       deliver(chunk);

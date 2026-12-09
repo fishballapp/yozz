@@ -430,11 +430,11 @@ const openSslHandshake = async ({
   const proxy = createNetServer(downstream => {
     const upstream = netConnect(serverAddress.port, '127.0.0.1');
     proxySockets.push(downstream, upstream);
-    downstream.on('data', chunk => {
+    downstream.on('data', (chunk: Buffer) => {
       clientToServer.push(Uint8Array.from(chunk));
       upstream.write(chunk);
     });
-    upstream.on('data', chunk => {
+    upstream.on('data', (chunk: Buffer) => {
       serverToClient.push(Uint8Array.from(chunk));
       downstream.write(chunk);
     });
