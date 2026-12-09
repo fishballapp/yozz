@@ -10,3 +10,4 @@
   X-Content-Type-Options: nosniff
   X-DNS-Prefetch-Control: off
   X-Frame-Options: DENY
+  X-Robots-Tag: noindex, nofollow

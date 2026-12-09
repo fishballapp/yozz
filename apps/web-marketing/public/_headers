@@ -7,6 +7,11 @@
 # the shared non-CSP headers, `/` gets the landing-page CSP directly, and `/:segment` +
 # `/:segment/*` give every non-root path the default strict CSP before `/blog`, `/blog/*` (`:` < `b`)
 # and `/blog/rss.xml` (`*` < `r`) override it with `! Content-Security-Policy`.
+#
+# Each path `_redirects` sends to mail.yozz.app also carries `X-Robots-Tag: noindex, nofollow`.
+# Search engines follow the 308 to crawlable `mail.yozz.app` (which supplies the same `noindex`),
+# and the redirect header covers crawlers that act on it directly. `/m/*` and `/settings/*` already
+# match `/m/` and `/settings/`. Those rules set no CSP: `/:segment` and `/:segment/*` do.
 /
   Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; upgrade-insecure-requests
 
@@ -42,3 +47,39 @@
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; upgrade-insecure-requests
   Content-Type: application/rss+xml; charset=utf-8
+
+/cli/approve
+  X-Robots-Tag: noindex, nofollow
+
+/cli/approve/
+  X-Robots-Tag: noindex, nofollow
+
+/enrol
+  X-Robots-Tag: noindex, nofollow
+
+/enrol/
+  X-Robots-Tag: noindex, nofollow
+
+/login
+  X-Robots-Tag: noindex, nofollow
+
+/login/
+  X-Robots-Tag: noindex, nofollow
+
+/m
+  X-Robots-Tag: noindex, nofollow
+
+/m/*
+  X-Robots-Tag: noindex, nofollow
+
+/settings
+  X-Robots-Tag: noindex, nofollow
+
+/settings/*
+  X-Robots-Tag: noindex, nofollow
+
+/welcome
+  X-Robots-Tag: noindex, nofollow
+
+/welcome/
+  X-Robots-Tag: noindex, nofollow
