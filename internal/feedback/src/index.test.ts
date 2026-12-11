@@ -8,6 +8,8 @@ import {
   isSafeReturnUrl,
   isValidFeedbackEmail,
   MAX_MESSAGE_LENGTH,
+  MAX_NAME_LENGTH,
+  normalizeFeedbackName,
   parseFeedbackFragment,
   pickReturnUrl,
   submitFeedback,
@@ -42,6 +44,26 @@ describe('isSafeReturnUrl', () => {
   });
 });
 
+describe('normalizeFeedbackName', () => {
+  it('collapses whitespace and control characters so a name stays one line', () => {
+    expect(normalizeFeedbackName('  Ada \r\nReply to: evil@example.com\u0007 ')).toBe(
+      'Ada Reply to: evil@example.com',
+    );
+    expect(normalizeFeedbackName('陳 大文')).toBe('陳 大文');
+  });
+
+  it('strips BiDi controls while keeping RTL letters and ZWJ sequences', () => {
+    expect(normalizeFeedbackName('Jo\u202e Bloggs\u2066')).toBe('Jo Bloggs');
+    expect(normalizeFeedbackName('\u202e\u200f')).toBeUndefined();
+    expect(normalizeFeedbackName('سارة 👩‍💻')).toBe('سارة 👩‍💻');
+  });
+
+  it('treats a blank name as absent', () => {
+    expect(normalizeFeedbackName('')).toBeUndefined();
+    expect(normalizeFeedbackName(' \t\n ')).toBeUndefined();
+  });
+});
+
 describe('isValidFeedbackEmail', () => {
   it('accepts ordinary emails and rejects header injection or blanks', () => {
     expect(isValidFeedbackEmail('jason@fishball.app')).toBe(true);
@@ -67,6 +89,7 @@ describe('feedback fragment encoding and decoding', () => {
       fragment: {
         kind: 'bug',
         message: 'Skipping a task 麻雀 🎲 froze briefly.',
+        name: '陳大文 Tai Man',
         email: 'user@example.com',
         distinctId: '0195c1b2-aaaa-7bbb-8ccc-1234567890ab',
         appVersion: '2.4.0',
@@ -85,6 +108,7 @@ describe('feedback fragment encoding and decoding', () => {
     expect(parseFeedbackFragment(hash)).toEqual({
       kind: 'bug',
       message: 'Skipping a task 麻雀 🎲 froze briefly.',
+      name: '陳大文 Tai Man',
       email: 'user@example.com',
       distinctId: '0195c1b2-aaaa-7bbb-8ccc-1234567890ab',
       appVersion: '2.4.0',
@@ -110,6 +134,21 @@ describe('feedback fragment encoding and decoding', () => {
     expect(parseFeedbackFragment('#v2.abc')).toBeNull();
     expect(parseFeedbackFragment('#v1.!!!invalid!!!')).toBeNull();
     expect(parseFeedbackFragment('#v1.a')).toBeNull();
+  });
+
+  it('carries a name as one trimmed line, capped without splitting surrogate pairs', () => {
+    const parsedName = (name: string) =>
+      parseFeedbackFragment(encodeFeedbackFragment({ message: 'hi', name }))?.name;
+
+    expect(parsedName('  Ada\n\tLovelace ')).toBe('Ada Lovelace');
+    expect(parsedName(' \n ')).toBeUndefined();
+    expect(parsedName('a'.repeat(MAX_NAME_LENGTH + 5))).toBe('a'.repeat(MAX_NAME_LENGTH));
+    expect(parsedName(`${'a'.repeat(MAX_NAME_LENGTH - 1)}😀`)).toBe(
+      'a'.repeat(MAX_NAME_LENGTH - 1),
+    );
+    expect(parsedName(`${'a'.repeat(MAX_NAME_LENGTH - 1)} b`)).toBe(
+      'a'.repeat(MAX_NAME_LENGTH - 1),
+    );
   });
 
   it('drops invalid fields while preserving valid ones', () => {

@@ -32,6 +32,7 @@ export type ReturnUrlPlatform = (typeof RETURN_URL_PLATFORMS)[number];
 // Defined in UTF-16 code units to match React Native TextInput `maxLength` and JS string `.length`.
 export const MAX_MESSAGE_LENGTH = 4000;
 export const MAX_EMAIL_LENGTH = 254;
+export const MAX_NAME_LENGTH = 80;
 export const MAX_DISPLAY_NAME_LENGTH = 80;
 export const MAX_FILENAME_LENGTH = 255;
 export const MAX_RETURN_URL_LENGTH = 512;
@@ -186,6 +187,22 @@ export const isValidFeedbackEmail = (rawEmail: string): boolean => {
   );
 };
 
+const NAME_BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const NAME_SEPARATOR_RUN = /[\s\p{Cc}]+/gu;
+
+/**
+ * A submitter's optional name as it is stored: BiDi formatting controls are stripped and
+ * whitespace / control-character runs collapse to one space, so a name stays one predictable line
+ * in the owner's plain-text email. `undefined` when blank.
+ */
+export const normalizeFeedbackName = (rawName: string): string | undefined => {
+  const normalizedName = rawName
+    .replace(NAME_BIDI_CONTROLS, '')
+    .replace(NAME_SEPARATOR_RUN, ' ')
+    .trim();
+  return normalizedName.length === 0 ? undefined : normalizedName;
+};
+
 export type ReturnUrls = {
   readonly ios?: string;
   readonly android?: string;
@@ -199,6 +216,7 @@ export type SubmitFeedbackRequest = {
   readonly environment: FeedbackEnvironment;
   readonly platform: FeedbackPlatform;
   readonly kind?: FeedbackKind;
+  readonly name?: string;
   readonly email?: string;
   readonly appVersion?: string;
   readonly appBuild?: string;
@@ -223,6 +241,7 @@ export type PublicAppConfig = {
   readonly returnUrls: ReturnUrls;
   readonly limits: {
     readonly maxMessageLength: number;
+    readonly maxNameLength: number;
     readonly maxEmailLength: number;
     readonly maxAttachments: number;
     readonly maxAttachmentBytes: number;
@@ -260,12 +279,13 @@ export type SubmitFeedbackResult =
 /**
  * Client-side analytics events for feedback UI flows. Note: `feedback_submitted` is emitted
  * server-side by the Worker in production so in-app and web submissions share one source of truth
- * with zero double-counting. Never send message text or email addresses in event properties.
+ * with zero double-counting. Never send message text, names or email addresses in event properties.
  */
 export type FeedbackEvents = {
   feedback_opened: { entry: string };
   feedback_web_handoff: {
     has_message: boolean;
+    has_name: boolean;
     has_email: boolean;
     kind: FeedbackKind | 'none';
   };

@@ -14,6 +14,8 @@ import {
   LOCALE_PATTERN,
   MAX_EMAIL_LENGTH,
   MAX_MESSAGE_LENGTH,
+  MAX_NAME_LENGTH,
+  normalizeFeedbackName,
   OS_VERSION_PATTERN,
   type ReturnUrlPlatform,
   type ReturnUrls,
@@ -26,6 +28,7 @@ const MAX_FRAGMENT_CHARS = 32_768;
 export type FeedbackFragmentPayload = {
   readonly kind?: FeedbackKind;
   readonly message?: string;
+  readonly name?: string;
   readonly email?: string;
   readonly distinctId?: string;
   readonly appVersion?: string;
@@ -42,6 +45,7 @@ export type FeedbackFragmentPayload = {
 type WireFragmentPayload = {
   k?: FeedbackKind;
   m?: string;
+  n?: string;
   e?: string;
   ph?: string;
   v?: string;
@@ -93,12 +97,32 @@ const isMemberOf = <const Values extends readonly string[]>(
 const readPatternString = (candidate: unknown, pattern: RegExp): string | undefined =>
   typeof candidate === 'string' && pattern.test(candidate) ? candidate : undefined;
 
+const sliceUtf16CodePointSafe = (value: string, maxLength: number): string => {
+  if (value.length <= maxLength) return value;
+  const sliced = value.slice(0, maxLength);
+  const lastCodeUnit = sliced.charCodeAt(sliced.length - 1);
+  // Drop a lone trailing high surrogate so truncation never creates invalid UTF-16.
+  const withoutLoneSurrogate =
+    lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? sliced.slice(0, -1) : sliced;
+  return withoutLoneSurrogate.trimEnd();
+};
+
+const readName = (candidate: unknown): string | undefined => {
+  if (typeof candidate !== 'string') return undefined;
+  const normalized = normalizeFeedbackName(candidate);
+  if (normalized === undefined) return undefined;
+  const capped = sliceUtf16CodePointSafe(normalized, MAX_NAME_LENGTH);
+  return capped.length === 0 ? undefined : capped;
+};
+
 const serializeWireFragment = (payload: FeedbackFragmentPayload): WireFragmentPayload => {
   const wire: WireFragmentPayload = {};
   if (payload.kind !== undefined) wire.k = payload.kind;
   if (payload.message !== undefined && payload.message.length > 0) {
     wire.m = payload.message.slice(0, MAX_MESSAGE_LENGTH);
   }
+  const name = readName(payload.name);
+  if (name !== undefined) wire.n = name;
   if (payload.email !== undefined && payload.email.trim().length > 0) {
     wire.e = payload.email.trim().slice(0, MAX_EMAIL_LENGTH);
   }
@@ -162,6 +186,7 @@ export const parseFeedbackFragment = (rawHash: string): FeedbackFragmentPayload 
     typeof record.m === 'string' && record.m.length > 0
       ? record.m.slice(0, MAX_MESSAGE_LENGTH)
       : undefined;
+  const name = readName(record.n);
   const email =
     typeof record.e === 'string' && record.e.trim().length > 0
       ? record.e.trim().slice(0, MAX_EMAIL_LENGTH)
@@ -180,6 +205,7 @@ export const parseFeedbackFragment = (rawHash: string): FeedbackFragmentPayload 
   const result: FeedbackFragmentPayload = {
     ...(kind !== undefined && { kind }),
     ...(message !== undefined && { message }),
+    ...(name !== undefined && { name }),
     ...(email !== undefined && { email }),
     ...(distinctId !== undefined && { distinctId }),
     ...(appVersion !== undefined && { appVersion }),
@@ -197,8 +223,8 @@ export const parseFeedbackFragment = (rawHash: string): FeedbackFragmentPayload 
 };
 
 /**
- * Builds the hosted web form URL for an app, keeping draft text, optional email, and diagnostic
- * metadata inside the `#fragment` so they stay out of HTTP GET logs and Referer headers.
+ * Builds the hosted web form URL for an app, keeping draft text, optional name and email, and
+ * diagnostic metadata inside the `#fragment` so they stay out of HTTP GET logs and Referer headers.
  */
 export const buildFeedbackWebUrl = ({
   baseUrl = DEFAULT_FEEDBACK_BASE_URL,
