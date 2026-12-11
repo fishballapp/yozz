@@ -289,5 +289,56 @@ export type FeedbackEvents = {
     has_email: boolean;
     kind: FeedbackKind | 'none';
   };
-  feedback_submit_failed: { reason: SubmitFeedbackFailureReason };
+  // `surface` tells the paywall's sheet from the general one; absent means the general sheet.
+  feedback_submit_failed: { reason: SubmitFeedbackFailureReason; surface?: 'sheet' | 'paywall' };
+};
+
+// What opened the paywall feedback sheet: a checkout the store reported cancelled, or leaving the
+// paywall without buying.
+export type PaywallFeedbackTrigger = 'purchase_cancelled' | 'paywall_closed';
+
+export type DefaultPaywallReasonId =
+  | 'just_looking'
+  | 'free_is_enough'
+  | 'price_too_high'
+  | 'prefer_one_time'
+  | 'missing_feature';
+
+/**
+ * Client-side analytics for the paywall feedback sheet, generic over the app's own paywall entry,
+ * plan and reason ids. Reason ids, counts and booleans only: never the other reason, note, name or
+ * email text.
+ */
+export type PaywallFeedbackEvents<
+  TEntry extends string = string,
+  TPlan extends string = string,
+  TReasonId extends string = DefaultPaywallReasonId,
+> = {
+  paywall_feedback_viewed: {
+    trigger: PaywallFeedbackTrigger;
+    entry: TEntry;
+    plan: TPlan | 'none';
+    has_trial: boolean;
+    prompt_count_this_version: number;
+  };
+  paywall_feedback_submitted: {
+    trigger: PaywallFeedbackTrigger;
+    entry: TEntry;
+    plan: TPlan | 'none';
+    has_trial: boolean;
+    reasons: readonly (TReasonId | 'other')[];
+    reason_count: number;
+    has_other_text: boolean;
+    has_note: boolean;
+    has_name: boolean;
+    has_email: boolean;
+  };
+  paywall_feedback_dismissed: {
+    trigger: PaywallFeedbackTrigger;
+    entry: TEntry;
+    plan: TPlan | 'none';
+    dismiss_method: 'not_now' | 'close';
+    had_selection: boolean;
+    had_text: boolean;
+  };
 };
