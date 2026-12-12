@@ -63,7 +63,8 @@ servers from your computer.
 Forwarding and sending are two separate jobs. A forwarding rule at your domain’s mail service
 gets incoming mail to Gmail. An SMTP service lets an app send as your domain, but it does not
 put the removed From option back into Gmail. You still need an app that can sign in to that SMTP
-server. See [how to send from a custom domain](/blog/send-email-custom-domain-smtp-webmail).
+server. See [how to send from a custom domain](/blog/send-email-custom-domain-smtp-webmail), or
+[replying from a domain forwarded with Cloudflare Email Routing](/blog/cloudflare-email-routing-send-email).
 
 ## Google’s caution about outside tools
 

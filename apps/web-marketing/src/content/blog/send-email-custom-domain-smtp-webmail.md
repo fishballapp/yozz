@@ -34,7 +34,8 @@ Provider terms were checked on 30 November 2026.
 
 **Cloudflare Email Routing is not a mailbox.** It forwards incoming mail, or passes it to a
 Worker. You can pair it with a mailbox you already have for receiving, but you still need an
-SMTP server to send. Email Sending, listed above, is a separate product.
+SMTP server to send. Email Sending, listed above, is a separate product. For that setup in detail,
+see [sending and replying with Cloudflare Email Routing](/blog/cloudflare-email-routing-send-email).
 
 ## Set up SPF, DKIM and DMARC
 
