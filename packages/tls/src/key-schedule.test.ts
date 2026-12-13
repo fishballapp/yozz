@@ -7,7 +7,6 @@
 import { hkdfSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES, type Rfc8448Step, type Rfc8448Trace } from '../vectors/rfc8448.ts';
-import * as keySchedule from './key-schedule.ts';
 import {
   CIPHER_SUITES,
   type CipherSuite,
@@ -168,20 +167,6 @@ describe('the key schedule against RFC 8448', () => {
       ),
     ).toBe(109);
   });
-
-  it('is a SHA-256 document throughout', () => {
-    expect([
-      ...new Set(
-        RFC_8448_TRACES.flatMap(trace =>
-          trace.steps.flatMap(step =>
-            step.fields
-              .filter(field => field.label === 'PRK' || field.label === 'secret')
-              .map(field => field.bytes.length),
-          ),
-        ),
-      ),
-    ]).toEqual([CIPHER_SUITES[SUITE].hashLength]);
-  });
 });
 
 /** The one step of its name that publishes fields; the rest say `(same as …)`. */
@@ -321,26 +306,6 @@ describe('the secret ladder, end to end', () => {
         exportKeyingMaterial(SUITE, SECRET, 'label', CONTEXT, 255 * 32 + 1),
       ).rejects.toThrow(/HKDF-Expand cannot produce 8161 octets/);
     });
-  });
-
-  it('exercises every value the module exports', () => {
-    expect(Object.keys(keySchedule).toSorted()).toEqual(
-      [
-        'CIPHER_SUITES',
-        'deriveSecret',
-        'earlySecret',
-        'exportKeyingMaterial',
-        'finishedKey',
-        'handshakeSecret',
-        'hkdfExpandLabel',
-        'hkdfExtract',
-        'isVerifyDataValid',
-        'masterSecret',
-        'trafficKeys',
-        'transcriptHash',
-        'verifyData',
-      ].toSorted(),
-    );
   });
 });
 

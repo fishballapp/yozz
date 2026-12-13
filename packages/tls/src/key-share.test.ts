@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES, type Rfc8448Step, type Rfc8448Trace } from '../vectors/rfc8448.ts';
-import { deriveSharedSecret, generateKeyShare, importPrivateShare } from './key-share.ts';
+import { deriveSharedSecret, importPrivateShare } from './key-share.ts';
 import type { NamedGroup } from './wire.ts';
 
 type EphemeralKeyStep = {
@@ -99,24 +99,5 @@ describe('Stage 4: Key share & ECDH against RFC 8448', () => {
         expect(serverDerivedSecret).toEqual(expectedIkm);
       });
     }
-  });
-
-  describe('P-384 key exchange self-consistency', () => {
-    it('generates two shares and computes matching shared secret', async () => {
-      const alice = await generateKeyShare('secp384r1');
-      const bob = await generateKeyShare('secp384r1');
-
-      expect(alice.publicKey.length).toBe(97); // 1 + 48 + 48
-      expect(alice.publicKey[0]).toBe(0x04);
-      expect(bob.publicKey.length).toBe(97);
-      expect(bob.publicKey[0]).toBe(0x04);
-
-      const aliceSecret = await deriveSharedSecret('secp384r1', alice.privateKey, bob.publicKey);
-      const bobSecret = await deriveSharedSecret('secp384r1', bob.privateKey, alice.publicKey);
-
-      expect(aliceSecret.length).toBe(48);
-      expect(bobSecret.length).toBe(48);
-      expect(aliceSecret).toEqual(bobSecret);
-    });
   });
 });

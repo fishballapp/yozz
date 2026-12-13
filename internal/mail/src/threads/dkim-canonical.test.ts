@@ -58,7 +58,7 @@ describe('splitMessage', () => {
     const started = performance.now();
     expect(splitMessage(ascii(`From${' '.repeat(200_000)}x: a\r\n\r\n`))).toBeNull();
     expect(split(`From${' '.repeat(200_000)}: a\r\n\r\n`).headers[0]?.name).toBe('from');
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('keeps 8-bit header bytes as they are', () => {

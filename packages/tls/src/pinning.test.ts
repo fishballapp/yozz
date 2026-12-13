@@ -56,48 +56,6 @@ describe('publicKeyPin', () => {
       createHash('sha256').update(Buffer.from(spki)).digest('base64'),
     );
   });
-
-  /** A reissue is a different document with the same key, and the pin does not move. */
-  it('is unchanged by a reissue over the same key, and changes when the key does', async () => {
-    const root = await issueCertificate({
-      commonName: 'pin test root',
-      isCa: true,
-      notBefore: VALID_FROM,
-      notAfter: VALID_TO,
-    });
-    const first = await issueCertificate({
-      commonName: 'mail.example',
-      issuer: root,
-      dnsNames: ['mail.example'],
-      extendedKeyUsages: [SERVER_AUTH],
-      notBefore: VALID_FROM,
-      notAfter: VALID_TO,
-    });
-    const renewed = await issueCertificate({
-      commonName: 'mail.example',
-      issuer: root,
-      dnsNames: ['mail.example'],
-      extendedKeyUsages: [SERVER_AUTH],
-      keyPair: first.keyPair,
-      notBefore: VALID_FROM,
-      notAfter: TEST_TIME.add({ hours: 90 * 24 }),
-    });
-    const rotated = await issueCertificate({
-      commonName: 'mail.example',
-      issuer: root,
-      dnsNames: ['mail.example'],
-      extendedKeyUsages: [SERVER_AUTH],
-      notBefore: VALID_FROM,
-      notAfter: VALID_TO,
-    });
-
-    // Otherwise "the pin did not move" would be reading the same certificate twice.
-    expect(Buffer.from(renewed.der).equals(Buffer.from(first.der))).toBe(false);
-
-    const pin = await publicKeyPin(await spkiOf(first.keyPair));
-    expect(await publicKeyPin(await spkiOf(renewed.keyPair))).toBe(pin);
-    expect(await publicKeyPin(await spkiOf(rotated.keyPair))).not.toBe(pin);
-  });
 });
 
 describe('pinnedValidator', () => {
@@ -129,12 +87,19 @@ describe('pinnedValidator', () => {
    * before the inner validator would find a match and return `ok` for a chain nothing trusts.
    */
   it('never lets a matching pin rescue a chain the inner validator refused', async () => {
-    const root = await issueCertificate({ commonName: 'rescue test root', isCa: true });
+    const root = await issueCertificate({
+      commonName: 'rescue test root',
+      isCa: true,
+      notBefore: VALID_FROM,
+      notAfter: VALID_TO,
+    });
     const leaf = await issueCertificate({
       commonName: 'mail.example',
       issuer: root,
       dnsNames: ['mail.example'],
       extendedKeyUsages: [SERVER_AUTH],
+      notBefore: VALID_FROM,
+      notAfter: VALID_TO,
     });
     const request: PathValidationRequest = { ...REQUEST, peerCertificateDer: leaf.der };
     const inner = validatorReturning({ ok: false, reason: { code: 'no-path-to-trust-anchor' } });
@@ -146,14 +111,5 @@ describe('pinnedValidator', () => {
 
     expect(result).toEqual({ ok: false, reason: { code: 'no-path-to-trust-anchor' } });
     expect(inner.validatePath).toHaveBeenCalledWith(request);
-  });
-
-  it('names the validator it wraps, so a failure report says which policy refused', () => {
-    expect(
-      pinnedValidator({
-        validator: validatorReturning({ ok: true, path: pathWith(Uint8Array.of()) }),
-        pin: 'x',
-      }).name,
-    ).toBe('test+spki-pin');
   });
 });

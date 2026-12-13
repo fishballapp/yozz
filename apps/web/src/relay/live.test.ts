@@ -137,7 +137,9 @@ describe('createLiveManager', () => {
     nowMs = 1_000_000;
     timers = [];
     nextTimerId = 1;
-    vi.useFakeTimers();
+    // The manager's clock and timers are injected below; only `Date` is frozen, so `setImmediate` stays real.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Temporal.Instant.from('2026-08-26T12:00:00Z').epochMilliseconds);
   });
 
   afterEach(() => {
@@ -154,14 +156,17 @@ describe('createLiveManager', () => {
     timers = timers.filter(t => t.id !== (id as unknown as number));
   };
 
+  /** One macrotask turn runs the microtask queue dry, so a promise chain settles however long it is. */
+  const settlePromises = () => new Promise<void>(resolve => setImmediate(resolve));
+
   /** Settles the promise chains a timer callback or a finished task leaves behind. */
   const flush = async () => {
-    for (let i = 0; i < 25; i++) await Promise.resolve();
+    await settlePromises();
     // A connection goes to rest on a timer of no delay.
     const due = timers.filter(timer => timer.at <= nowMs);
     timers = timers.filter(timer => timer.at > nowMs);
     for (const { fire } of due) fire();
-    for (let i = 0; i < 25; i++) await Promise.resolve();
+    await settlePromises();
   };
 
   const advance = async (ms: number) => {

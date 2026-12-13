@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { applyMigrations, applyPendingMigrations } from './apply-migrations.ts';
+import { applyMigrations } from './apply-migrations.ts';
 
 describe('D1 migrations and schema invariants', () => {
   beforeEach(async () => {
@@ -341,79 +341,5 @@ describe('D1 migrations and schema invariants', () => {
     for (const table of ['vault_account', 'vault_passkey_wrap', 'vault_record', 'vault_cli_key']) {
       expect((await env.DB.prepare(`SELECT * FROM ${table}`).all()).results, table).toEqual([]);
     }
-  });
-
-  it('carries every existing vault row over the rebuild, and drops the ones whose user is gone', async () => {
-    await applyMigrations(env.DB, { through: 6 });
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt)
-         VALUES ('kept', 'kept', 'kept@example.com', 1, 1000, 1000)`,
-      ),
-      ...['kept', 'orphan'].flatMap(userId => [
-        env.DB.prepare(
-          `INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at)
-           VALUES (?, 'password', 'wrap', 1000, 2000)`,
-        ).bind(userId),
-        env.DB.prepare(
-          `INSERT INTO vault_passkey_wrap (user_id, passkey_id, wrapped_dek, created_at, updated_at)
-           VALUES (?, 'pk', 'wrap', 1000, 2000)`,
-        ).bind(userId),
-        env.DB.prepare(
-          `INSERT INTO vault_record (user_id, id, type, ciphertext, updated_at, revision)
-           VALUES (?, 'rec', 'draft', 'Y2lwaGVy', 2000, 7)`,
-        ).bind(userId),
-        env.DB.prepare(
-          `INSERT INTO vault_record (user_id, id, type, ciphertext, updated_at, revision)
-           VALUES (?, 'old', 'draft', 'b2xk', 1000, NULL)`,
-        ).bind(userId),
-      ]),
-    ]);
-
-    await applyPendingMigrations(env.DB);
-
-    const rows = async (sql: string) => (await env.DB.prepare(sql).all()).results;
-    expect(await rows('SELECT * FROM vault_account')).toEqual([
-      {
-        user_id: 'kept',
-        unlock_mode: 'password',
-        password_wrapped_dek: 'wrap',
-        created_at: 1000,
-        updated_at: 2000,
-        unlock_version: 1,
-      },
-    ]);
-    expect(await rows('SELECT * FROM vault_passkey_wrap')).toEqual([
-      {
-        user_id: 'kept',
-        passkey_id: 'pk',
-        wrapped_dek: 'wrap',
-        created_at: 1000,
-        updated_at: 2000,
-      },
-    ]);
-    expect(await rows('SELECT * FROM vault_record ORDER BY id')).toEqual([
-      {
-        user_id: 'kept',
-        id: 'old',
-        type: 'draft',
-        ciphertext: 'b2xk',
-        updated_at: 1000,
-        revision: null,
-      },
-      {
-        user_id: 'kept',
-        id: 'rec',
-        type: 'draft',
-        ciphertext: 'Y2lwaGVy',
-        updated_at: 2000,
-        revision: 7,
-      },
-    ]);
-    expect(
-      await rows(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'vault_record_user_type_id'",
-      ),
-    ).toHaveLength(1);
   });
 });

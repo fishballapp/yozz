@@ -65,7 +65,7 @@ jobs:
       # `yozz read --serve-html` from the built CLI, against a mail server on the real port 993.
       - run: pnpm -F @yozz.app/cli html:security
 
-  # x509-limbo's 9739 path-validation testcases: a 39MB corpus, too big for vitest. Two
+  # x509-limbo's 9739 path-validation testcases: a 39MB corpus kept out of `pnpm test`. Two
   # authentication bypasses shipped while this was a command someone had to remember.
   limbo:
     name: x509-limbo
@@ -88,6 +88,9 @@ jobs:
       # Non-zero when the disagreement set differs from expected-disagreements.txt in EITHER
       # direction: a new over-accept and a silently fixed one both stop the build.
       - run: pnpm -F @yozz.app/x509 limbo:ours
+      # Runs the three corpus suites with `.limbo/` on disk so their limbo-gated describes execute
+      # (those describes skip under `pnpm test`, while the non-limbo tests in each file run in both).
+      - run: pnpm -F @yozz.app/x509 exec vitest run corpus/anchors.test.ts corpus/certificate.test.ts corpus/decoder.test.ts
 
   # BoringSSL's TLS conformance runner. It ships inside BoringSSL, so it is Go and moves with the
   # library; the revision under test is pinned in packages/tls/harness/bogo/pin.ts.

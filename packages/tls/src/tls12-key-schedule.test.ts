@@ -31,6 +31,12 @@ const ascii = (value: string): Uint8Array => new TextEncoder().encode(value);
 const SHA256_SUITE: Tls12CipherSuite = 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256';
 const SHA384_SUITE: Tls12CipherSuite = 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384';
 
+/** Empty, partial and multi-block outputs, either side of the 32- and 48-octet hash sizes. */
+const PRF_OUTPUT_LENGTHS = [0, 1, 12, 32, 48, 64, 65, 97, 200];
+
+const CERTIFICATE_VALID_FROM = Temporal.Instant.from('2026-01-01T00:00:00Z');
+const CERTIFICATE_VALID_TO = Temporal.Instant.from('2027-01-01T00:00:00Z');
+
 /** RFC 5246 §5 restated over `node:crypto`, so the reference shares no code with the subject. */
 const referencePrf = (
   suite: Tls12CipherSuite,
@@ -87,15 +93,24 @@ describe('tls12Prf', () => {
   });
 
   for (const suite of [SHA256_SUITE, SHA384_SUITE]) {
-    for (const length of [0, 1, 12, 32, 48, 64, 65, 97, 200]) {
-      it(`agrees with node:crypto under ${TLS_1_2_CIPHER_SUITES[suite].hash} for ${length} octets`, async () => {
+    it(`agrees with node:crypto under ${TLS_1_2_CIPHER_SUITES[suite].hash} for every output length`, async () => {
+      const mismatches = [];
+      for (const length of PRF_OUTPUT_LENGTHS) {
         const secret = crypto.getRandomValues(new Uint8Array(48));
         const seed = crypto.getRandomValues(new Uint8Array(64));
         const output = await tls12Prf(suite, secret, 'some label', seed, length);
-        expect(output.length).toBe(length);
-        expect(output).toEqual(referencePrf(suite, secret, 'some label', seed, length));
-      });
-    }
+        const expected = referencePrf(suite, secret, 'some label', seed, length);
+        if (Buffer.from(output).equals(expected)) continue;
+        mismatches.push({
+          length,
+          secret: Buffer.from(secret).toString('hex'),
+          seed: Buffer.from(seed).toString('hex'),
+          output: Buffer.from(output).toString('hex'),
+          expected: Buffer.from(expected).toString('hex'),
+        });
+      }
+      expect(mismatches).toEqual([]);
+    });
   }
 
   it('is a prefix family: a shorter output is the start of a longer one', async () => {
@@ -402,12 +417,19 @@ const openSslHandshake = async ({
   readonly sigalgs?: string;
   readonly run: (handshake: OpenSslHandshake) => Promise<void>;
 }): Promise<void> => {
-  const root = await issueCertificate({ commonName: 'tls12 root', isCa: true });
+  const root = await issueCertificate({
+    commonName: 'tls12 root',
+    isCa: true,
+    notBefore: CERTIFICATE_VALID_FROM,
+    notAfter: CERTIFICATE_VALID_TO,
+  });
   const leaf = await issueCertificate({
     commonName: 'localhost',
     issuer: root,
     dnsNames: ['localhost'],
     keyPair,
+    notBefore: CERTIFICATE_VALID_FROM,
+    notAfter: CERTIFICATE_VALID_TO,
   });
   const server = createTlsServer({
     key: pem(

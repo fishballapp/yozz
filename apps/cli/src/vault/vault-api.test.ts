@@ -57,10 +57,11 @@ const EXPECTED = {
 } as const;
 
 describe('the bearer VaultApi', () => {
-  for (const status of [401, 409, 500] as const) {
-    for (const [name, call] of Object.entries(CALLS)) {
-      it.effect(`${name} rejects a ${status}, and the CLI names it`, () =>
-        Effect.gen(function* () {
+  it.effect('rejects a 401, 409 and 500 on every call, and the CLI names each', () =>
+    Effect.gen(function* () {
+      for (const status of [401, 409, 500] as const) {
+        for (const [name, call] of Object.entries(CALLS)) {
+          const cell = `${name} on ${status}`;
           const api = yield* apiAnswering(status);
           const rejected = yield* Effect.promise(() =>
             call(api).then(
@@ -68,14 +69,14 @@ describe('the bearer VaultApi', () => {
               (error: unknown) => error,
             ),
           );
-          assert.instanceOf(rejected, VaultApiError);
-          assert.strictEqual(rejected.status, status);
-          assert.strictEqual(rejected.code, ERRORS[status].code);
-          expect(toCliError(rejected)).toMatchObject(EXPECTED[status]);
-        }),
-      );
-    }
-  }
+          assert.instanceOf(rejected, VaultApiError, cell);
+          assert.strictEqual(rejected.status, status, cell);
+          assert.strictEqual(rejected.code, ERRORS[status].code, cell);
+          expect(toCliError(rejected), cell).toMatchObject(EXPECTED[status]);
+        }
+      }
+    }),
+  );
 
   it.effect('sends a file as raw bytes, and reads one back the same', () =>
     Effect.gen(function* () {

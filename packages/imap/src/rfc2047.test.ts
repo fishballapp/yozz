@@ -8,20 +8,9 @@ describe('RFC 2047 decoder', () => {
     expect(decodeRfc2047('=?ISO-8859-1?Q?Caf=E9?=')).toBe('Café');
   });
 
-  it('decodes GB2312 if supported by runtime', () => {
+  it('decodes a GB2312 word', () => {
     // GB2312 for '中文' is 0xD6 0xD0 0xCE 0xC4 -> Base64 1tDOxA==
-    let isGb2312Supported = true;
-    try {
-      new TextDecoder('gb2312');
-    } catch {
-      isGb2312Supported = false;
-    }
-
-    if (isGb2312Supported) {
-      expect(decodeRfc2047('=?GB2312?B?1tDOxA==?=')).toBe('中文');
-    } else {
-      expect(decodeRfc2047('=?GB2312?B?1tDOxA==?=')).toBe('=?GB2312?B?1tDOxA==?=');
-    }
+    expect(decodeRfc2047('=?GB2312?B?1tDOxA==?=')).toBe('中文');
   });
 
   it('joins adjacent encoded-word bytes before charset decoding (multibyte split)', () => {

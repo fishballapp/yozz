@@ -88,15 +88,7 @@ const MIGRATIONS = [
   },
 ];
 
-/** `through` stops after that many migrations, to seed the data an upgrade has to carry over. */
-export const applyMigrations = async (
-  db: D1Database,
-  { through = MIGRATIONS.length }: { readonly through?: number } = {},
-): Promise<void> => {
+export const applyMigrations = async (db: D1Database): Promise<void> => {
   await reset();
-  await applyD1Migrations(db, MIGRATIONS.slice(0, through));
+  await applyD1Migrations(db, MIGRATIONS);
 };
-
-/** The migrations `applyMigrations({ through })` left out. */
-export const applyPendingMigrations = (db: D1Database): Promise<void> =>
-  applyD1Migrations(db, MIGRATIONS);

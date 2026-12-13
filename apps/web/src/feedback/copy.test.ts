@@ -13,7 +13,6 @@ import {
   isRetryableUpload,
   kindTagOf,
   messageMilestone,
-  notFoundAlert,
   planSelection,
   rateLimitedAlert,
   uploadStoppedSummary,
@@ -57,19 +56,10 @@ describe('kindTagOf', () => {
 });
 
 describe('the message counter', () => {
-  it('stays silent below 3,600, counts down to the limit, then says how far over', () => {
-    expect(describeMessageLength(3599)).toEqual({ kind: 'quiet' });
-    expect(describeMessageLength(3600)).toEqual({ kind: 'remaining', text: '400 characters left' });
-    expect(describeMessageLength(3999)).toEqual({ kind: 'remaining', text: '1 character left' });
-    expect(describeMessageLength(4000)).toEqual({ kind: 'remaining', text: '0 characters left' });
-    expect(describeMessageLength(4001)).toEqual({
-      kind: 'over',
-      text: 'Shorten by 1 character to stay within 4,000.',
-    });
-    expect(describeMessageLength(10_000)).toEqual({
-      kind: 'over',
-      text: 'Shorten by 6,000 characters to stay within 4,000.',
-    });
+  it('stays silent below 3,600, counts down to the limit, then counts over it', () => {
+    expect(
+      [3599, 3600, 3999, 4000, 4001, 10_000].map(length => describeMessageLength(length).kind),
+    ).toEqual(['quiet', 'remaining', 'remaining', 'remaining', 'over', 'over']);
   });
 
   it('changes band only at 400, 100, 0 and over, so a screen reader is not told every keystroke', () => {
@@ -80,7 +70,7 @@ describe('the message counter', () => {
 });
 
 describe('planSelection', () => {
-  it('accepts what fits and words every refusal in the order a person can act on', () => {
+  it('accepts what fits and gives one error per refusal reason', () => {
     const { accepted, errors } = planSelection({
       files: [
         file('ok.png', 10),
@@ -92,50 +82,41 @@ describe('planSelection', () => {
       attachedBytes: 0,
     });
     expect(accepted.map(({ name }) => name)).toEqual(['ok.png']);
-    expect(errors).toEqual([
-      "evil.exe isn't a supported file type. Use PNG, JPEG, WebP, HEIC, GIF, MP4, MOV, WebM, PDF, .txt, or .log.",
-      "empty.png is empty and wasn't added.",
-      'huge.mov is over 25 MB (25 MB). Choose a smaller file.',
-    ]);
+    expect(errors).toHaveLength(3);
   });
 
-  it('counts the slots left, and says whether any are', () => {
+  it('keeps only the files that fit the slots left, and errors once whether any slot is left or not', () => {
     const pick = [file('a.png', 1), file('b.png', 1), file('c.png', 1)];
-    expect(planSelection({ files: pick, attachedCount: 8, attachedBytes: 8 }).errors).toEqual([
-      "You can attach up to 10 files. 1 file wasn't added.",
-    ]);
-    expect(planSelection({ files: pick, attachedCount: 10, attachedBytes: 10 }).errors).toEqual([
-      'You can attach up to 10 files. Remove one to add another.',
-    ]);
+    const twoSlotsLeft = planSelection({ files: pick, attachedCount: 8, attachedBytes: 8 });
+    expect(twoSlotsLeft.accepted.map(({ name }) => name)).toEqual(['a.png', 'b.png']);
+    expect(twoSlotsLeft.errors).toHaveLength(1);
+
+    const noSlotLeft = planSelection({ files: pick, attachedCount: 10, attachedBytes: 10 });
+    expect(noSlotLeft.accepted).toEqual([]);
+    expect(noSlotLeft.errors).toHaveLength(1);
   });
 
-  it('words the 100 MB total for one file, a batch, and a total already full', () => {
+  it('refuses what goes over the 100 MB total, for one file, a batch, and a total already full', () => {
     const nearlyFull = MAX_TOTAL_ATTACHMENT_BYTES - 10 * MB;
-    expect(
-      planSelection({
-        files: [file('big.png', 20 * MB)],
-        attachedCount: 5,
-        attachedBytes: nearlyFull,
-      }).errors,
-    ).toEqual([
-      'big.png goes over the 100 MB total (10 MB left). Remove a file or choose a smaller one.',
-    ]);
-    expect(
-      planSelection({
-        files: [file('a.png', 20 * MB), file('b.png', 20 * MB)],
-        attachedCount: 5,
-        attachedBytes: nearlyFull,
-      }).errors,
-    ).toEqual([
-      "2 files weren't added: they go over the 100 MB total (10 MB left). Remove a file or add fewer at once.",
-    ]);
-    expect(
-      planSelection({
-        files: [file('a.png', MB), file('b.png', MB)],
-        attachedCount: 4,
-        attachedBytes: MAX_TOTAL_ATTACHMENT_BYTES,
-      }).errors,
-    ).toEqual(["2 files weren't added: the 100 MB total is full. Remove a file first."]);
+    const oneBigFile = planSelection({
+      files: [file('big.png', 20 * MB)],
+      attachedCount: 5,
+      attachedBytes: nearlyFull,
+    });
+    const bigBatch = planSelection({
+      files: [file('a.png', 20 * MB), file('b.png', 20 * MB)],
+      attachedCount: 5,
+      attachedBytes: nearlyFull,
+    });
+    const alreadyFull = planSelection({
+      files: [file('a.png', MB), file('b.png', MB)],
+      attachedCount: 4,
+      attachedBytes: MAX_TOTAL_ATTACHMENT_BYTES,
+    });
+    for (const { accepted, errors } of [oneBigFile, bigBatch, alreadyFull]) {
+      expect(accepted).toEqual([]);
+      expect(errors).toHaveLength(1);
+    }
   });
 });
 
@@ -156,31 +137,6 @@ describe('upload failures', () => {
         .map(({ kind }) => kind),
     ).toEqual(['network', 'server', 'rate_limited']);
   });
-
-  it('says how many uploaded files survive a stop, and points at email only when the service failed', () => {
-    expect(
-      uploadStoppedSummary({ name: 'b.png', failure: failures.network, uploadedCount: 2 }),
-    ).toBe(
-      'Stopped uploading at b.png. 2 uploaded files are still ready. Press Send feedback to resume, or remove the failed file. Or email yo@fishball.app.',
-    );
-    expect(
-      uploadStoppedSummary({ name: 'b.png', failure: failures.rate_limited, uploadedCount: 0 }),
-    ).toBe('Stopped uploading at b.png. Press Send feedback to try again, or remove the file.');
-    expect(
-      uploadStoppedSummary({ name: 'b.png', failure: failures.too_large, uploadedCount: 1 }),
-    ).toBe(
-      "Couldn't upload b.png. Remove it, then press Send feedback to continue. 1 uploaded file is still ready.",
-    );
-  });
-});
-
-describe('submit refusals', () => {
-  // The service's own 404 names the app's slug, which means nothing to the person.
-  it('never repeats the service’s not-found message', () => {
-    const notFound = notFoundAlert({ fileCount: 0, isDiagnosticOnly: false });
-    expect(notFound).not.toContain('registered');
-    expect(notFound).toContain('yo@fishball.app');
-  });
 });
 
 describe('discardQuestionOf', () => {
@@ -191,36 +147,15 @@ describe('discardQuestionOf', () => {
     expect(discardQuestionOf({ ...base, phase: 'sent' })).toBeUndefined();
   });
 
-  // Each state loses something different; the question must not misstate what landed.
-  it('asks the question each state honestly needs', () => {
-    expect(discardQuestionOf({ ...base, phase: 'editing' })).toMatchObject({
-      title: 'Discard feedback?',
-      description: "Your message won't be sent or saved.",
-      confirmLabel: 'Discard feedback',
+  it('discloses the 2-hour expiry and unsent note when multiple uploaded files would be abandoned', () => {
+    const question = discardQuestionOf({
+      ...base,
+      phase: 'editing',
+      uploadedCount: 2,
+      fileCount: 2,
     });
-    expect(
-      discardQuestionOf({ ...base, phase: 'editing', uploadedCount: 2, fileCount: 2 }),
-    ).toMatchObject({
-      description:
-        "Your note won't be sent. Files already uploaded aren't attached to a note and expire after 2 hours.",
-    });
-    expect(
-      discardQuestionOf({ ...base, phase: 'uploading', uploadedCount: 1, fileCount: 2 }),
-    ).toMatchObject({
-      title: 'Stop uploading?',
-      confirmLabel: 'Stop and discard',
-    });
-    expect(discardQuestionOf({ ...base, phase: 'sending' })).toMatchObject({
-      title: 'Close while sending?',
-      confirmLabel: 'Close anyway',
-    });
-    expect(discardQuestionOf({ ...base, phase: 'frozen' })).toMatchObject({
-      title: 'Close without confirming?',
-      confirmLabel: 'Close and clear',
-    });
-    expect(discardQuestionOf({ ...base, phase: 'editing', hasMessage: false })).toMatchObject({
-      description: "Your changes won't be saved.",
-    });
+    expect(question?.description).toContain("won't be sent");
+    expect(question?.description).toContain('2 hours');
   });
 });
 

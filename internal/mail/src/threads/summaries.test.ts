@@ -166,33 +166,39 @@ describe('threadFromSummary', () => {
     });
   });
 
-  it('maps a summary with flags correctly', () => {
+  it('maps a starred, read summary to a one-message pending thread keyed by Message-ID', () => {
     const thread = threadFromSummary(summaryOf(), 'user@yozz.app');
     // No mailbox prefix: the same mail delivered to two of your addresses is one message.
-    expect(thread.id).toBe('mid/<msg-1@example.com>');
-    expect(thread.mailboxes).toEqual(['user@yozz.app']);
-    expect(thread.subject).toBe('Important update');
-    expect(thread.isUnread).toBe(false);
-    expect(thread.isStarred).toBe(true);
-    expect(thread.isReplied).toBe(false);
-    expect(thread.folders).toEqual(['inbox']);
-    expect(thread.messages.length).toBe(1);
+    expect(thread).toMatchObject({
+      id: 'mid/<msg-1@example.com>',
+      mailboxes: ['user@yozz.app'],
+      subject: 'Important update',
+      isUnread: false,
+      isStarred: true,
+      isReplied: false,
+      folders: ['inbox'],
+    });
 
-    const message = thread.messages[0];
-    expect(message).toBeDefined();
-    if (!message) return;
-    expect(message.id).toBe('mid/<msg-1@example.com>');
-    expect(message.locations).toEqual([
-      { mailbox: 'user@yozz.app', folder: 'inbox', uidValidity: 1, uid: 101, rawSize: 1024 },
-    ]);
-    expect(message.fromName).toBe('Alice Smith');
-    expect(message.fromAddress).toBe('alice@example.com');
-    expect(message.bodyStatus).toBe('pending');
-    expect(message.rawSize).toBe(1024);
-    expect(message.messageId).toBe('<msg-1@example.com>');
-    expect(message.toAddress).toBe('user@yozz.app');
-    expect(message.at).toBe(Temporal.Instant.from('2026-08-23T09:00:00Z').epochMilliseconds);
-    expect(message.body).toEqual([]);
+    const [message, ...otherMessages] = thread.messages;
+    if (message === undefined) throw new Error('the summary produced no message');
+    expect(otherMessages).toEqual([]);
+    expect(message).toEqual({
+      id: 'mid/<msg-1@example.com>',
+      messageId: '<msg-1@example.com>',
+      locations: [
+        { mailbox: 'user@yozz.app', folder: 'inbox', uidValidity: 1, uid: 101, rawSize: 1024 },
+      ],
+      fromName: 'Alice Smith',
+      fromAddress: 'alice@example.com',
+      toAddress: 'user@yozz.app',
+      to: [{ address: 'user@yozz.app' }],
+      cc: [],
+      isStarred: true,
+      at: Temporal.Instant.from('2026-08-23T09:00:00Z').epochMilliseconds,
+      bodyStatus: 'pending',
+      rawSize: 1024,
+      body: [],
+    });
   });
 
   it('keeps To and Cc apart, as written, names and all', () => {

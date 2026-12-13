@@ -72,35 +72,42 @@ vi.mock('../vault/pairing', async importOriginal => {
 
 const unmounts: (() => Promise<void>)[] = [];
 
-const waitUntil = async (predicate: () => boolean, what: string) => {
-  for (let i = 0; i < 200; i++) {
-    if (predicate()) return;
-    await act(async () => {
-      await new Promise<void>(resolve => setTimeout(resolve, 10));
-    });
+const PINNED_NOW = Temporal.Instant.from('2026-12-12T12:00:00Z').epochMilliseconds;
+const PAIRING_LIFETIME_MS = 180_000;
+
+/**
+ * Waits for what an async handler leaves on screen. React's act environment is off while waiting,
+ * as Testing Library does, so commits that land between two checks are not reported as unwrapped.
+ */
+const eventually = async (assertion: () => void) => {
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', false);
+  try {
+    await vi.waitFor(assertion, { timeout: 2_000 });
+  } finally {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
   }
-  throw new Error(`Timed out waiting for ${what}`);
 };
+
+const bodyText = () => document.body.textContent ?? '';
 
 const mount = async (initialHash?: string) => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(<PairApprove initialHash={initialHash} />));
-  await waitUntil(
-    () =>
-      !document.body.textContent?.includes('Checking pairing request…') &&
-      (!document.body.textContent?.includes('Pairing code') ||
-        /[0-9A-Z]{4}-[0-9A-Z]{4}/.test(document.body.textContent ?? '')),
-    'PairApprove to finish checking liveness',
-  );
   unmounts.push(async () => {
     await act(async () => root.unmount());
     host.remove();
   });
+  await act(async () => root.render(<PairApprove initialHash={initialHash} />));
+  await eventually(() => {
+    expect(bodyText()).not.toContain('Checking pairing request…');
+    if (bodyText().includes('Pairing code')) expect(bodyText()).toMatch(/[0-9A-Z]{4}-[0-9A-Z]{4}/);
+  });
 };
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(PINNED_NOW);
   mocks.session = null;
   mocks.isResuming = false;
   mocks.locationHash = '';
@@ -109,6 +116,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const unmount of unmounts.splice(0)) await unmount();
+  vi.useRealTimers();
   vi.resetAllMocks();
 });
 
@@ -138,8 +146,8 @@ describe('PairApprove', () => {
       status: 'claimed',
       direction: 'from-new-device',
       devicePublicKey: publicKey,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
+      expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+      expiresInMs: PAIRING_LIFETIME_MS,
     });
     mocks.approveDevicePairing.mockResolvedValue({ outcome: 'approved' });
 
@@ -154,11 +162,11 @@ describe('PairApprove', () => {
       el => el.textContent === 'Approve',
     );
     if (approveBtn === undefined) throw new Error('expected Approve button');
-    await act(async () => {
-      approveBtn.click();
-      for (let i = 0; i < 8; i++) await Promise.resolve();
-    });
+    await act(async () => approveBtn.click());
 
+    await eventually(() =>
+      expect(bodyText()).toContain('Approved. The other browser takes it from here.'),
+    );
     expect(mocks.approveDevicePairing).toHaveBeenCalledWith(
       expect.objectContaining({
         direction: 'from-new-device',
@@ -166,7 +174,6 @@ describe('PairApprove', () => {
         devicePublicKey: publicKey,
       }),
     );
-    expect(document.body.textContent).toContain('Approved. The other browser takes it from here.');
   });
 
   it('shows Back to logging in on an invalid link when logged out, and handles hashchange while mounted', async () => {
@@ -188,18 +195,15 @@ describe('PairApprove', () => {
       status: 'claimed',
       direction: 'from-new-device',
       devicePublicKey: publicKey,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
+      expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+      expiresInMs: PAIRING_LIFETIME_MS,
     });
 
     window.history.replaceState(null, '', `/pair/approve#${VALID_ID}.${publicKey}`);
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
-    await waitUntil(
-      () => document.body.textContent?.includes('Approve another browser') === true,
-      'PairApprove to reload after hashchange',
-    );
+    await eventually(() => expect(bodyText()).toContain('Approve another browser'));
 
     expect(window.location.hash).toBe('');
     expect(mocks.getPairingStatus).toHaveBeenCalledWith(VALID_ID);

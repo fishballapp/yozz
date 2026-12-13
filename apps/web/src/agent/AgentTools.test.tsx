@@ -32,6 +32,7 @@ const withModelContext = (registerTool: (...args: unknown[]) => Promise<undefine
 
 afterEach(() => {
   Reflect.deleteProperty(document, 'modelContext');
+  vi.restoreAllMocks();
 });
 
 const mount = async () => {
@@ -63,17 +64,23 @@ describe('AgentTools', () => {
     expect(signal.aborted).toBe(true);
   });
 
-  it('mounts silently where there is no modelContext, and warns on a refused tool', async () => {
-    const unmountQuiet = await mount();
-    await unmountQuiet();
-
+  it('stays quiet where there is no modelContext', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const unmount = await mount();
+    await unmount();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns about a refused tool, naming why', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const refusal = new DOMException('duplicate', 'InvalidStateError');
     withModelContext(async () => {
-      throw new DOMException('duplicate', 'InvalidStateError');
+      throw refusal;
     });
     const unmount = await mount();
-    expect(warn).toHaveBeenCalledTimes(6);
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith('WebMCP tool did not register', refusal),
+    );
     await unmount();
-    warn.mockRestore();
   });
 });

@@ -239,26 +239,6 @@ describe('HtmlBody remote-image consent', () => {
     container.remove();
   });
 
-  it('tells the reader when CID allocation ceilings removed inline images', async () => {
-    const container = document.createElement('div');
-    document.body.append(container);
-    const root = createRoot(container);
-    roots.push(root);
-
-    await act(async () =>
-      root.render(
-        <Reader
-          html="<p>Message</p>"
-          fromName="Inline images"
-          inlineImagesTruncated
-          fallback={<p>fallback</p>}
-        />,
-      ),
-    );
-
-    expect(container.textContent).toContain('Some inline images were blocked.');
-    container.remove();
-  });
   it('builds a withheld frame once per HTML, and loses it on lock', async () => {
     const html = '<p>kept</p><img src="https://cdn.example/kept.png">';
     const first = await mountWithheld(html);

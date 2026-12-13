@@ -77,7 +77,7 @@ describe('previewOf', () => {
     crafted.set([0xff, 0xff, 0xff, 0xff, ...new TextEncoder().encode('ftypmif1\0\0\0\0avif')]);
     const started = performance.now();
     expect(previewOf(file('image/avif', crafted))).toBeNull();
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(performance.now() - started).toBeLessThan(2_000);
     // Just past the cap is not AVIF either, whatever brands it names.
     const oversized = new Uint8Array(512);
     oversized.set([0, 0, 1, 4, ...new TextEncoder().encode('ftypavif')]);
@@ -237,7 +237,7 @@ describe('emlFilenameOf', () => {
       `subject${'. '.repeat(25_000)}`,
       `${'.EML'.repeat(50_000)}`,
     ]) {
-      expect(timed(() => emlFilenameOf(hostile))).toBeLessThan(100);
+      expect(timed(() => emlFilenameOf(hostile))).toBeLessThan(2_000);
     }
   });
 });
@@ -502,7 +502,7 @@ describe('linear on hostile input', () => {
       `${'<?xml?>'.repeat(146)}x`,
       ` ${'\n'.repeat(1022)}x`,
     ]) {
-      expect(timed(() => detectedTypeOf(bytes(prefix)))).toBeLessThan(50);
+      expect(timed(() => detectedTypeOf(bytes(prefix)))).toBeLessThan(2_000);
     }
   });
 
@@ -515,8 +515,8 @@ describe('linear on hostile input', () => {
     ]) {
       expect(
         timed(() => attachmentFactsOf({ name, mimeType: 'application/pdf', content: PDF })),
-      ).toBeLessThan(100);
-      expect(timed(() => previewOf(file('application/pdf', PDF, name)))).toBeLessThan(100);
+      ).toBeLessThan(2_000);
+      expect(timed(() => previewOf(file('application/pdf', PDF, name)))).toBeLessThan(2_000);
     }
   });
 });

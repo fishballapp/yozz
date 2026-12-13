@@ -793,7 +793,7 @@ describe('IMAP Client transcripts and state machine', () => {
     expect(b64).toBe('AOeUqOaItwBww6Rzc3fDtnJk');
   });
 
-  it('parses a 5 MiB literal delivered in 4 KiB chunks without O(n^2) rescan', async () => {
+  it('reassembles a 5 MiB literal delivered in 4 KiB chunks into one FETCH body', async () => {
     const pair = createTestDuplexPair();
     const client = createImapClient(pair.client);
 

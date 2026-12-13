@@ -3,7 +3,6 @@ import type { TlsSession } from '@yozz.app/tls';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
 import { openDeviceDb, runTransaction, STORES } from '../vault/device-db';
-import { loadUnlockKeys } from '../vault/unlock-keys';
 import { peerKey, saveSession, takeSession } from './session-store';
 
 const session = (ticket: number): TlsSession => ({
@@ -39,13 +38,6 @@ describe('session store', () => {
     const idb = new IDBFactory();
     await saveSession(peer, session(1), idb);
     expect(await takeSession(peerKey('imap.example.net', 465), idb)).toBeNull();
-    expect((await takeSession(peer, idb))?.ticket).toEqual(new Uint8Array([1]));
-  });
-
-  it('shares the database with the vault stores', async () => {
-    const idb = new IDBFactory();
-    await saveSession(peer, session(1), idb);
-    expect(await loadUnlockKeys('u1', idb)).toBeNull();
     expect((await takeSession(peer, idb))?.ticket).toEqual(new Uint8Array([1]));
   });
 

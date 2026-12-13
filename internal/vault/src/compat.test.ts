@@ -54,9 +54,7 @@ describe('what an earlier build sealed still opens', () => {
     expect(
       await openCliLogin(keys.tokenKey, { state: fixture.state, sealedLogin: fixture.sealedLogin }),
     ).toEqual(fixture.login);
-    expect(await pairingCode(fixture.cliPublicKey)).toMatch(
-      /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/,
-    );
+    expect(await pairingCode(fixture.cliPublicKey)).toBe('NETA-E10V');
   });
 });
 

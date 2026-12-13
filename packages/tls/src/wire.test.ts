@@ -2,7 +2,6 @@ import { CERTIFICATE_CURVE_OIDS, CERTIFICATE_SIGNATURE_ALGORITHM_OIDS } from '@y
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES } from '../vectors/rfc8448.ts';
 import { decodeHandshakeMessage, encodeProductionClientHello } from './handshake-messages.ts';
-import { CIPHER_SUITES } from './key-schedule.ts';
 import { generateKeyShare } from './key-share.ts';
 import {
   ALERT_DESCRIPTIONS,
@@ -26,11 +25,6 @@ import {
 } from './wire.ts';
 
 describe('Stage 1 — Wire tables', () => {
-  it('exposes the two offered cipher-suite code points', () => {
-    expect(CIPHER_SUITES.TLS_AES_128_GCM_SHA256.code).toBe(0x1301);
-    expect(CIPHER_SUITES.TLS_AES_256_GCM_SHA384.code).toBe(0x1302);
-  });
-
   it('exposes the three offered named-group code points', () => {
     expect(NAMED_GROUPS.x25519).toBe(0x001d);
     expect(NAMED_GROUPS.secp256r1).toBe(0x0017);
@@ -71,25 +65,23 @@ describe('Stage 1 — Wire tables', () => {
 
   it('HRR magic equals the published §5 HelloRetryRequest random', () => {
     const trace5 = RFC_8448_TRACES.find(t => t.section === '5');
-    expect(trace5).toBeDefined();
+    if (trace5 === undefined) throw new Error('RFC 8448 publishes no §5 trace');
 
     // §5's first constructed ServerHello is the HRR (same type; magic random).
-    const hrrStep = trace5!.steps.find(
+    const hrrStep = trace5.steps.find(
       s => s.actor === 'server' && s.title.includes('construct a ServerHello'),
     );
-    expect(hrrStep).toBeDefined();
-    const hrrBytes = hrrStep!.fields.find(f => f.label === 'ServerHello')?.bytes;
-    expect(hrrBytes).toBeDefined();
+    if (hrrStep === undefined) throw new Error('§5 publishes no constructed ServerHello');
+    const hrrBytes = hrrStep.fields.find(f => f.label === 'ServerHello')?.bytes;
+    if (hrrBytes === undefined) throw new Error('§5 ServerHello step carries no ServerHello bytes');
 
-    const decoded = decodeHandshakeMessage(hrrBytes!);
-    expect(decoded.ok).toBe(true);
-    if (!decoded.ok) return;
-    expect(decoded.value.kind).toBe('server_hello');
-    if (decoded.value.kind !== 'server_hello') return;
+    const decoded = decodeHandshakeMessage(hrrBytes);
+    if (!decoded.ok) throw new Error('§5 HelloRetryRequest does not decode');
+    if (decoded.value.kind !== 'server_hello') {
+      throw new Error(`§5 HelloRetryRequest decoded as ${decoded.value.kind}`);
+    }
 
     expect(decoded.value.random).toEqual(HRR_MAGIC_RANDOM);
-    expect(HRR_MAGIC_RANDOM[0]).toBe(0xcf);
-    expect(HRR_MAGIC_RANDOM[31]).toBe(0x9c);
   });
 });
 

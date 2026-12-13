@@ -8,7 +8,6 @@ import type { AccountVaultApi, PairingApiClient, VaultApiClient } from './api';
 import {
   approveDevicePairing,
   completeDevicePairing,
-  formatCountdown,
   loginPairApproveHash,
   pairApproveLinkUrl,
   pairLinkUrl,
@@ -77,106 +76,97 @@ describe('pairing URL builders and fragment parsers', () => {
     });
     expect(parseLoginPairApproveHash('#other=foo')).toBeNull();
   });
-
-  it('formats countdowns as m:ss', () => {
-    expect(formatCountdown(180_000)).toBe('3:00');
-    expect(formatCountdown(61_001)).toBe('1:02');
-    expect(formatCountdown(5_000)).toBe('0:05');
-    expect(formatCountdown(0)).toBe('0:00');
-    expect(formatCountdown(-500)).toBe('0:00');
-  });
 });
 
 describe('approveDevicePairing + completeDevicePairing', () => {
-  it.each<PairingDirection>(['from-unlocked', 'from-new-device'])(
-    'round-trips %s into a fresh non-extractable local key and awaits IDB persistence',
-    async direction => {
-      const idbFactory = new IDBFactory();
-      const approver = await makeApproverSession('passkey', 1_700_000_005_000, 3);
-      const keyPair = await generatePairingKeyPair();
-      expect(keyPair.privateKey.extractable).toBe(false);
+  it('round-trips into a fresh non-extractable local key and awaits IDB persistence', async () => {
+    // Direction is HKDF domain separation owned by zk-vault (device-pairing.test.ts); one suffices here.
+    const direction: PairingDirection = 'from-unlocked';
+    const idbFactory = new IDBFactory();
+    const approver = await makeApproverSession('passkey', 1_700_000_005_000, 3);
+    const keyPair = await generatePairingKeyPair();
+    expect(keyPair.privateKey.extractable).toBe(false);
 
-      let capturedApproval: ApprovePairingRequest | null = null;
-      const getUnlockStatus = vi.fn();
-      const accountApi = {
-        approvePairing: vi.fn(async (input: ApprovePairingRequest) => {
-          capturedApproval = input;
-        }),
-        getUnlockStatus,
-      } as unknown as AccountVaultApi;
-      const api: VaultApiClient = { forAccount: () => accountApi };
+    let capturedApproval: ApprovePairingRequest | null = null;
+    const getUnlockStatus = vi.fn();
+    const accountApi = {
+      approvePairing: vi.fn(async (input: ApprovePairingRequest) => {
+        capturedApproval = input;
+      }),
+      getUnlockStatus,
+    } as unknown as AccountVaultApi;
+    const api: VaultApiClient = { forAccount: () => accountApi };
 
-      const approved = await approveDevicePairing({
-        session: approver,
+    const approved = await approveDevicePairing({
+      session: approver,
+      direction,
+      pairingId: VALID_ID,
+      devicePublicKey: keyPair.publicKey,
+      isCurrent: () => true,
+      api,
+    });
+    expect(approved).toEqual({ outcome: 'approved' });
+    if (capturedApproval === null) throw new Error('expected approval request');
+    const approvalRequest: ApprovePairingRequest = capturedApproval;
+    expect(approvalRequest.vaultMode).toBe('passkey');
+    expect(approvalRequest.vaultCreatedAt).toBe(approver.vaultCreatedAt);
+    expect(approvalRequest.vaultUnlockVersion).toBe(3);
+
+    const pairingClient: PairingApiClient = {
+      createAnonymousPairing: vi.fn(),
+      claimPairing: vi.fn(),
+      pollPairing: vi.fn(),
+      redeemPairing: vi.fn(async () => ({
+        userId: approver.userId,
+        email: approver.email,
         direction,
-        pairingId: VALID_ID,
-        devicePublicKey: keyPair.publicKey,
-        isCurrent: () => true,
-        api,
-      });
-      expect(approved).toEqual({ outcome: 'approved' });
-      if (capturedApproval === null) throw new Error('expected approval request');
-      const approvalRequest: ApprovePairingRequest = capturedApproval;
-      expect(approvalRequest.vaultMode).toBe('passkey');
-      expect(approvalRequest.vaultCreatedAt).toBe(approver.vaultCreatedAt);
-      expect(approvalRequest.vaultUnlockVersion).toBe(3);
+        mode: 'passkey' as const,
+        vaultCreatedAt: approver.vaultCreatedAt,
+        vaultUpdatedAt: approver.vaultCreatedAt,
+        unlockVersion: 3,
+        ephemeralPublicKey: approvalRequest.ephemeralPublicKey,
+        wrappedDek: approvalRequest.wrappedDek,
+      })),
+    };
 
-      const pairingClient: PairingApiClient = {
-        createAnonymousPairing: vi.fn(),
-        claimPairing: vi.fn(),
-        pollPairing: vi.fn(),
-        redeemPairing: vi.fn(async () => ({
-          userId: approver.userId,
-          email: approver.email,
-          direction,
-          mode: 'passkey' as const,
-          vaultCreatedAt: approver.vaultCreatedAt,
-          vaultUpdatedAt: approver.vaultCreatedAt,
-          unlockVersion: 3,
-          ephemeralPublicKey: approvalRequest.ephemeralPublicKey,
-          wrappedDek: approvalRequest.wrappedDek,
-        })),
-      };
+    const paired = await completeDevicePairing({
+      pairingId: VALID_ID,
+      pollToken: VALID_POLL,
+      keyPair,
+      pairingClient,
+      api,
+      idbFactory,
+    });
+    if (paired === null) throw new Error('expected paired session');
 
-      const paired = await completeDevicePairing({
-        pairingId: VALID_ID,
-        pollToken: VALID_POLL,
-        keyPair,
-        pairingClient,
-        api,
-        idbFactory,
-      });
-      if (paired === null) throw new Error('expected paired session');
+    // Fresh local non-extractable key independent of the transfer ciphertext.
+    expect(paired.encKey.extractable).toBe(false);
+    expect(paired.wrappedDek).not.toBe(approvalRequest.wrappedDek);
+    expect(paired.vaultCreatedAt).toBe(approver.vaultCreatedAt);
+    expect(paired.unlockVersion).toBe(3);
+    // Stamp came directly from the guarded redemption response — zero racy `getUnlockStatus()` calls.
+    expect(getUnlockStatus).not.toHaveBeenCalled();
 
-      // Fresh local non-extractable key independent of the transfer ciphertext.
-      expect(paired.encKey.extractable).toBe(false);
-      expect(paired.wrappedDek).not.toBe(approvalRequest.wrappedDek);
-      expect(paired.vaultCreatedAt).toBe(approver.vaultCreatedAt);
-      expect(paired.unlockVersion).toBe(3);
-      // Stamp came directly from the guarded redemption response — zero racy `getUnlockStatus()` calls.
-      expect(getUnlockStatus).not.toHaveBeenCalled();
+    // Keys are already persisted in IndexedDB with the v2 stamp before `completeDevicePairing` resolves.
+    const persisted = await loadUnlockKeys(approver.userId, idbFactory);
+    expect(persisted?.stamp).toBe(`passkey:v2:${approver.vaultCreatedAt}:3`);
+    expect(persisted?.wrappedDek).toBe(paired.wrappedDek);
 
-      // Keys are already persisted in IndexedDB with the v2 stamp before `completeDevicePairing` resolves.
-      const persisted = await loadUnlockKeys(approver.userId, idbFactory);
-      expect(persisted?.stamp).toBe(`passkey:v2:${approver.vaultCreatedAt}:3`);
-      expect(persisted?.wrappedDek).toBe(paired.wrappedDek);
-
-      // The paired vault decrypts records encrypted by the approver.
-      const sealed = await approver.vault.encryptRecord({
-        type: 'account',
-        naturalKey: 'imap.example.com',
-        revision: 1,
-        plaintext: 'paired-secret',
-      });
-      const opened = await paired.vault.decryptRecord({
-        type: 'account',
-        naturalKey: 'imap.example.com',
-        ciphertext: sealed.ciphertext,
-      });
-      expect(opened.plaintext).toBe('paired-secret');
-      paired.store.close();
-    },
-  );
+    // The paired vault decrypts records encrypted by the approver.
+    const sealed = await approver.vault.encryptRecord({
+      type: 'account',
+      naturalKey: 'imap.example.com',
+      revision: 1,
+      plaintext: 'paired-secret',
+    });
+    const opened = await paired.vault.decryptRecord({
+      type: 'account',
+      naturalKey: 'imap.example.com',
+      ciphertext: sealed.ciphertext,
+    });
+    expect(opened.plaintext).toBe('paired-secret');
+    paired.store.close();
+  });
 
   it('persists the password stamp directly from guarded redemption without calling getUnlockStatus', async () => {
     const idbFactory = new IDBFactory();

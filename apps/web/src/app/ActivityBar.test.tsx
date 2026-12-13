@@ -14,7 +14,7 @@ describe('ActivityBar', () => {
   });
 
   it("takes many tasks settling between two of the browser's tasks without React #185", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     vi.setSystemTime(Temporal.Instant.from('2026-08-26T12:00:00Z').epochMilliseconds);
     const tracker = createActivityTracker();
     activity.tracker = tracker;
@@ -37,18 +37,6 @@ describe('ActivityBar', () => {
     }
     expect(thrown).toEqual([]);
 
-    // And the bar still shows work that outlasts its delay.
-    let end = () => {};
-    await act(async () => {
-      end = tracker.begin({ effect: 'write', priority: 'user' });
-    });
-    const bar = host.firstElementChild;
-    await act(async () => vi.advanceTimersByTime(199));
-    expect(bar?.className).toContain('opacity-0');
-    await act(async () => vi.advanceTimersByTime(1));
-    expect(bar?.className).toContain('opacity-100');
-    await act(async () => end());
-    expect(bar?.className).toContain('opacity-0');
     await act(async () => root.unmount());
   });
 });

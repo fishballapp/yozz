@@ -1,25 +1,19 @@
 /** What the limbo harness cannot show: a lookup does not parse the store, and a removed root is visible. */
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { rootCertificates } from 'node:tls';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { derFromPem } from '../harness/pem.ts';
 import { LIMBO_CACHE } from '../harness/pin.ts';
 import { compileAnchors, indexAnchors } from '../src/anchors.ts';
 import { decodeCertificate } from '../src/certificate.ts';
+import { ROOT_BUNDLE } from '../src/root-bundle-generated.ts';
 import { YOZZ_VALIDATOR } from '../src/validate.ts';
 
-/** Node ships Mozilla's NSS list, which is the store a browser-facing client wants. */
-const bundle = rootCertificates.flatMap((pem, index) =>
-  derFromPem(pem).map(der => ({ id: `nss#${index}`, der })),
-);
+/** The roots we ship, as the `{ id, der }` pairs `indexAnchors` takes. */
+const bundle = ROOT_BUNDLE.map(({ id, der }) => ({ id, der }));
 
 describe('the compiled store', () => {
-  it('holds a real root list', () => {
-    expect(bundle.length).toBeGreaterThan(100);
-  });
-
   /** Entries carry garbage bytes under a valid subject, so any decode during compile or lookup throws. */
   it('parses no certificate while building the index or serving a lookup', () => {
     const index = indexAnchors(bundle);

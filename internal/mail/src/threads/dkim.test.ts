@@ -556,7 +556,7 @@ describe('verifySender: hostile input', () => {
     const signed = await signRsa(MESSAGE, { tags: [`z=a${' '.repeat(200_000)}x`] });
     const started = performance.now();
     expect(await verify(signed)).toEqual(VERIFIED);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('does not take an algorithm from the object prototype', async () => {

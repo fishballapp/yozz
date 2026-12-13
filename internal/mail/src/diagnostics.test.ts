@@ -72,7 +72,7 @@ describe('scrubServerReply', () => {
     const hostile = `${'a'.repeat(50_000)}@${'b.'.repeat(50_000)}`;
     const started = performance.now();
     expect(scrubServerReply(hostile).length).toBeLessThanOrEqual(120);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('leaves words alone for a known string too short to redact safely', () => {

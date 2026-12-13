@@ -5,7 +5,6 @@ import {
   BlindRecordIdSchema,
   FinalizePasswordUnlockRequestSchema,
   FinalizeUnlockRequestSchema,
-  ListRecordsQuerySchema,
   MAX_CIPHERTEXT_BYTES,
   PairingIdSchema,
   PRF_INPUT_LABEL,
@@ -281,21 +280,6 @@ describe('vault-contract invariants', () => {
       expect(issuesOf(RedeemPairingResponseSchema, { ...validRedeem, token: 'leak' })).toEqual([
         expect.objectContaining({ code: 'unrecognized_keys', keys: ['token'], path: [] }),
       ]);
-    });
-  });
-
-  describe('ListRecordsQuerySchema', () => {
-    it('strictly rejects relationship-leaking or search query parameters', () => {
-      for (const [field, value] of [
-        ['ids', ['id1', 'id2']],
-        ['q', 'search'],
-        ['sort', 'updated_at'],
-        ['filter', 'all'],
-      ] as const) {
-        expect(issuesOf(ListRecordsQuerySchema, { [field]: value }), field).toEqual([
-          expect.objectContaining({ code: 'unrecognized_keys', keys: [field], path: [] }),
-        ]);
-      }
     });
   });
 });

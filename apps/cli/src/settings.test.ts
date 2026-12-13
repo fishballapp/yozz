@@ -122,12 +122,12 @@ layer(NodeServices.layer)(it => {
         }),
     );
 
-    it.effect.each([['../..'], [''], ['a/b'], ['.']] as const)(
-      'refuses the user id %j, which would name a directory outside yozz/',
-      ([userId]) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
+    it.effect('refuses a user id that would name a directory outside yozz/', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        for (const userId of ['../..', '', 'a/b', '.']) {
+          const label = `user id ${JSON.stringify(userId)}`;
           const world = yield* makeWorld();
           const homes = yield* makeHomes;
           const bystander = path.join(homes.XDG_STATE_HOME, 'keep');
@@ -141,11 +141,14 @@ layer(NodeServices.layer)(it => {
             env: { YOZZ_CLI_KEY: JSON.stringify({ ...world.credentials, userId }) },
           });
 
-          assert.isTrue(Exit.isFailure(exit));
-          expect(failureOf(stderr)).toMatchObject({ code: 'UsageError' });
-          assert.isTrue(yield* fs.exists(bystander));
-          assert.lengthOf(world.calls, 0);
-        }),
+          assert.isTrue(Exit.isFailure(exit), label);
+          expect(failureOf(stderr), label).toMatchObject({
+            code: 'UsageError',
+          });
+          assert.isTrue(yield* fs.exists(bystander), label);
+          assert.lengthOf(world.calls, 0, label);
+        }
+      }),
     );
 
     it.effect('a YOZZ_CLI_KEY that is not credentials fails without echoing it', () =>

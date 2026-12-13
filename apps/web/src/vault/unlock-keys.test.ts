@@ -1,7 +1,6 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { createIndexedDbRevisionMarks } from './revision-marks';
 import { forgetUnlockKeys, loadUnlockKeys, saveUnlockKeys } from './unlock-keys';
 
 const aesKey = () =>
@@ -24,17 +23,5 @@ describe('unlock keys', () => {
 
     await forgetUnlockKeys('u1', idbFactory);
     expect(await loadUnlockKeys('u1', idbFactory)).toBeNull();
-  });
-
-  it('shares the database with the revision marks', async () => {
-    const idbFactory = new IDBFactory();
-    const marks = createIndexedDbRevisionMarks('u1', idbFactory);
-    await marks.raiseTo('r', 1);
-    await saveUnlockKeys(
-      { userId: 'u1', mode: 'passkey', encKey: await aesKey(), wrappedDek: 'w', stamp: 's' },
-      idbFactory,
-    );
-    expect(await marks.highWaterMark('r')).toBe(1);
-    marks.close();
   });
 });

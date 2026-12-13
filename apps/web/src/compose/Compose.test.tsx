@@ -160,7 +160,7 @@ describe('a send on the open draft', () => {
 
   it('offers nothing while it runs', async () => {
     expect(await offered('sending')).toEqual([]);
-    expect(alerts()).toEqual(['Sending — this draft is frozen until it finishes.']);
+    expect(alerts()).toEqual(['Sending. This draft is frozen until it finishes.']);
   });
 
   it('asks about a send nobody saw the answer to', async () => {

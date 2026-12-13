@@ -988,8 +988,9 @@ layer(NodeServices.layer)(it => {
               /Content-Disposition: attachment; filename="Prize\.eml"\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+?)\r\n\r\n--/.exec(
                 wire,
               );
-            expect(match?.[1]).toBeDefined();
-            const decoded = Uint8Array.fromBase64((match?.[1] ?? '').replace(/\s+/g, ''));
+            const encoded = match?.[1];
+            if (encoded === undefined) throw new Error('no base64 attachment part in the message');
+            const decoded = Uint8Array.fromBase64(encoded.replace(/\s+/g, ''));
             expect(decoded).toEqual(exact);
           }),
       );

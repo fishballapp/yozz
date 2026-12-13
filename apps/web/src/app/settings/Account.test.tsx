@@ -181,6 +181,10 @@ vi.mock('../../ui/ConfirmDialog', async () => {
 });
 
 const unmounts: (() => Promise<void>)[] = [];
+const realSetTimeout = globalThis.setTimeout;
+
+const PINNED_NOW = Temporal.Instant.from('2026-12-12T12:00:00Z').epochMilliseconds;
+const PAIRING_LIFETIME_MS = 180_000;
 
 let rerender = async () => {};
 
@@ -188,12 +192,12 @@ const mount = async (notice?: 'changed') => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  rerender = () => act(async () => root.render(<Account notice={notice} />));
-  await rerender();
   unmounts.push(async () => {
     await act(async () => root.unmount());
     host.remove();
   });
+  rerender = () => act(async () => root.render(<Account notice={notice} />));
+  await rerender();
 };
 
 /** The last match: a dialog's own button comes after the trigger that opened it. */
@@ -202,14 +206,43 @@ const button = (label: string) =>
     candidate => candidate.textContent === label,
   );
 
-/** Drains microtasks inside the act scope so a rejected check and its render land before reads. */
+/**
+ * Waits for what an async handler leaves on screen. React's act environment is off while waiting,
+ * as Testing Library does, so commits that land between two checks are not reported as unwrapped.
+ */
+const eventually = async (assertion: () => void) => {
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', false);
+  try {
+    await vi.waitFor(assertion, { timeout: 2_000 });
+  } finally {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
+  }
+};
+
+/**
+ * Waits while fake timers are installed without advancing them (`vi.waitFor` and `vi.waitUntil`
+ * both call `vi.advanceTimersByTime` on every tick).
+ */
+const waitForRender = async (isDone: () => boolean, what: string) => {
+  const deadline = performance.now() + 2_000;
+  let turn = 0;
+  while (!isDone()) {
+    if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+    await act(async () => {
+      if (turn < 4) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } else {
+        await new Promise<void>(resolve => realSetTimeout(resolve, 5));
+      }
+    });
+    turn += 1;
+  }
+};
+
 const click = async (label: string) => {
   const found = button(label);
   if (found === undefined) throw new Error(`no "${label}" button`);
-  await act(async () => {
-    found.click();
-    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-  });
+  await act(async () => found.click());
 };
 
 /** Types into the delete question's field. */
@@ -262,7 +295,7 @@ describe('Account', () => {
       vi.mocked(addPasskeyToSession).mockRejectedValueOnce('not fresh');
       await mount();
       await click('Add passkey');
-      expect(document.body.textContent).toContain('Confirm it’s you');
+      await eventually(() => expect(document.body.textContent).toContain('Confirm it’s you'));
 
       await replaceSession();
       expect(document.body.textContent).not.toContain('Confirm it’s you');
@@ -279,7 +312,7 @@ describe('Account', () => {
         vi.mocked(addPasskeyToSession).mockRejectedValueOnce('not fresh');
         await mount();
         await click('Add passkey');
-        expect(document.body.textContent).toContain('Confirm it’s you');
+        await eventually(() => expect(document.body.textContent).toContain('Confirm it’s you'));
         expect(button('Confirm with your passkey')).toBeUndefined();
         expect(document.body.textContent).toContain(
           "This browser cannot use a passkey to confirm it's you.",
@@ -294,26 +327,31 @@ describe('Account', () => {
   });
 
   describe('other devices', () => {
-    it('shows Link a device on both password and passkey accounts', async () => {
+    it('lets a password account start a pairing slot from Link a device', async () => {
       mocks.session = sessionOf('user-alice', 'alice@example.com', 'password');
-      await mount();
-      expect(document.body.textContent).toContain('Other devices');
-      expect(button('Link a device')).toBeDefined();
+      mocks.createPairing.mockResolvedValueOnce({
+        pairingId: `${'D'.repeat(42)}A`,
+        expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+        expiresInMs: PAIRING_LIFETIME_MS,
+      });
 
-      mocks.session = sessionOf('user-alice', 'alice@example.com', 'passkey');
-      await rerender();
-      expect(document.body.textContent).toContain('Other devices');
-      expect(button('Link a device')).toBeDefined();
+      await mount();
+      await click('Link a device');
+      await eventually(() => expect(button('Copy link')).toBeDefined());
+      expect(mocks.createPairing).toHaveBeenCalledTimes(1);
     });
 
     it('starts a fresh code instead of 404ing on the old session slot if Approve hits SESSION_NOT_FRESH', async () => {
       const originalPk = globalThis.PublicKeyCredential;
-      const realSetTimeout = globalThis.setTimeout;
       Object.defineProperty(globalThis, 'PublicKeyCredential', {
         value: class {},
         configurable: true,
       });
-      vi.useFakeTimers();
+      // What the pairing poll reads; `setImmediate` stays real so React and the mocks can settle.
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      });
+      vi.setSystemTime(PINNED_NOW);
       try {
         const firstId = `${'A'.repeat(42)}A`;
         const freshId = `${'B'.repeat(42)}A`;
@@ -322,47 +360,52 @@ describe('Account', () => {
         mocks.createPairing
           .mockResolvedValueOnce({
             pairingId: firstId,
-            expiresAt: Date.now() + 180_000,
-            expiresInMs: 180_000,
+            expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+            expiresInMs: PAIRING_LIFETIME_MS,
           })
           .mockResolvedValueOnce({
             pairingId: freshId,
-            expiresAt: Date.now() + 180_000,
-            expiresInMs: 180_000,
+            expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+            expiresInMs: PAIRING_LIFETIME_MS,
           });
         mocks.getPairingStatus.mockResolvedValueOnce({
           status: 'claimed',
           direction: 'from-unlocked',
           devicePublicKey: peerPub,
-          expiresAt: Date.now() + 180_000,
-          expiresInMs: 180_000,
+          expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+          expiresInMs: PAIRING_LIFETIME_MS,
         });
         mocks.approveDevicePairing.mockRejectedValueOnce('not fresh');
 
         await mount();
         await click('Link a device');
+        await waitForRender(() => button('Copy link') !== undefined, 'initial pairing link');
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1_500);
         });
-        for (let i = 0; i < 200; i++) {
-          const approveBtn = button('Approve');
-          if (approveBtn !== undefined && !approveBtn.disabled) break;
-          await act(async () => {
-            await new Promise<void>(resolve => realSetTimeout(resolve, 10));
-          });
-        }
-        expect(document.body.textContent).toContain('Approve another browser');
-        expect(button('Approve')?.disabled).toBe(false);
+        await waitForRender(
+          () =>
+            document.body.textContent?.includes('Approve another browser') === true &&
+            button('Approve')?.disabled === false,
+          'claimed approval state',
+        );
 
         // Approving hits SESSION_NOT_FRESH -> Confirm it’s you opens -> confirming starts a fresh code!
         await click('Approve');
-        expect(document.body.textContent).toContain('Confirm it’s you');
+        await waitForRender(
+          () => document.body.textContent?.includes('Confirm it’s you') === true,
+          'fresh sign-in prompt',
+        );
         await click('Confirm with your passkey');
-        await act(async () => {
-          for (let i = 0; i < 8; i++) await Promise.resolve();
-        });
+        await waitForRender(
+          () =>
+            mocks.createPairing.mock.calls.length === 2 &&
+            document.body.textContent?.includes('Copy link') === true,
+          'fresh pairing code',
+        );
 
         expect(mocks.approveDevicePairing).toHaveBeenCalledTimes(1);
+        expect(mocks.getPairingStatus).toHaveBeenCalledTimes(1);
         expect(mocks.createPairing).toHaveBeenCalledTimes(2);
         expect(document.body.textContent).toContain('Copy link');
       } finally {
@@ -418,7 +461,11 @@ describe('Account', () => {
         removeBtn.click();
       });
       await click('Remove passkey');
-      expect(mocks.setSession).toHaveBeenCalledWith(expect.objectContaining({ unlockVersion: 2 }));
+      await eventually(() =>
+        expect(mocks.setSession).toHaveBeenCalledWith(
+          expect.objectContaining({ unlockVersion: 2 }),
+        ),
+      );
     });
   });
 
@@ -459,10 +506,13 @@ describe('Account', () => {
       await click('Delete account');
       await typeConfirmation('DELETE');
       await click('Delete account');
+      await eventually(() => expect(mocks.lock).toHaveBeenCalledTimes(1));
       expect(mocks.navigate).not.toHaveBeenCalled();
 
       await act(async () => forgetting.resolve());
-      expect(mocks.navigate).toHaveBeenCalledWith({ to: '/login', search: { deleted: true } });
+      await eventually(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith({ to: '/login', search: { deleted: true } }),
+      );
     });
   });
 });

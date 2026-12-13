@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { derFromPem } from '../harness/pem.ts';
@@ -63,78 +64,139 @@ const spkiFromPem = (pem: string): Uint8Array =>
     Buffer.from(pem.replace(/-----(BEGIN|END) PUBLIC KEY-----/g, '').replace(/\s+/g, ''), 'base64'),
   );
 
+type FieldMismatch = {
+  readonly file: string;
+  readonly field: string;
+  readonly actual: unknown;
+  readonly expected: unknown;
+};
+
+/** Records a disagreement instead of throwing, so one run names every certificate and field that differs. */
+const compareField = (
+  mismatches: FieldMismatch[],
+  file: string,
+  field: string,
+  actual: unknown,
+  expected: unknown,
+): void => {
+  if (isDeepStrictEqual(actual, expected)) return;
+  mismatches.push({ file, field, actual, expected });
+};
+
 describe.skipIf(!hasOpenssl)('field-for-field against OpenSSL', () => {
-  it.each(corpus)('$file', ({ file, der }) => {
-    const certificate = decodeCertificate(der);
+  it('decodes every corpus certificate to the fields OpenSSL prints', () => {
+    const mismatches: FieldMismatch[] = [];
+    for (const { file, der } of corpus) {
+      const certificate = decodeCertificate(der);
+      const compare = (field: string, actual: unknown, expected: unknown): void =>
+        compareField(mismatches, file, field, actual, expected);
 
-    expect(`${certificate.version}`).toBe(
-      openssl(file, '-text').match(/Version: (\d)/)?.[1] ?? 'no version printed',
-    );
+      compare(
+        'version',
+        `${certificate.version}`,
+        openssl(file, '-text').match(/Version: (\d)/)?.[1] ?? 'no version printed',
+      );
 
-    // OpenSSL prints the serial as hex of the ENCODED integer, sign included.
-    const serialHex = openssl(file, '-serial').trim().replace('serial=', '');
-    expect(certificate.serialNumber).toBe(BigInt(`0x${serialHex}`));
+      // OpenSSL prints the serial as hex of the ENCODED integer, sign included.
+      const serialHex = openssl(file, '-serial').trim().replace('serial=', '');
+      compare('serialNumber', certificate.serialNumber, BigInt(`0x${serialHex}`));
 
-    // OpenSSL prints `Jan  1 00:00:00 2024 GMT`, which only `Date.parse` reads.
-    expect(certificate.notBefore.epochMilliseconds).toBe(
-      // biome-ignore lint/plugin/no-date: OpenSSL prints this date as 'Mon DD HH:MM:SS YYYY GMT', which Temporal cannot parse.
-      Date.parse(openssl(file, '-startdate').trim().replace('notBefore=', '')),
-    );
-    expect(certificate.notAfter.epochMilliseconds).toBe(
-      // biome-ignore lint/plugin/no-date: OpenSSL prints this date as 'Mon DD HH:MM:SS YYYY GMT', which Temporal cannot parse.
-      Date.parse(openssl(file, '-enddate').trim().replace('notAfter=', '')),
-    );
+      // OpenSSL prints `Jan  1 00:00:00 2024 GMT`, which only `Date.parse` reads.
+      compare(
+        'notBefore',
+        certificate.notBefore.epochMilliseconds,
+        // biome-ignore lint/plugin/no-date: OpenSSL prints this date as 'Mon DD HH:MM:SS YYYY GMT', which Temporal cannot parse.
+        Date.parse(openssl(file, '-startdate').trim().replace('notBefore=', '')),
+      );
+      compare(
+        'notAfter',
+        certificate.notAfter.epochMilliseconds,
+        // biome-ignore lint/plugin/no-date: OpenSSL prints this date as 'Mon DD HH:MM:SS YYYY GMT', which Temporal cannot parse.
+        Date.parse(openssl(file, '-enddate').trim().replace('notAfter=', '')),
+      );
 
-    expect(renderRfc2253(certificate.issuer)).toBe(
-      openssl(file, '-issuer', '-nameopt', 'RFC2253,oid,-esc_msb').trim().replace('issuer=', ''),
-    );
-    expect(renderRfc2253(certificate.subject)).toBe(
-      openssl(file, '-subject', '-nameopt', 'RFC2253,oid,-esc_msb').trim().replace('subject=', ''),
-    );
+      compare(
+        'issuer',
+        renderRfc2253(certificate.issuer),
+        openssl(file, '-issuer', '-nameopt', 'RFC2253,oid,-esc_msb').trim().replace('issuer=', ''),
+      );
+      compare(
+        'subject',
+        renderRfc2253(certificate.subject),
+        openssl(file, '-subject', '-nameopt', 'RFC2253,oid,-esc_msb')
+          .trim()
+          .replace('subject=', ''),
+      );
 
-    expect([...certificate.subjectPublicKeyInfo.der]).toEqual([
-      ...spkiFromPem(openssl(file, '-pubkey')),
-    ]);
-  });
-
-  it.each(corpus)('$file extensions', ({ file, der }) => {
-    const { extensions } = decodeCertificate(der);
-    const text = openssl(file, '-text');
-
-    const printed = (name: string): string | null => {
-      const match = text.match(new RegExp(`X509v3 ${name}:( critical)? *\\n((?: {16}.*\\n)+)`));
-      return match?.[2]?.trim() ?? null;
-    };
-    const isPrintedCritical = (name: string): boolean =>
-      new RegExp(`X509v3 ${name}: critical`).test(text);
-
-    const basicConstraints = printed('Basic Constraints');
-    expect(extensions.basicConstraints?.value.isCa ?? null).toBe(
-      basicConstraints === null ? null : basicConstraints.startsWith('CA:TRUE'),
-    );
-    const printedPathLength = basicConstraints?.match(/pathlen:(\d+)/)?.[1];
-    expect(extensions.basicConstraints?.value.maximumPathLength ?? null).toBe(
-      printedPathLength === undefined ? null : Number(printedPathLength),
-    );
-    if (extensions.basicConstraints !== null) {
-      expect(extensions.basicConstraints.isCritical).toBe(isPrintedCritical('Basic Constraints'));
+      compare(
+        'subjectPublicKeyInfo',
+        [...certificate.subjectPublicKeyInfo.der],
+        [...spkiFromPem(openssl(file, '-pubkey'))],
+      );
     }
+    expect(mismatches).toEqual([]);
+  }, 60_000);
 
-    // OpenSSL prints SANs as `DNS:a, DNS:b, IP Address:1.2.3.4`.
-    const printedDnsNames = (printed('Subject Alternative Name') ?? '')
-      .split(/,\s*/)
-      .flatMap(entry => (entry.startsWith('DNS:') ? [entry.slice(4)] : []));
-    expect(
-      (extensions.subjectAltName?.value ?? []).flatMap(name =>
-        name.kind === 'dns' ? [name.value] : [],
-      ),
-    ).toEqual(printedDnsNames);
+  it('decodes every corpus certificate to the extensions OpenSSL prints', () => {
+    const mismatches: FieldMismatch[] = [];
+    for (const { file, der } of corpus) {
+      const { extensions } = decodeCertificate(der);
+      const text = openssl(file, '-text');
+      const compare = (field: string, actual: unknown, expected: unknown): void =>
+        compareField(mismatches, file, field, actual, expected);
 
-    expect(extensions.subjectKeyIdentifier !== null).toBe(
-      printed('Subject Key Identifier') !== null,
-    );
-    expect(extensions.nameConstraints !== null).toBe(printed('Name Constraints') !== null);
-  });
+      const printed = (name: string): string | null => {
+        const match = text.match(new RegExp(`X509v3 ${name}:( critical)? *\\n((?: {16}.*\\n)+)`));
+        return match?.[2]?.trim() ?? null;
+      };
+      const isPrintedCritical = (name: string): boolean =>
+        new RegExp(`X509v3 ${name}: critical`).test(text);
+
+      const basicConstraints = printed('Basic Constraints');
+      compare(
+        'basicConstraints.isCa',
+        extensions.basicConstraints?.value.isCa ?? null,
+        basicConstraints === null ? null : basicConstraints.startsWith('CA:TRUE'),
+      );
+      const printedPathLength = basicConstraints?.match(/pathlen:(\d+)/)?.[1];
+      compare(
+        'basicConstraints.maximumPathLength',
+        extensions.basicConstraints?.value.maximumPathLength ?? null,
+        printedPathLength === undefined ? null : Number(printedPathLength),
+      );
+      if (extensions.basicConstraints !== null) {
+        compare(
+          'basicConstraints.isCritical',
+          extensions.basicConstraints.isCritical,
+          isPrintedCritical('Basic Constraints'),
+        );
+      }
+
+      // OpenSSL prints SANs as `DNS:a, DNS:b, IP Address:1.2.3.4`.
+      const printedDnsNames = (printed('Subject Alternative Name') ?? '')
+        .split(/,\s*/)
+        .flatMap(entry => (entry.startsWith('DNS:') ? [entry.slice(4)] : []));
+      compare(
+        'subjectAltName.dns',
+        (extensions.subjectAltName?.value ?? []).flatMap(name =>
+          name.kind === 'dns' ? [name.value] : [],
+        ),
+        printedDnsNames,
+      );
+
+      compare(
+        'subjectKeyIdentifier present',
+        extensions.subjectKeyIdentifier !== null,
+        printed('Subject Key Identifier') !== null,
+      );
+      compare(
+        'nameConstraints present',
+        extensions.nameConstraints !== null,
+        printed('Name Constraints') !== null,
+      );
+    }
+    expect(mismatches).toEqual([]);
+  }, 60_000);
 });
 
 /** Over-rejection is what no unit test can see. A certificate we reject must belong to a case limbo expects to fail. */

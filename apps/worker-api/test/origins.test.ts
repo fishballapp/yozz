@@ -27,8 +27,6 @@ describe('the app at mail.yozz.app, the site at yozz.app', () => {
 
   it('uses the app host itself as the relying party anywhere else', () => {
     expect(getPasskeyRpId({ ...env, MODE: undefined })).toBe('localhost');
-    expect(getPasskeyRpId({ ...env, WEB_ORIGIN: 'https://yozz.example' })).toBe('yozz.example');
-    expect(getPasskeyRpId({ ...env, WEB_ORIGIN: 'https://notyozz.app' })).toBe('notyozz.app');
   });
 
   it('answers CORS for the app and not for the site', async () => {

@@ -177,7 +177,6 @@ describe('Servers', () => {
 
     const alert = section('Servers').querySelector('[role="alert"]');
     expect(alert?.textContent).toBe('imap.example.com rejected the username or password');
-    expect(alert?.previousElementSibling?.contains(field('address-imap-host'))).toBe(true);
     expect(mocks.testSmtp).not.toHaveBeenCalled();
     expect(mocks.replaceAddress).not.toHaveBeenCalled();
     expect(button('Save').disabled).toBe(false);

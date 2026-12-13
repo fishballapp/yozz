@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { ConfirmDialog } from './ConfirmDialog';
 
 // @ts-expect-error React reads it off the global
@@ -43,14 +43,15 @@ const mountOpen = async (onConfirm: () => Promise<void>, isConfirmEnabled = true
 };
 
 /** The form around the field: its submit is what Enter in the field does. */
-const submitFromField = async () => {
+const submitFromField = async (onConfirm: Mock<() => Promise<void>>) => {
   const form = document.querySelector('input[aria-label="Current password"]')?.closest('form');
   if (form === null || form === undefined) throw new Error('no form around the field');
   await act(async () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    for (let turn = 0; turn < 10; turn += 1) {
-      await Promise.resolve();
-    }
+  });
+  // The dialog awaits the same promise first, so its close or its stay-open has landed by now.
+  await act(async () => {
+    await Promise.allSettled(onConfirm.mock.results.map(({ value }) => value));
   });
 };
 
@@ -59,7 +60,7 @@ describe('ConfirmDialog', () => {
     const onConfirm = vi.fn(async () => {});
     const { onOpenChange } = await mountOpen(onConfirm);
 
-    await submitFromField();
+    await submitFromField(onConfirm);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
@@ -70,7 +71,7 @@ describe('ConfirmDialog', () => {
     });
     const { onOpenChange } = await mountOpen(onConfirm);
 
-    await submitFromField();
+    await submitFromField(onConfirm);
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onOpenChange).not.toHaveBeenCalled();
   });
@@ -79,7 +80,7 @@ describe('ConfirmDialog', () => {
     const onConfirm = vi.fn(async () => {});
     await mountOpen(onConfirm, false);
 
-    await submitFromField();
+    await submitFromField(onConfirm);
     const confirm = [...document.querySelectorAll('button')].find(
       candidate => candidate.textContent === 'Confirm',
     );
@@ -87,13 +88,16 @@ describe('ConfirmDialog', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
-  it('gives Cancel type button, so it never submits the form', async () => {
+  it('closes on Cancel without running its confirm', async () => {
     const onConfirm = vi.fn(async () => {});
-    await mountOpen(onConfirm);
+    const { onOpenChange } = await mountOpen(onConfirm);
     const cancel = [...document.querySelectorAll('button')].find(
       candidate => candidate.textContent === 'Cancel',
     );
-    expect(cancel?.getAttribute('type')).toBe('button');
+    if (cancel === undefined) throw new Error('no Cancel button');
+
+    await act(async () => cancel.click());
     expect(onConfirm).not.toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

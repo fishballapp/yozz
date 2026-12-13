@@ -17,17 +17,22 @@ describe('Web passkey PRF extension and derivation', () => {
     expect(label).toBe('yozz-vault-prf-v1');
   });
 
-  it('reports unsupported with no window, but UNKNOWN when only the probe is missing', async () => {
+  describe('with the window swapped out', () => {
     const originalWindow = globalThis.window;
-    // @ts-expect-error test environment manipulation
-    delete globalThis.window;
-    expect(await checkPasskeyPrfCapability()).toBe('unsupported');
 
-    // `getClientCapabilities` is Chrome 133+; its absence says nothing about PRF.
-    globalThis.window = { PublicKeyCredential: {} } as unknown as Window & typeof globalThis;
-    expect(await checkPasskeyPrfCapability()).toBe('unknown');
+    afterEach(() => {
+      globalThis.window = originalWindow;
+    });
 
-    globalThis.window = originalWindow;
+    it('reports unsupported with no window, but UNKNOWN when only the probe is missing', async () => {
+      // @ts-expect-error test environment manipulation
+      delete globalThis.window;
+      expect(await checkPasskeyPrfCapability()).toBe('unsupported');
+
+      // `getClientCapabilities` is Chrome 133+; its absence says nothing about PRF.
+      globalThis.window = { PublicKeyCredential: {} } as unknown as Window & typeof globalThis;
+      expect(await checkPasskeyPrfCapability()).toBe('unknown');
+    });
   });
 
   it('accepts an authentication result, which carries no `enabled` flag', () => {

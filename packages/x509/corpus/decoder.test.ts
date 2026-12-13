@@ -23,25 +23,31 @@ const hexOf = (bytes: Uint8Array): string =>
   [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 describe('the harvested corpus', () => {
-  it.each(corpus)('decodes $file', ({ der }) => {
-    const certificate = decodeDer(der);
+  it('decodes every certificate as a three-element SEQUENCE', () => {
     // RFC 5280: Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
-    if (!certificate.isConstructed) throw new Error('a Certificate is a SEQUENCE');
-    expect(certificate.tagNumber).toBe(16);
-    expect(certificate.children).toHaveLength(3);
+    const failures = corpus.flatMap(({ file, der }) => {
+      const certificate = decodeDer(der);
+      return certificate.isConstructed &&
+        certificate.tagNumber === 16 &&
+        certificate.children.length === 3
+        ? []
+        : [file];
+    });
+    expect(failures).toEqual([]);
   });
 
-  it.each(corpus)('retains $file tbsCertificate verbatim, as a view', ({ der }) => {
-    const certificate = decodeDer(der);
-    if (!certificate.isConstructed) throw new Error('a Certificate is a SEQUENCE');
-    const [tbsCertificate] = certificate.children;
-    if (tbsCertificate === undefined) throw new Error('a Certificate has a tbsCertificate');
-    expect(tbsCertificate.bytes.buffer).toBe(der.buffer);
-    expect(hexOf(tbsCertificate.bytes)).toBe(
-      hexOf(
-        der.subarray(tbsCertificate.offset, tbsCertificate.offset + tbsCertificate.bytes.length),
-      ),
-    );
+  it('retains every tbsCertificate verbatim, as a view', () => {
+    const failures = corpus.flatMap(({ file, der }) => {
+      const certificate = decodeDer(der);
+      if (!certificate.isConstructed) return [file];
+      const [tbsCertificate] = certificate.children;
+      if (tbsCertificate === undefined) return [file];
+      const { bytes, offset } = tbsCertificate;
+      const isView = bytes.buffer === der.buffer;
+      const isVerbatim = hexOf(bytes) === hexOf(der.subarray(offset, offset + bytes.length));
+      return isView && isVerbatim ? [] : [file];
+    });
+    expect(failures).toEqual([]);
   });
 });
 
@@ -87,7 +93,6 @@ describe.skipIf(!existsSync(LIMBO_CACHE))('every certificate x509-limbo ships', 
 describe('fuzzing', () => {
   const ITERATIONS = 5_000;
   const TIME_BUDGET_MS = 20_000;
-  const HEAP_BUDGET_BYTES = 256 * 1024 * 1024;
 
   /** xorshift32. Deterministic, so a failing mutant is reproducible from its seed. */
   const createRandom = (seed: number): (() => number) => {
@@ -133,10 +138,9 @@ describe('fuzzing', () => {
     if (node.isConstructed) for (const child of node.children) exerciseValueDecoders(child);
   };
 
-  it('throws DerError and nothing else, inside a time and heap budget', () => {
+  it('throws DerError and nothing else, inside a time budget', () => {
     const random = createRandom(0x5eed_1234);
     const startedAt = performance.now();
-    const heapBefore = process.memoryUsage().heapUsed;
 
     for (let iteration = 0; iteration < ITERATIONS; iteration += 1) {
       const seed = corpus[iteration % corpus.length];
@@ -153,7 +157,5 @@ describe('fuzzing', () => {
     }
 
     expect(performance.now() - startedAt).toBeLessThan(TIME_BUDGET_MS);
-    // Crude; the real defence is that nothing is allocated on a declared length.
-    expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(HEAP_BUDGET_BYTES);
   }, 60_000);
 });

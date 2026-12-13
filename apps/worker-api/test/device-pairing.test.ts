@@ -148,24 +148,30 @@ const request = (
     body,
     origin = ORIGIN,
     ip = uniqueIp(),
+    bindings,
   }: {
     method?: string;
     headers?: Record<string, string>;
     body?: unknown;
     origin?: string | null;
     ip?: string;
+    bindings?: typeof env;
   } = {},
 ) =>
-  settledRequest(`http://localhost${path}`, {
-    method,
-    headers: {
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...(origin === null ? {} : { Origin: origin }),
-      'cf-connecting-ip': ip,
-      ...headers,
+  settledRequest(
+    `http://localhost${path}`,
+    {
+      method,
+      headers: {
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(origin === null ? {} : { Origin: origin }),
+        'cf-connecting-ip': ip,
+        ...headers,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+    bindings,
+  );
 
 const asSession = ({ cookie, userId }: Pick<Person, 'cookie' | 'userId'>) => ({
   Cookie: cookie,
@@ -1238,39 +1244,105 @@ describe('Cross-device QR pairing', () => {
       ).toBe(200);
     });
 
-    it('13. rate limits anonymous Direction B create across an IPv6 /64 prefix and /poll', async () => {
+    it('13. spends the right rate-limit binding with the right key at each of the five call sites, and refuses with 429 without creating a slot', async () => {
+      const alice = await signUpWithVault('rate-limited@example.com', 'passkey');
       const device = await generatePairingKeyPair();
-      // 20 allowed on PAIRING_RATE_LIMIT across rotated IPv6 interface IDs in the same /64
-      for (let index = 1; index <= 20; index += 1) {
+      const pairingKeys: string[] = [];
+      const pollKeys: string[] = [];
+      const recording = (keys: string[]): RateLimit => ({
+        limit: async ({ key }) => {
+          keys.push(key);
+          return { success: true };
+        },
+      });
+      const refusing: RateLimit = { limit: async () => ({ success: false }) };
+      const recordingBindings = {
+        ...env,
+        PAIRING_RATE_LIMIT: recording(pairingKeys),
+        PAIRING_POLL_RATE_LIMIT: recording(pollKeys),
+      };
+
+      const created = CreateFromUnlockedPairingResponseSchema.parse(
+        await (
+          await request('/api/v1/vault/pairings', {
+            headers: asSession(alice),
+            bindings: recordingBindings,
+          })
+        ).json(),
+      );
+      // Two interface IDs of one /64 must land in one bucket.
+      for (const ip of ['2001:db8:abcd:1234::1', '2001:db8:abcd:1234::ffff']) {
         const res = await request('/api/v1/pairings', {
           body: { devicePublicKey: device.publicKey },
-          ip: `2001:db8:abcd:1234::${index.toString(16)}`,
+          ip,
+          bindings: recordingBindings,
         });
-        expect(res.status, `create #${index}`).toBe(200);
+        expect(res.status).toBe(200);
       }
-      const limitedCreate = await request('/api/v1/pairings', {
-        body: { devicePublicKey: device.publicKey },
-        ip: '2001:db8:abcd:1234::ffff',
+      const claimed = ClaimPairingResponseSchema.parse(
+        await (
+          await request('/api/v1/pairings/claim', {
+            body: { pairingId: created.pairingId, devicePublicKey: device.publicKey },
+            ip: '198.51.100.10',
+            bindings: recordingBindings,
+          })
+        ).json(),
+      );
+      const polled = await request('/api/v1/pairings/poll', {
+        body: { pairingId: created.pairingId, pollToken: claimed.pollToken },
+        ip: '198.51.100.11',
+        bindings: recordingBindings,
       });
-      expect(limitedCreate.status).toBe(429);
-      expect(await limitedCreate.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+      expect(polled.status).toBe(200);
+      // The slot is claimed, not approved, so the redeem is refused after it has spent its limit.
+      await request('/api/auth/device-pairing/redeem', {
+        body: { pairingId: created.pairingId, pollToken: claimed.pollToken },
+        ip: '198.51.100.12',
+        bindings: recordingBindings,
+      });
 
-      // /poll uses PAIRING_POLL_RATE_LIMIT (120/60s)
-      const slot = await createDirB();
-      const pollIp = '198.51.100.77';
-      for (let index = 1; index <= 120; index += 1) {
-        const res = await request('/api/v1/pairings/poll', {
-          body: { pairingId: slot.pairingId, pollToken: slot.pollToken },
-          ip: pollIp,
-        });
-        expect(res.status, `poll #${index}`).toBe(200);
+      expect(pairingKeys).toEqual([
+        `user:${alice.userId}`,
+        'ip:2001:0db8:abcd:1234::/64',
+        'ip:2001:0db8:abcd:1234::/64',
+        'ip:198.51.100.10',
+        'ip:198.51.100.12',
+      ]);
+      expect(pollKeys).toEqual(['poll:198.51.100.11']);
+
+      const slotsBefore = await env.DB.prepare('SELECT COUNT(*) AS n FROM device_pairing').first();
+      const refusingBindings = {
+        ...env,
+        PAIRING_RATE_LIMIT: refusing,
+        PAIRING_POLL_RATE_LIMIT: refusing,
+      };
+      const slot = { pairingId: created.pairingId, pollToken: claimed.pollToken };
+      for (const [path, init, expectedBody] of [
+        [
+          '/api/v1/vault/pairings',
+          { headers: asSession(alice) },
+          { error: { code: 'RATE_LIMITED' } },
+        ],
+        [
+          '/api/v1/pairings',
+          { body: { devicePublicKey: device.publicKey } },
+          { error: { code: 'RATE_LIMITED' } },
+        ],
+        [
+          '/api/v1/pairings/claim',
+          { body: { pairingId: slot.pairingId, devicePublicKey: device.publicKey } },
+          { error: { code: 'RATE_LIMITED' } },
+        ],
+        ['/api/v1/pairings/poll', { body: slot }, { error: { code: 'RATE_LIMITED' } }],
+        ['/api/auth/device-pairing/redeem', { body: slot }, { code: 'RATE_LIMITED' }],
+      ] as const) {
+        const res = await request(path, { ...init, bindings: refusingBindings });
+        expect(res.status, path).toBe(429);
+        expect(await res.json(), path).toMatchObject(expectedBody);
       }
-      const limitedPoll = await request('/api/v1/pairings/poll', {
-        body: { pairingId: slot.pairingId, pollToken: slot.pollToken },
-        ip: pollIp,
-      });
-      expect(limitedPoll.status).toBe(429);
-      expect(await limitedPoll.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+      expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM device_pairing').first()).toEqual(
+        slotsBefore,
+      );
     });
 
     it('14. GET /api/v1/vault/unlock keeps strict v1 shape and returns createdAt under ?v=2', async () => {

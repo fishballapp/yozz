@@ -112,7 +112,7 @@ const reportSend = (settled: Promise<SendReport>, reopen: (draftKey: string) => 
 
 /** What the banner says of a send on the open draft. */
 const SEND_STATE_NOTICE = {
-  sending: 'Sending — this draft is frozen until it finishes.',
+  sending: 'Sending. This draft is frozen until it finishes.',
   unconfirmed: 'This may already have been sent.',
   accepted: 'This was sent, but could not be saved to Sent.',
 } as const;

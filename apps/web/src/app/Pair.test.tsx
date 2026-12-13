@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { VaultApiError } from '@yozz.app/mail/vault/api';
-import { generatePairingKeyPair, pairingCode } from '@yozz.app/vault';
+import { pairingCode } from '@yozz.app/vault';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -101,53 +101,68 @@ vi.mock('../vault/unlock', async importOriginal => {
 });
 
 const unmounts: (() => Promise<void>)[] = [];
-const realSetImmediate = globalThis.setImmediate;
 const realSetTimeout = globalThis.setTimeout;
 
-const flush = async () => {
-  await act(async () => {
-    for (let i = 0; i < 4; i++) {
-      await new Promise<void>(resolve => realSetImmediate(resolve));
-    }
-  });
+const PINNED_NOW = Temporal.Instant.from('2026-12-12T12:00:00Z').epochMilliseconds;
+const PAIRING_LIFETIME_MS = 180_000;
+/**
+ * Lets React and async WebCrypto / mocked promises settle until `isDone`, bounded by real wall time
+ * rather than turn counts. `vi.waitFor` and `vi.waitUntil` both advance fake timers on every tick,
+ * and these tests pin exactly when a poll or an expiry fires.
+ */
+const waitForRender = async (isDone: () => boolean, what: string) => {
+  const deadline = performance.now() + 2_000;
+  let turn = 0;
+  while (!isDone()) {
+    if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+    await act(async () => {
+      if (turn < 4) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      } else {
+        await new Promise<void>(resolve => realSetTimeout(resolve, 5));
+      }
+    });
+    turn += 1;
+  }
 };
 
-const waitUntil = async (predicate: () => boolean, what: string) => {
-  for (let i = 0; i < 200; i++) {
-    if (predicate()) return;
-    await act(async () => {
-      await new Promise<void>(resolve => realSetTimeout(resolve, 10));
-    });
-  }
-  throw new Error(`Timed out waiting for ${what}`);
-};
+/** Waits for the promises a mock handed out, so the component has taken their results. */
+const settleResultsOf = (mock: {
+  readonly mock: { readonly results: readonly { value: unknown }[] };
+}) =>
+  act(async () => {
+    await Promise.allSettled(mock.mock.results.map(({ value }) => value));
+  });
+
+const bodyText = () => document.body.textContent ?? '';
+
+const findButton = (label: string) =>
+  [...document.body.querySelectorAll('button')].find(el => el.textContent === label);
 
 const mount = async (initialHash?: string) => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(<Pair initialHash={initialHash} />));
-  await waitUntil(
-    () =>
-      !document.body.textContent?.includes('Connecting…') &&
-      (!document.body.textContent?.includes('Pairing code') ||
-        /[0-9A-Z]{4}-[0-9A-Z]{4}/.test(document.body.textContent ?? '')),
-    'Pair to finish initializing',
-  );
   unmounts.push(async () => {
     await act(async () => root.unmount());
     host.remove();
   });
+  await act(async () => root.render(<Pair initialHash={initialHash} />));
+  await waitForRender(
+    () =>
+      !bodyText().includes('Connecting…') &&
+      (!bodyText().includes('Pairing code') || /[0-9A-Z]{4}-[0-9A-Z]{4}/.test(bodyText())),
+    'Pair to finish initializing',
+  );
 };
 
 const clickButton = async (label: string) => {
-  const btn = [...document.body.querySelectorAll('button')].find(el => el.textContent === label);
-  if (btn === undefined) throw new Error(`button not found: ${label}`);
-  await act(async () => {
-    btn.click();
-    for (let i = 0; i < 8; i++) await Promise.resolve();
-  });
+  const button = findButton(label);
+  if (button === undefined) throw new Error(`button not found: ${label}`);
+  await act(async () => button.click());
 };
+
+const advanceClock = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 
 const fakeSession = (mode: 'passkey' | 'password' = 'passkey'): UnlockedVaultSession =>
   ({
@@ -159,9 +174,20 @@ const fakeSession = (mode: 'passkey' | 'password' = 'passkey'): UnlockedVaultSes
     store: { close: vi.fn() },
   }) as unknown as UnlockedVaultSession;
 
+/** The slot the other device will approve, expiring 3 minutes after the pinned instant. */
+const freshSlot = {
+  pairingId: VALID_ID,
+  pollToken: VALID_POLL,
+  expiresAt: PINNED_NOW + PAIRING_LIFETIME_MS,
+  expiresInMs: PAIRING_LIFETIME_MS,
+};
+
 beforeEach(() => {
-  vi.useFakeTimers();
-  vi.setSystemTime(1_700_000_000_000);
+  // What Pair's polling, countdown and copy-feedback read; `setImmediate` stays real so React can settle.
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+  });
+  vi.setSystemTime(PINNED_NOW);
   mocks.session = null;
   mocks.isResuming = false;
   mocks.locationHash = '';
@@ -183,7 +209,11 @@ describe('Pair', () => {
     mocks.claimPairing.mockImplementation(
       async ({ devicePublicKey }: { devicePublicKey: string }) => {
         claimedPublicKey = devicePublicKey;
-        return { pollToken: VALID_POLL, expiresAt: Date.now() + 180_000, expiresInMs: 180_000 };
+        return {
+          pollToken: VALID_POLL,
+          expiresAt: freshSlot.expiresAt,
+          expiresInMs: PAIRING_LIFETIME_MS,
+        };
       },
     );
 
@@ -191,90 +221,67 @@ describe('Pair', () => {
     expect(window.location.hash).toBe('');
     expect(mocks.claimPairing).toHaveBeenCalledTimes(1);
     const expectedCode = await pairingCode(claimedPublicKey);
-    expect(document.body.textContent).toContain(expectedCode);
-    expect(document.body.textContent).toContain('Keep this tab open. Reloading cancels this code.');
+    expect(bodyText()).toContain(expectedCode);
   });
 
   it('Direction A: shows Already logged in without overwriting an unlocked session', async () => {
     mocks.session = fakeSession('passkey');
     await mount(`#${VALID_ID}`);
-    expect(document.body.textContent).toContain('Already logged in');
-    expect(document.body.textContent).toContain('alice@example.com');
+    expect(bodyText()).toContain('Already logged in');
+    expect(bodyText()).toContain('alice@example.com');
     expect(mocks.claimPairing).not.toHaveBeenCalled();
   });
 
-  it('Direction B: renders QR SVG + pairing code and transitions to the Final Step across async redemption', async () => {
+  it('Direction B: shows a QR code, then keeps the footer hidden while redemption is in flight and persists the paired session', async () => {
     const paired = fakeSession('passkey');
     const redeeming = Promise.withResolvers<UnlockedVaultSession>();
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockReturnValue(redeeming.promise);
 
     await mount('');
     expect(document.body.querySelector('svg[role="img"]')).not.toBeNull();
-    expect(document.body.textContent).toContain('Copy link');
-    expect(document.body.textContent).toContain('Back to logging in');
-    expect(document.body.textContent).toContain('Keep this tab open. Reloading starts a new code.');
+    expect(bodyText()).toContain('Back to logging in');
 
-    // Transition into `redeeming` first so React commits the polling-effect cleanup before redeem settles.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await flush();
-    expect(document.body.textContent).toContain('Logging in…');
+    await advanceClock(1500);
+    await waitForRender(() => bodyText().includes('Logging in…'), 'redemption to start');
     // Footer navigation is hidden while redemption is in flight.
-    expect(document.body.textContent).not.toContain('Back to logging in');
+    expect(bodyText()).not.toContain('Back to logging in');
+    expect(mocks.setSession).not.toHaveBeenCalled();
 
-    await act(async () => {
-      redeeming.resolve(paired);
-      for (let i = 0; i < 8; i++) await Promise.resolve();
-    });
-
+    await act(async () => redeeming.resolve(paired));
+    await waitForRender(() => findButton('Save passkey') !== undefined, 'the passkey step');
     expect(mocks.setSession).toHaveBeenCalledWith(paired, { hasPersistedKeys: true });
-    expect(document.body.textContent).toContain('Logged in as alice@example.com');
-    expect(document.body.textContent).toContain('Save passkey');
-    expect(document.body.textContent).toContain('Skip');
+
+    await clickButton('Skip');
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '/m/$view', params: { view: 'unified' } }),
+    );
   });
 
-  it('Final step: handles ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED without dropping the session', async () => {
+  it('Final step: keeps the paired session and stops offering Save passkey when the authenticator already holds one', async () => {
     const { PasskeyAlreadyRegisteredError } = await import('../vault/unlock');
     const paired = fakeSession('passkey');
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockResolvedValue(paired);
     mocks.addPasskeyToSession.mockRejectedValueOnce(new PasskeyAlreadyRegisteredError());
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await flush();
+    await advanceClock(1500);
+    await waitForRender(() => findButton('Save passkey') !== undefined, 'the passkey step');
     await clickButton('Save passkey');
+    await waitForRender(() => findButton('Continue to inbox') !== undefined, 'the way on');
 
-    expect(document.body.textContent).toContain(
-      "A passkey for this account is already in this device's password manager, so a second one was not saved. You're logged in here now.",
-    );
-    expect(document.body.textContent).toContain('Continue to inbox');
+    expect(mocks.addPasskeyToSession).toHaveBeenCalledTimes(1);
+    expect(findButton('Save passkey')).toBeUndefined();
+    expect(mocks.setSession).toHaveBeenCalledTimes(1);
+    expect(mocks.setSession).toHaveBeenCalledWith(paired, { hasPersistedKeys: true });
   });
 
-  it('Final step: handles SESSION_NOT_FRESH without dropping the paired session', async () => {
+  it('Final step: keeps the paired session and stops offering Save passkey when the session is no longer fresh', async () => {
     const paired = fakeSession('passkey');
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockResolvedValue(paired);
     mocks.addPasskeyToSession.mockRejectedValueOnce(
@@ -282,74 +289,55 @@ describe('Pair', () => {
     );
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await flush();
+    await advanceClock(1500);
+    await waitForRender(() => findButton('Save passkey') !== undefined, 'the passkey step');
     await clickButton('Save passkey');
+    await waitForRender(() => findButton('Continue to inbox') !== undefined, 'the way on');
 
-    expect(document.body.textContent).toContain(
-      "You're logged in, but the window to add a passkey here has passed. You can add one later in Settings → Account.",
-    );
-    expect(document.body.textContent).toContain('Continue to inbox');
+    expect(mocks.addPasskeyToSession).toHaveBeenCalledTimes(1);
+    expect(findButton('Save passkey')).toBeUndefined();
+    expect(mocks.setSession).toHaveBeenCalledTimes(1);
+    expect(mocks.setSession).toHaveBeenCalledWith(paired, { hasPersistedKeys: true });
   });
 
-  it('Final step: shows calm non-PRF copy with Continue to inbox on unsupported browsers', async () => {
+  it('Final step: never offers Save passkey on a browser without PRF, and keeps the paired session', async () => {
     mocks.prf = 'unsupported';
     const paired = fakeSession('passkey');
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockResolvedValue(paired);
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await flush();
+    await advanceClock(1500);
+    await waitForRender(() => findButton('Continue to inbox') !== undefined, 'the way on');
 
-    expect(document.body.textContent).toContain(
-      'This browser cannot save a passkey for YOZZ. You will stay logged in while you use it (up to 7 days of inactivity, or until you log out, remove a passkey, or switch to a password), and you can link again from another device when needed.',
-    );
-    expect(document.body.textContent).not.toContain('Save passkey');
-    expect(document.body.textContent).toContain('Continue to inbox');
+    expect(findButton('Save passkey')).toBeUndefined();
+    expect(mocks.addPasskeyToSession).not.toHaveBeenCalled();
+    expect(mocks.setSession).toHaveBeenCalledWith(paired, { hasPersistedKeys: true });
   });
 
   it('navigates straight to /m/unified on a password account without showing the passkey step', async () => {
-    const { publicKey } = await generatePairingKeyPair();
-    expect(publicKey.length).toBe(43);
     const paired = fakeSession('password');
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockResolvedValue(paired);
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    await flush();
+    await advanceClock(1500);
+    await waitForRender(() => mocks.navigate.mock.calls.length > 0, 'navigation to the inbox');
 
     expect(mocks.navigate).toHaveBeenCalledWith(
       expect.objectContaining({ to: '/m/$view', params: { view: 'unified' } }),
     );
+    expect(findButton('Save passkey')).toBeUndefined();
   });
 
   it('server-authoritative boundary expiry poll catches an approval landing right at the 3-minute cutoff', async () => {
     const paired = fakeSession('passkey');
     // Skewed server `expiresAt` in the past proves countdown uses `expiresInMs`, not client clock!
     mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() - 60_000,
+      ...freshSlot,
+      expiresAt: PINNED_NOW - 60_000,
       expiresInMs: 2_000,
     });
     // Regular poll at t=1.5s sees claimed; boundary poll at t=2.0s (before t=3.0s interval) sees approved!
@@ -359,33 +347,24 @@ describe('Pair', () => {
     mocks.completeDevicePairing.mockResolvedValue(paired);
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_500);
-    });
-    await flush();
+    await advanceClock(1_500);
+    await settleResultsOf(mocks.pollPairing);
     expect(mocks.pollPairing).toHaveBeenCalledTimes(1);
-    expect(document.body.textContent).not.toContain('This code expired');
+    expect(bodyText()).not.toContain('This code expired');
 
     // Advance just 500ms more to t=2.0s so countdown hits 0 BEFORE the next 1.5s regular poll (t=3.0s).
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-    await flush();
+    await advanceClock(500);
+    await waitForRender(() => mocks.setSession.mock.calls.length > 0, 'the paired session');
 
     expect(mocks.pollPairing).toHaveBeenCalledTimes(2);
     expect(mocks.completeDevicePairing).toHaveBeenCalledTimes(1);
-    expect(document.body.textContent).toContain('Logged in as alice@example.com');
+    expect(mocks.setSession).toHaveBeenCalledWith(paired, { hasPersistedKeys: true });
   });
 
   it('passes a shouldPersist guard that returns false if /pair unmounts mid-redemption', async () => {
     let capturedShouldPersist: (() => boolean) | undefined;
     const redeeming = Promise.withResolvers<UnlockedVaultSession | null>();
-    mocks.createAnonymousPairing.mockResolvedValue({
-      pairingId: VALID_ID,
-      pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
-    });
+    mocks.createAnonymousPairing.mockResolvedValue(freshSlot);
     mocks.pollPairing.mockResolvedValueOnce({ status: 'approved' });
     mocks.completeDevicePairing.mockImplementation(
       ({ shouldPersist }: { shouldPersist?: () => boolean }) => {
@@ -395,10 +374,8 @@ describe('Pair', () => {
     );
 
     await mount('');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_500);
-    });
-    await flush();
+    await advanceClock(1_500);
+    await waitForRender(() => capturedShouldPersist !== undefined, 'redemption to start');
 
     expect(capturedShouldPersist?.()).toBe(true);
     // Unmount /pair while redemption is still in flight.
@@ -411,8 +388,8 @@ describe('Pair', () => {
     const secondId = `${'C'.repeat(42)}A`;
     mocks.claimPairing.mockResolvedValue({
       pollToken: VALID_POLL,
-      expiresAt: Date.now() + 180_000,
-      expiresInMs: 180_000,
+      expiresAt: freshSlot.expiresAt,
+      expiresInMs: PAIRING_LIFETIME_MS,
     });
 
     await mount(`#${VALID_ID}`);
@@ -425,7 +402,7 @@ describe('Pair', () => {
     await act(async () => {
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
-    await waitUntil(() => mocks.claimPairing.mock.calls.length >= 2, 'second claimPairing call');
+    await waitForRender(() => mocks.claimPairing.mock.calls.length >= 2, 'the second claim');
 
     expect(window.location.hash).toBe('');
     expect(mocks.claimPairing).toHaveBeenCalledWith(

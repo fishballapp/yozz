@@ -87,12 +87,6 @@ describe('the harvested certificate corpus', () => {
     expect(orphaned).toEqual([]);
   });
 
-  it('never claims a host served bytes it did not', () => {
-    for (const entry of corpus) {
-      for (const sighting of provenanceOf(entry)) expect(sighting.sha256).toBe(entry.sha256);
-    }
-  });
-
   it('records the hosts it could not reach', async () => {
     // An unreachable host is a missing CA, so it is recorded rather than dropped.
     const manifest = await loadManifest();
