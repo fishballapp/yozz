@@ -12,6 +12,8 @@ import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
 import type * as Types from 'effect/Types';
 import { type CreateAuthOverrides, createAuth } from './auth.ts';
+import { isNamedAccount } from './auth-policy.ts';
+import { deleteProvisionalPasskeyById, isPasskeyWrapped } from './db/unlock.ts';
 import { getWebOrigin, type RuntimeEnv } from './env.ts';
 import {
   type ApiHttpError,
@@ -153,12 +155,87 @@ const HealthRoute = HttpRouter.add(
   Effect.sync(() => HttpServerResponse.jsonUnsafe({ status: 'ok' })),
 );
 
+/**
+ * Atomic replacement for Better Auth's `/passkey/delete-passkey`. Checking `vault_passkey_wrap` in
+ * a `before` hook before Better Auth's own `DELETE` leaves a window where a concurrent
+ * `finalizePasskeyUnlock` wraps the row and the delete still removes it; doing the guarded delete
+ * in one SQL statement closes that window while preserving Better Auth's `{ status }` / `{ code }`
+ * response contract.
+ */
+const deleteProvisionalPasskey = (overrides: CreateAuthOverrides | undefined) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const env = yield* WorkerEnv;
+    const headers = new Headers(request.headers);
+    if (headers.get('origin') !== getWebOrigin(env)) {
+      return HttpServerResponse.jsonUnsafe(
+        { code: 'FORBIDDEN', message: 'Forbidden' },
+        { status: 403 },
+      );
+    }
+
+    const session = yield* dieOnReject(() =>
+      createAuth(env, overrides).api.getSession({ headers }),
+    );
+    if (session === null) {
+      return HttpServerResponse.jsonUnsafe(
+        { code: 'UNAUTHORIZED', message: 'Passkey deletion requires a session' },
+        { status: 401 },
+      );
+    }
+    if (!isNamedAccount(headers, session.user.id)) {
+      return HttpServerResponse.jsonUnsafe(
+        { code: 'ACCOUNT_MISMATCH', message: 'This browser is signed in to another account now' },
+        { status: 403 },
+      );
+    }
+
+    const parsed = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+    const passkeyId =
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'id' in parsed &&
+      typeof parsed.id === 'string'
+        ? parsed.id
+        : '';
+    if (passkeyId === '') {
+      return HttpServerResponse.jsonUnsafe(
+        { code: 'BAD_REQUEST', message: 'Passkey deletion requires a passkey id' },
+        { status: 400 },
+      );
+    }
+
+    const isDeleted = yield* dieOnReject(() =>
+      deleteProvisionalPasskeyById(env.DB, session.user.id, passkeyId),
+    );
+    if (isDeleted) return HttpServerResponse.jsonUnsafe({ status: true });
+
+    const isWrapped = yield* dieOnReject(() =>
+      isPasskeyWrapped(env.DB, session.user.id, passkeyId),
+    );
+    if (isWrapped) {
+      return HttpServerResponse.jsonUnsafe(
+        { code: 'PASSKEY_IN_USE', message: 'Cannot delete active wrapped passkey' },
+        { status: 403 },
+      );
+    }
+    return HttpServerResponse.jsonUnsafe(
+      { code: 'PASSKEY_NOT_FOUND', message: 'Passkey not found' },
+      { status: 404 },
+    );
+  });
+
 const authRoutes = (overrides: CreateAuthOverrides | undefined) => {
   const handler = Effect.gen(function* () {
     const auth = createAuth(yield* WorkerEnv, overrides);
     return yield* HttpEffect.fromWebHandler(auth.handler);
   });
   return HttpRouter.addAll([
+    HttpRouter.route(
+      'POST',
+      '/api/auth/passkey/delete-passkey',
+      deleteProvisionalPasskey(overrides),
+    ),
     HttpRouter.route('GET', '/api/auth/*', handler),
     HttpRouter.route('POST', '/api/auth/*', handler),
   ]);

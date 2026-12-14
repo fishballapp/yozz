@@ -1,7 +1,7 @@
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { VaultError, type VaultFailureCode } from '@yozz.app/vault';
 import type { ApiErrorCode } from '@yozz.app/vault-contract';
-import { PasskeyPrfError, type PrfCapability } from './passkey-prf';
+import { BROWSER_LACKS_PRF, PasskeyPrfError, type PrfCapability } from './passkey-prf';
 import { UnlockError } from './unlock';
 
 /** What a PRF probe permits a screen to OFFER. `unknown` still offers passkey. */
@@ -12,12 +12,9 @@ export const PASSKEY_OFFER: Record<
   supported: { canOffer: true, note: null },
   unknown: {
     canOffer: true,
-    note: 'This browser does not report whether a passkey can unlock your saved addresses. You can still try; if the authenticator cannot, use a password instead.',
+    note: "This browser doesn't report whether it supports passkey encryption. You can still try, or set a password below.",
   },
-  unsupported: {
-    canOffer: false,
-    note: 'This browser cannot use a passkey to unlock your saved addresses. Use a password instead.',
-  },
+  unsupported: { canOffer: false, note: BROWSER_LACKS_PRF },
 };
 
 /**
@@ -106,13 +103,16 @@ const VAULT_ERRORS: Record<
 const PASSKEY_CANCELLED = 'The passkey prompt was cancelled or timed out. Try again.';
 
 /**
- * A dismissed or timed-out WebAuthn prompt arrives as `NotAllowedError`, re-thrown by
- * SimpleWebAuthn as a plain Error carrying the spec boilerplate, or replaced by Better Auth's
- * passkey client with its `AUTH_CANCELLED` / `ERROR_CEREMONY_ABORTED` message.
+ * A dismissed or timed-out WebAuthn prompt arrives as `NotAllowedError` (or `AbortError`), re-thrown
+ * by SimpleWebAuthn as a plain Error carrying the spec boilerplate, replaced by Better Auth's passkey
+ * client with its `AUTH_CANCELLED` / `ERROR_CEREMONY_ABORTED` message, or as our own
+ * `PasskeyCancelledError` (matched by name: tests stand the module it lives in in for a stub).
  */
 export const isPasskeyCancelled = (error: unknown): boolean =>
   error instanceof Error &&
   (error.name === 'NotAllowedError' ||
+    error.name === 'AbortError' ||
+    error.name === 'PasskeyCancelledError' ||
     /timed out or was not allowed/i.test(error.message) ||
     error.message === 'Auth cancelled' ||
     error.message === 'Registration cancelled');

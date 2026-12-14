@@ -8,6 +8,25 @@ export class PasskeyPrfError extends Error {
 }
 
 /**
+ * A prompt the person dismissed, or that timed out, where the browser or Better Auth reported it as
+ * a value rather than a `NotAllowedError`. `isPasskeyCancelled` recognises it by its name.
+ */
+export class PasskeyCancelledError extends PasskeyPrfError {
+  constructor() {
+    super('The passkey prompt was dismissed.');
+    this.name = 'PasskeyCancelledError';
+  }
+}
+
+/** The browser can do PRF, but this authenticator will not give YOZZ a key. */
+export const AUTHENTICATOR_LACKS_PRF =
+  "This authenticator doesn't support passkey encryption. Try another authenticator.";
+
+/** The probe says this browser cannot do PRF at all. */
+export const BROWSER_LACKS_PRF =
+  "This browser doesn't support passkey encryption, so passkeys aren't available here.";
+
+/**
  * `getClientCapabilities()` is Chrome 133+ and uneven elsewhere, so its absence is not "no PRF".
  * A fast negative only; `prf.enabled` on the registration result is the authoritative answer.
  */
@@ -65,14 +84,9 @@ export const isPrfEnabled = (clientExtensionResults: unknown): boolean =>
 
 /** The 32 bytes from a `get()`. `enabled` is a `create()` thing and is not in MDN's authentication output. */
 export const extractPrfOutput = (clientExtensionResults: unknown): Uint8Array => {
-  const prf = prfOutputs(clientExtensionResults);
-  if (!prf) {
-    throw new PasskeyPrfError('Missing WebAuthn PRF extension results');
-  }
-
-  const rawFirst = prf.results?.first;
+  const rawFirst = prfOutputs(clientExtensionResults)?.results?.first;
   if (rawFirst === undefined || rawFirst === null) {
-    throw new PasskeyPrfError('The authenticator returned no PRF output');
+    throw new PasskeyPrfError(AUTHENTICATOR_LACKS_PRF);
   }
 
   // The spec says `BufferSource`; 1Password's extension has shipped a plain array.
@@ -86,9 +100,7 @@ export const extractPrfOutput = (clientExtensionResults: unknown): Uint8Array =>
   })();
 
   if (!bytes || bytes.length !== 32) {
-    throw new PasskeyPrfError(
-      `Invalid PRF output length: expected 32 bytes, got ${bytes ? bytes.length : 0}`,
-    );
+    throw new PasskeyPrfError(AUTHENTICATOR_LACKS_PRF);
   }
 
   return bytes;
@@ -125,7 +137,7 @@ export const evaluatePrfForCredential = async (
   });
 
   if (!credential) {
-    throw new PasskeyPrfError('The PRF assertion was dismissed');
+    throw new PasskeyCancelledError();
   }
 
   return extractPrfOutput((credential as PublicKeyCredential).getClientExtensionResults());

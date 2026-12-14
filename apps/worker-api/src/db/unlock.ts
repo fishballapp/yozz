@@ -356,6 +356,13 @@ export const changePasswordUnlock = async (
   return toVaultGeneration(results[0]?.results[0] as VaultGenerationRow | undefined);
 };
 
+const PASSKEY_EXISTS = 'EXISTS (SELECT 1 FROM passkey WHERE userId = ? AND id = ?)';
+
+/**
+ * Bind a newly-registered passkey to a vault by wrapping the DEK under it.
+ * Every statement checks that both the caller's session and the passkey row still exist, so a
+ * concurrent provisional cleanup can never leave a vault pointing at a deleted passkey.
+ */
 export const finalizePasskeyUnlock = async (
   db: D1Database,
   userId: string,
@@ -387,42 +394,43 @@ export const finalizePasskeyUnlock = async (
   }
 
   // Creating a brand-new passkey vault: INSERT into `vault_account` lets the primary key refuse a
-  // concurrent creator (409), while `SESSION_EXISTS` refuses a revoked session (401).
+  // concurrent creator (409), while `SESSION_EXISTS` and `PASSKEY_EXISTS` refuse a revoked session
+  // or a passkey row deleted in the meantime.
   if (intent === 'create' || (intent === undefined && isNewVault)) {
+    const guard = `${SESSION_EXISTS} AND ${PASSKEY_EXISTS}`;
+    const expected = [sessionId, userId, userId, passkey.id];
     const results = await finalize(db, [
       db
         .prepare(
           `INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at, unlock_version)
-           SELECT ?, 'passkey', NULL, ?, ?, 1 WHERE ${SESSION_EXISTS}
+           SELECT ?, 'passkey', NULL, ?, ?, 1 WHERE ${guard}
            RETURNING created_at, updated_at, unlock_version`,
         )
-        .bind(userId, now, now, sessionId, userId),
+        .bind(userId, now, now, ...expected),
       db
         .prepare(
           `INSERT INTO vault_passkey_wrap (user_id, passkey_id, wrapped_dek, created_at, updated_at)
            SELECT ?, ?, ?, ?, ?
-           WHERE ${SESSION_EXISTS}
+           WHERE ${guard}
              AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'passkey' AND created_at = ?)
            ON CONFLICT(user_id, passkey_id) DO UPDATE SET
              wrapped_dek = excluded.wrapped_dek,
              updated_at = excluded.updated_at`,
         )
-        .bind(userId, passkey.id, wrappedDek, now, now, sessionId, userId, userId, now),
+        .bind(userId, passkey.id, wrappedDek, now, now, ...expected, userId, now),
       db
-        .prepare(
-          `DELETE FROM account WHERE userId = ? AND providerId = 'credential' AND ${SESSION_EXISTS}`,
-        )
-        .bind(userId, sessionId, userId),
+        .prepare(`DELETE FROM account WHERE userId = ? AND providerId = 'credential' AND ${guard}`)
+        .bind(userId, ...expected),
     ]);
     return toVaultGeneration(results[0]?.results[0] as VaultGenerationRow | undefined);
   }
 
-  // Adding a passkey to an existing passkey vault: strictly guarded on live session, passkey mode,
-  // and exact `created_at` generation. Never alters `vault_account`, `account`, `device_pairing`,
-  // or `unlock_version`.
+  // Adding a passkey to an existing passkey vault: strictly guarded on live session, passkey row,
+  // passkey mode, and exact `created_at` generation. Never alters `vault_account`, `account`,
+  // `device_pairing`, or `unlock_version`.
   if (intent === 'add') {
     if (expectedVaultCreatedAt === undefined) return null;
-    const guard = `${SESSION_EXISTS} AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'passkey' AND created_at = ?)`;
+    const guard = `${SESSION_EXISTS} AND ${PASSKEY_EXISTS} AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'passkey' AND created_at = ?)`;
     const results = await finalize(db, [
       db
         .prepare(
@@ -441,6 +449,8 @@ export const finalizePasskeyUnlock = async (
           sessionId,
           userId,
           userId,
+          passkey.id,
+          userId,
           expectedVaultCreatedAt,
         ),
       db
@@ -455,13 +465,13 @@ export const finalizePasskeyUnlock = async (
     return toVaultGeneration(results[1]?.results[0] as VaultGenerationRow | undefined);
   }
 
-  // Switching an existing password vault to passkey mode: strictly guarded on live session,
-  // password mode, and exact `created_at` generation; `vault_account` updates last so every prior
-  // statement sees the same guard.
+  // Switching an existing password vault to passkey mode: strictly guarded on live session, passkey
+  // row, password mode, and exact `created_at` generation; `vault_account` updates last so every
+  // prior statement sees the same guard.
   if (intent === 'switch-to-passkey') {
     if (expectedVaultCreatedAt === undefined) return null;
-    const guard = `${SESSION_EXISTS} AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'password' AND created_at = ?)`;
-    const expected = [sessionId, userId, userId, expectedVaultCreatedAt];
+    const guard = `${SESSION_EXISTS} AND ${PASSKEY_EXISTS} AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'password' AND created_at = ?)`;
+    const expected = [sessionId, userId, userId, passkey.id, userId, expectedVaultCreatedAt];
     const results = await finalize(db, [
       db
         .prepare(`DELETE FROM device_pairing WHERE user_id = ? AND ${guard}`)
@@ -494,19 +504,21 @@ export const finalizePasskeyUnlock = async (
   }
 
   // Backwards-compatible path for pre-upgrade web tabs that omit `intent` with `isNewVault: false`.
+  const fallbackGuard = `${SESSION_EXISTS} AND ${PASSKEY_EXISTS}`;
+  const fallbackExpected = [sessionId, userId, userId, passkey.id];
   const results = await finalize(db, [
     db
       .prepare(
         `DELETE FROM device_pairing
          WHERE user_id = ?
-           AND ${SESSION_EXISTS}
+           AND ${fallbackGuard}
            AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ? AND unlock_mode = 'password')`,
       )
-      .bind(userId, sessionId, userId, userId),
+      .bind(userId, ...fallbackExpected, userId),
     db
       .prepare(
         `INSERT INTO vault_account (user_id, unlock_mode, password_wrapped_dek, created_at, updated_at, unlock_version)
-         SELECT ?, 'passkey', NULL, ?, ?, 1 WHERE ${SESSION_EXISTS}
+         SELECT ?, 'passkey', NULL, ?, ?, 1 WHERE ${fallbackGuard}
          ON CONFLICT(user_id) DO UPDATE SET
            unlock_mode = 'passkey',
            password_wrapped_dek = NULL,
@@ -517,21 +529,21 @@ export const finalizePasskeyUnlock = async (
            END
          RETURNING created_at, updated_at, unlock_version`,
       )
-      .bind(userId, now, now, sessionId, userId),
+      .bind(userId, now, now, ...fallbackExpected),
     db
       .prepare(
         `INSERT INTO vault_passkey_wrap (user_id, passkey_id, wrapped_dek, created_at, updated_at)
-         SELECT ?, ?, ?, ?, ? WHERE ${SESSION_EXISTS}
+         SELECT ?, ?, ?, ?, ? WHERE ${fallbackGuard}
          ON CONFLICT(user_id, passkey_id) DO UPDATE SET
            wrapped_dek = excluded.wrapped_dek,
            updated_at = excluded.updated_at`,
       )
-      .bind(userId, passkey.id, wrappedDek, now, now, sessionId, userId),
+      .bind(userId, passkey.id, wrappedDek, now, now, ...fallbackExpected),
     db
       .prepare(
-        `DELETE FROM account WHERE userId = ? AND providerId = 'credential' AND ${SESSION_EXISTS}`,
+        `DELETE FROM account WHERE userId = ? AND providerId = 'credential' AND ${fallbackGuard}`,
       )
-      .bind(userId, sessionId, userId),
+      .bind(userId, ...fallbackExpected),
   ]);
   return toVaultGeneration(results[1]?.results[0] as VaultGenerationRow | undefined);
 };
@@ -630,6 +642,30 @@ export const isPasskeyWrapped = async (
     .first<{ 1: number }>();
 
   return row !== null;
+};
+
+/**
+ * Atomically delete a provisional passkey row by its row id only while it has no `vault_passkey_wrap`.
+ * Single-statement so a concurrent `finalizePasskeyUnlock` cannot interleave between checking the
+ * wrap and removing the passkey row.
+ */
+export const deleteProvisionalPasskeyById = async (
+  db: D1Database,
+  userId: string,
+  passkeyId: string,
+): Promise<boolean> => {
+  const result = await db
+    .prepare(
+      `DELETE FROM passkey
+       WHERE id = ? AND userId = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM vault_passkey_wrap w
+           WHERE w.user_id = passkey.userId AND w.passkey_id = passkey.id
+         )`,
+    )
+    .bind(passkeyId, userId)
+    .run();
+  return result.meta.changes === 1;
 };
 
 /**

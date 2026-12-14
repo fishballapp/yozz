@@ -26,13 +26,14 @@ import {
   usernameFor,
 } from '../../addresses/autoconfig';
 import { keepCompose } from '../../compose/intent';
+import { useFeedback } from '../../feedback/FeedbackProvider';
 import { webMailDiagnostic } from '../../feedback/mail-problem';
 import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { useMail } from '../../store/MailProvider';
-import { Button, buttonClass, linkClass } from '../../ui/Button';
+import { Button, buttonClass, LinkButton, linkClass } from '../../ui/Button';
 import { Checkbox } from '../../ui/Checkbox';
 import { FieldRow, Input, PasswordInput } from '../../ui/Field';
-import { Definition } from '../../ui/PageSection';
+import { Definition, proseClass } from '../../ui/PageSection';
 import { AuthColumn } from '../../vault/AuthColumn';
 import { SetupSteps } from '../../vault/SetupSteps';
 import { vaultFailureOf } from '../../vault/screen-policy';
@@ -63,18 +64,116 @@ const STEPS: Record<StepId, { readonly number: number; readonly title: string }>
 /** Google takes only an app password over IMAP and SMTP, and makes it on this page. */
 const GOOGLE_APP_PASSWORDS = 'https://myaccount.google.com/apppasswords';
 
-/** A Google address, or one whose servers are Google's (a Workspace domain). */
-const isGoogleMail = (address: string, servers: Servers): boolean => {
-  const isGoogleHost = (host: string) => {
-    const name = host.trim().toLowerCase();
-    return name === 'gmail.com' || name === 'googlemail.com' || name.endsWith('.gmail.com');
-  };
+/** How Google shows an app password: four groups of four letters, or the 16 letters pasted raw. */
+const GOOGLE_APP_PASSWORD_GROUPS = /^[a-z]{4}(?: [a-z]{4}){3}$/i;
+const GOOGLE_APP_PASSWORD_RAW = /^[a-z]{16}$/i;
+
+/** The hosts this address will use: SMTP alone for Send-only, IMAP and SMTP otherwise. */
+const activeHostsOf = (servers: Servers, isSendOnly: boolean): readonly string[] =>
+  isSendOnly ? [servers.smtpHost] : [servers.imapHost, servers.smtpHost];
+
+const isGoogleName = (name: string): boolean => {
+  const lowered = name.trim().toLowerCase();
   return (
-    isGoogleHost(domainOf(address) ?? '') ||
-    isGoogleHost(servers.imapHost) ||
-    isGoogleHost(servers.smtpHost)
+    lowered === 'gmail.com' ||
+    lowered === 'googlemail.com' ||
+    lowered.endsWith('.gmail.com') ||
+    lowered.endsWith('.googlemail.com')
   );
 };
+
+/**
+ * Every server this address will use is Google's: a Gmail address, or a Workspace domain whose
+ * servers are Google's. A host not filled in yet counts by the address's domain.
+ */
+const isGoogleMail = (address: string, servers: Servers, isSendOnly: boolean): boolean => {
+  const domain = domainOf(address) ?? '';
+  return activeHostsOf(servers, isSendOnly).every(host =>
+    isGoogleName(host.trim() === '' ? domain : host),
+  );
+};
+
+/**
+ * Google shows an app password in spaced groups, and a pasted one keeps the spaces. Only a password
+ * bound for Google's servers is touched: anywhere else a space may be part of it.
+ */
+const credentialFor = (password: string, isGoogle: boolean): string => {
+  if (!isGoogle) return password;
+  const trimmed = password.trim();
+  if (GOOGLE_APP_PASSWORD_GROUPS.test(trimmed)) return trimmed.replaceAll(' ', '');
+  if (GOOGLE_APP_PASSWORD_RAW.test(trimmed)) return trimmed;
+  return password;
+};
+
+/** Outlook.com's own domains, whose mailboxes are Microsoft accounts rather than Microsoft 365. */
+const MICROSOFT_CONSUMER_DOMAINS: ReadonlySet<string> = new Set([
+  'outlook.com',
+  'outlook.co.uk',
+  'outlook.fr',
+  'outlook.de',
+  'outlook.es',
+  'outlook.it',
+  'outlook.jp',
+  'outlook.in',
+  'outlook.com.au',
+  'outlook.com.br',
+  'hotmail.com',
+  'hotmail.co.uk',
+  'hotmail.fr',
+  'hotmail.de',
+  'hotmail.es',
+  'hotmail.it',
+  'hotmail.ca',
+  'hotmail.com.au',
+  'hotmail.com.br',
+  'live.com',
+  'live.co.uk',
+  'live.fr',
+  'live.de',
+  'live.it',
+  'live.ca',
+  'live.com.au',
+  'msn.com',
+  'windowslive.com',
+]);
+
+/**
+ * Microsoft's IMAP and SMTP hosts, consumer and Microsoft 365 alike (`outlook.office365.com`,
+ * `imap-mail.outlook.com`, `smtp.office365.com`). ponytail: a custom domain whose MX is
+ * `*.mx.microsoft` is not in ISPDB yet, so it looks up as nothing found and its typed hosts are what
+ * catch it; un-park when ISPDB maps those MX hosts.
+ */
+const isMicrosoftHost = (host: string): boolean => {
+  const name = host.trim().toLowerCase();
+  return name.endsWith('.office365.com') || name.endsWith('.outlook.com');
+};
+
+/**
+ * Microsoft takes only its own OAuth sign-in, which YOZZ does not do yet, so an address that would
+ * reach its servers is told so instead of failing at the password. Send-only over another SMTP server
+ * is still open to a Microsoft 365 address.
+ */
+const MICROSOFT_NOTICES = {
+  consumer: {
+    lead: "Microsoft accounts can't connect to YOZZ yet.",
+    body: "Outlook, Hotmail, Live and MSN mailboxes require Microsoft's OAuth sign-in.",
+  },
+  business: {
+    lead: "Microsoft 365 mailboxes can't connect to YOZZ yet.",
+    body: "They require Microsoft's OAuth sign-in. To send from this address through a separate SMTP server, tick Send-only above.",
+  },
+} as const;
+
+const MICROSOFT_SEND_ONLY_ERROR =
+  "Microsoft's SMTP servers use port 587 (STARTTLS), which YOZZ's relay doesn't carry. Enter a separate SMTP server on port 465.";
+
+const MICROSOFT_MANUAL_ERROR =
+  "Microsoft 365 mailboxes require Microsoft's OAuth sign-in, which YOZZ doesn't support yet. To send from this address through a separate SMTP server, tick Send-only above.";
+
+const isMicrosoftAutoconfig = (config: MailAutoconfig | null): boolean =>
+  config !== null &&
+  ((config.imap !== null && isMicrosoftHost(config.imap.host)) ||
+    (config.smtp !== null && isMicrosoftHost(config.smtp.host)));
 
 type Lookup =
   | { readonly state: 'idle' }
@@ -158,13 +257,14 @@ const demoLookup = async (domain: string): Promise<AutoconfigLookup> => {
 const IsFirstAddress = createContext(false);
 
 const SUBLINE =
-  "An address you already own. Its password is checked with your provider before it's saved.";
+  "Any address you already own, such as Gmail or a custom domain. Its password is checked with your provider before it's saved.";
 
 export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
   const navigate = useNavigate();
   // The setup frame is on `--ink`; the settings pane is sunken.
   const ground = isFirst ? 'page' : 'sunken';
   const { identities, putAddress, watchSession, isDemo: demo } = useMail();
+  const { isEnabled: isFeedbackEnabled, openFeedback } = useFeedback();
 
   const [open, setOpen] = useState<StepId>('address');
   const [done, setDone] = useState<ReadonlySet<StepId>>(() => new Set());
@@ -197,9 +297,21 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
   const found =
     lookup.state === 'done' && lookup.result.status === 'found' ? lookup.result.config : null;
   const needsImap = !isSendOnly;
-  // A complete found set is shown as facts; anything missing, or never found, is typed in.
-  const isComplete = found !== null && found.smtp !== null && (!needsImap || found.imap !== null);
+  const isMicrosoftConsumer = MICROSOFT_CONSUMER_DOMAINS.has(domainOf(lookedUpFor ?? '') ?? '');
+  const isMicrosoftFound = isMicrosoftAutoconfig(found);
+  // A complete found set is shown as facts; anything missing, Microsoft, or never found is typed in.
+  const isComplete =
+    found !== null &&
+    !isMicrosoftFound &&
+    found.smtp !== null &&
+    (!needsImap || found.imap !== null);
   const showFacts = isComplete && !isEditingServers;
+  const isGoogle = isGoogleMail(lookedUpFor ?? '', servers, isSendOnly);
+  const microsoftNotice: keyof typeof MICROSOFT_NOTICES | null = (() => {
+    if (isMicrosoftConsumer) return 'consumer';
+    if (!isSendOnly && isMicrosoftFound) return 'business';
+    return null;
+  })();
   const serversProblem =
     problem !== null && (problem.at === 'servers' || problem.at === 'server')
       ? problemLine(problem)
@@ -230,10 +342,12 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
     lookupSeq.current += 1;
     const seq = lookupSeq.current;
     setLookup({ state: 'looking', domain: domainToFind });
-    // The servers and username belong to the address they were looked up for, so a new address resets them.
+    // The servers, Send-only choice and credentials belong to the address they were looked up for, so a new address resets them.
+    setIsSendOnly(false);
     setServers(BLANK_SERVERS);
     setIsEditingServers(false);
     setUsername(forAddress);
+    setPassword('');
     mark('servers', false);
     setProblem(current => (current?.at === 'servers' || current?.at === 'server' ? null : current));
     const result = demo ? await demoLookup(domainToFind) : await lookupMailServers(domainToFind);
@@ -284,6 +398,13 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
       setProblem({ at: 'servers', message: SERVERS_INVALID });
       return;
     }
+    if (activeHostsOf(servers, isSendOnly).some(isMicrosoftHost)) {
+      setProblem({
+        at: 'servers',
+        message: isSendOnly ? MICROSOFT_SEND_ONLY_ERROR : MICROSOFT_MANUAL_ERROR,
+      });
+      return;
+    }
     setProblem(null);
     setIsEditingServers(false);
     mark('servers', true);
@@ -305,6 +426,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
         // The address that was validated and looked up, never whatever the field says now.
         const validated = lookedUpFor ?? '';
         const login = username.trim() === '' ? validated : username.trim();
+        const credential = credentialFor(password, isGoogle);
         const record: AddressRecord = addressRecordSchema.parse({
           address: validated,
           ...(senderName.trim() === '' ? {} : { senderName: senderName.trim() }),
@@ -312,7 +434,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
             host: servers.smtpHost.trim(),
             port: Number(servers.smtpPort),
             username: login,
-            password,
+            password: credential,
           },
           ...(isSendOnly
             ? {}
@@ -321,7 +443,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                   host: servers.imapHost.trim(),
                   port: Number(servers.imapPort),
                   username: login,
-                  password,
+                  password: credential,
                 },
               }),
         });
@@ -380,16 +502,37 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
 
   /** What the lookup said about the servers, in one line. */
   const serversNote = (): string => {
+    if (isComplete) return `Found ${domain}'s settings.`;
+    if (isSendOnly) {
+      return isMicrosoftFound
+        ? 'Enter a separate SMTP server for this address. Only port 465 works through the relay.'
+        : `Nothing was found for ${domain}. Enter an SMTP server from your provider. Only port 465 works through the relay.`;
+    }
     if (found !== null) {
-      return isComplete
-        ? `Found ${domain}'s settings.`
-        : `Found part of ${domain}'s settings. Enter the rest.`;
+      return `Found part of ${domain}'s settings. Enter the rest. Only ports 993 and 465 work through the relay.`;
     }
     return `Nothing was found for ${domain}. Your provider's help pages list these settings. Only ports 993 and 465 work through the relay.`;
   };
 
-  const setServer = (key: keyof Servers) => (value: string) =>
+  const setServer = (key: keyof Servers) => (value: string) => {
     setServers(current => ({ ...current, [key]: value }));
+    clearProblem('servers');
+    // A password typed for one server must not be tried against another.
+    if (key === 'imapHost' || key === 'smtpHost') setPassword('');
+  };
+
+  const changeSendOnly = (checked: boolean) => {
+    setIsSendOnly(checked);
+    clearProblem('servers');
+    // The active server set changed, so a password typed before is never tried against new endpoints.
+    setPassword('');
+    // Send-only is how a Microsoft 365 address sends through another server, so Microsoft's own
+    // SMTP host makes way for it.
+    if (checked && isMicrosoftHost(servers.smtpHost)) {
+      setServers(current => ({ ...current, smtpHost: '', smtpPort: BLANK_SERVERS.smtpPort }));
+      setIsEditingServers(true);
+    }
+  };
 
   const serverFields = (
     <div className="space-y-4">
@@ -462,7 +605,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                         setAddress(event.target.value);
                         clearProblem('address');
                       }}
-                      placeholder="you@yourdomain.com"
+                      placeholder="you@example.com"
                     />
                     {problem?.at === 'address' && (
                       <p role="alert" className="text-base text-danger">
@@ -508,60 +651,88 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
           {open === 'servers' ? (
             <OpenStep step="servers" error={serversProblem}>
               <form onSubmit={continueFromServers}>
-                {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the input inside the label. */}
-                <label className="mb-4 flex min-h-11 items-start gap-2.5 text-base text-paper lg:min-h-0">
-                  <Checkbox
-                    label="Send-only"
-                    checked={isSendOnly}
-                    onCheckedChange={checked => setIsSendOnly(checked)}
-                    className="h-5 w-3.25 shrink-0"
-                  />
-                  <span>
-                    Send-only
-                    <span className="block text-2xs text-paper-faint">
-                      Only send from this address; its inbox isn't read here.
+                {!isMicrosoftConsumer && (
+                  // biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the input inside the label.
+                  <label className="mb-4 flex min-h-11 items-start gap-2.5 text-base text-paper lg:min-h-0">
+                    <Checkbox
+                      label="Send-only"
+                      checked={isSendOnly}
+                      onCheckedChange={changeSendOnly}
+                      className="h-5 w-3.25 shrink-0"
+                    />
+                    <span>
+                      Send-only
+                      <span className="block text-2xs text-paper-faint">
+                        Only send from this address; its inbox isn't read here.
+                      </span>
                     </span>
-                  </span>
-                </label>
-                <div className="flex items-center justify-between gap-4">
-                  <p className="text-base text-paper-dim">
-                    {serversNote()}
-                    {/* The lookup itself broke, not the domain's settings: nothing found is normal. */}
-                    {lookup.state === 'done' && lookup.result.status === 'unavailable' && (
-                      <ReportProblemLink isPrefixed />
-                    )}
-                  </p>
-                  {showFacts && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="-mr-2.5 shrink-0"
-                      autoFocus
-                      onClick={() => setIsEditingServers(true)}
-                    >
-                      Edit
-                    </Button>
-                  )}
-                </div>
-                {showFacts ? (
-                  <dl className="mt-3">
-                    {needsImap && (
-                      <Definition term="IMAP">
-                        {servers.imapHost}:{servers.imapPort}
-                      </Definition>
-                    )}
-                    <Definition term="SMTP">
-                      {servers.smtpHost}:{servers.smtpPort}
-                    </Definition>
-                  </dl>
-                ) : (
-                  <div className="mt-4 space-y-4">{serverFields}</div>
+                  </label>
                 )}
-                <StepActions>
-                  <Button type="submit" variant="primary">
-                    Continue
-                  </Button>
-                </StepActions>
+                {microsoftNotice !== null ? (
+                  <>
+                    <div className="border-y border-rule bg-ink-raised px-4 py-3.5">
+                      <p className="label-rule">Not supported yet</p>
+                      <p className={cn('mt-2 text-paper-dim', proseClass)}>
+                        <span className="text-paper">
+                          {MICROSOFT_NOTICES[microsoftNotice].lead}
+                        </span>{' '}
+                        {MICROSOFT_NOTICES[microsoftNotice].body}
+                      </p>
+                    </div>
+                    <StepActions>
+                      <Button variant="secondary" autoFocus onClick={() => reopen('address')}>
+                        Use a different address
+                      </Button>
+                      {isFeedbackEnabled && (
+                        <LinkButton onClick={() => openFeedback({ kind: 'idea' })}>
+                          Tell us you need this
+                        </LinkButton>
+                      )}
+                    </StepActions>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-4">
+                      <p className="text-base text-paper-dim">
+                        {serversNote()}
+                        {/* The lookup itself broke, not the domain's settings: nothing found is normal. */}
+                        {lookup.state === 'done' && lookup.result.status === 'unavailable' && (
+                          <ReportProblemLink isPrefixed />
+                        )}
+                      </p>
+                      {showFacts && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="-mr-2.5 shrink-0"
+                          autoFocus
+                          onClick={() => setIsEditingServers(true)}
+                        >
+                          Edit
+                        </Button>
+                      )}
+                    </div>
+                    {showFacts ? (
+                      <dl className="mt-3">
+                        {needsImap && (
+                          <Definition term="IMAP">
+                            {servers.imapHost}:{servers.imapPort}
+                          </Definition>
+                        )}
+                        <Definition term="SMTP">
+                          {servers.smtpHost}:{servers.smtpPort}
+                        </Definition>
+                      </dl>
+                    ) : (
+                      <div className="mt-4 space-y-4">{serverFields}</div>
+                    )}
+                    <StepActions>
+                      <Button type="submit" variant="primary">
+                        Continue
+                      </Button>
+                    </StepActions>
+                  </>
+                )}
               </form>
             </OpenStep>
           ) : (
@@ -590,13 +761,15 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                     />
                   </FieldRow>
                   <FieldRow
-                    label="Password"
+                    label={isGoogle ? 'App password' : 'Password'}
                     htmlFor="connect-password"
                     hint={
                       <>
-                        {isGoogleMail(lookedUpFor ?? '', servers) ? (
+                        {isGoogle ? (
                           <>
-                            Gmail needs an app password, not your Google password.{' '}
+                            Use a Google app password, not your Google password. 2-Step Verification
+                            must be on first, or Google's page says it isn't available (Workspace
+                            admins may disable it).{' '}
                             <a
                               href={GOOGLE_APP_PASSWORDS}
                               target="_blank"
@@ -608,7 +781,7 @@ export const AddAddress = ({ isFirst = false }: { isFirst?: boolean }) => {
                             .
                           </>
                         ) : (
-                          'An app password if your provider issues them. iCloud requires one.'
+                          'Use an app password if your provider issues them.'
                         )}{' '}
                         Encrypted on this device before YOZZ stores it. Only you hold the key.
                       </>

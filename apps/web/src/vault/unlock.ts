@@ -23,12 +23,15 @@ import {
 import { type DeviceRecordStore, openDeviceRecordStore } from './device-record-store';
 import { automaticPasskeyName, normalizePasskeyName } from './passkey-name';
 import {
+  AUTHENTICATOR_LACKS_PRF,
+  BROWSER_LACKS_PRF,
   checkPasskeyPrfCapability,
   evaluatePrfForCredential,
   extractPrfOutput,
   getPrfEnableInput,
   getPrfEvalInput,
   isPrfEnabled,
+  PasskeyCancelledError,
   PasskeyPrfError,
 } from './passkey-prf';
 import { forgetRevisionMarks } from './revision-marks';
@@ -62,13 +65,33 @@ export class WrongPasswordError extends UnlockError {
   }
 }
 
+/**
+ * What the authenticator already holding a passkey means where it happens. In Settings the account
+ * has a working passkey there; at enrolment there is no vault yet, so it can only be one an earlier
+ * setup left unfinished.
+ */
+const ALREADY_REGISTERED: Record<'session' | 'enrolment', string> = {
+  session:
+    'This authenticator already has a passkey for this account. Choose a different authenticator or device.',
+  enrolment:
+    'This authenticator already has an unfinished passkey for this account. Delete the YOZZ passkey from your authenticator and try again, or use a password.',
+};
+
 /** The authenticator or password manager already holds a passkey for this account (`excludeCredentials` matched). */
 export class PasskeyAlreadyRegisteredError extends UnlockError {
-  constructor() {
-    super(
-      "A passkey for this account is already in this device's password manager, so a second one was not saved.",
-    );
+  constructor(context: keyof typeof ALREADY_REGISTERED = 'session') {
+    super(ALREADY_REGISTERED[context]);
     this.name = 'PasskeyAlreadyRegisteredError';
+  }
+}
+
+/** The account already has a vault, so creating another would strand every record under the first one's key. */
+export class AlreadyEnrolledError extends UnlockError {
+  constructor(mode: 'password' | 'passkey') {
+    super(
+      `This account already logs in with a ${mode}. Log in with it instead: creating another would leave every saved record unreadable.`,
+    );
+    this.name = 'AlreadyEnrolledError';
   }
 }
 
@@ -245,12 +268,14 @@ export const loginWithPassword = async ({
  */
 const refuseIfAlreadyEnrolled = async (api: AccountVaultApi): Promise<void> => {
   const status = await api.getUnlockStatus();
-  if (status.mode !== null) {
-    throw new UnlockError(
-      `This account already logs in with a ${status.mode}. Switch modes to keep it, or start again first — creating one now would leave every saved record unreadable.`,
-    );
-  }
+  if (status.mode !== null) throw new AlreadyEnrolledError(status.mode);
 };
+
+const AUTHENTICATOR_LACKS_PRF_ENROLMENT =
+  "This authenticator doesn't support passkey encryption. Try another authenticator, or use a password.";
+
+const PASSKEY_LOGIN_LACKS_PRF =
+  "This passkey can't unlock YOZZ on this device. Log in on a device where it works, then link this browser from Settings.";
 
 /**
  * An orphaned credential stays in the chooser and is refused at sign-in for having no wrap. Better
@@ -261,10 +286,14 @@ const discardProvisionalPasskey = async ({
   userId,
   passkeyId,
   cause,
+  context,
+  isFinalizing,
 }: {
   readonly userId: string;
   readonly passkeyId: string;
   readonly cause: unknown;
+  readonly context: 'session' | 'enrolment';
+  readonly isFinalizing: boolean;
 }): Promise<never> => {
   if (!passkeyId) throw cause;
   const result = await deletePasskeyAuthenticator({ userId, passkeyId }).catch(err => ({
@@ -273,11 +302,39 @@ const discardProvisionalPasskey = async ({
   const err = (result as { error?: { status?: number; code?: string } } | undefined)?.error;
   // A 404 / PASSKEY_NOT_FOUND means the server already discarded the unwrapped provisional row.
   if (err && err.status !== 404 && err.code !== 'PASSKEY_NOT_FOUND') {
+    if (err.code === 'PASSKEY_IN_USE') {
+      if (context === 'enrolment') throw new AlreadyEnrolledError('passkey');
+      throw new PasskeyPrfError(
+        'This passkey finished setting up on your account. Reload to continue.',
+      );
+    }
+    if (isFinalizing) {
+      throw new PasskeyPrfError(
+        "Couldn't confirm whether passkey setup finished. Reload and try logging in before removing the passkey from your authenticator.",
+      );
+    }
     throw new PasskeyPrfError(
-      `${cause instanceof Error ? cause.message : String(cause)} — and the provisional passkey could not be removed; delete it from your authenticator`,
+      context === 'enrolment'
+        ? "Passkey setup didn't finish, and the unfinished passkey couldn't be removed. Delete the YOZZ passkey from your authenticator before trying again, or use a password."
+        : "Passkey setup didn't finish, and the unfinished passkey couldn't be removed. Delete the YOZZ passkey from your authenticator before trying again.",
     );
   }
   throw cause;
+};
+
+/**
+ * A tab closed between the two enrolment prompts leaves a passkey row with no wrap. While the account
+ * has no vault every row is such a leftover, and its id in `excludeCredentials` would refuse the
+ * authenticator that holds it, so they go before a new one is registered. Best-effort: one that
+ * stays is refused at registration with a message that says what to do.
+ * ponytail: a second tab enrolling a passkey at the same moment loses its provisional row here and
+ * fails its finalisation; un-park when seen.
+ */
+const discardUnfinishedPasskeys = async (userId: string): Promise<void> => {
+  const listed = await Promise.try(() => listPasskeyAuthenticators(userId)).catch(() => null);
+  await Promise.allSettled(
+    (listed?.data ?? []).map(({ id }) => deletePasskeyAuthenticator({ userId, passkeyId: id })),
+  );
 };
 
 /**
@@ -311,11 +368,12 @@ const readCeremony = (result: unknown): PasskeyCeremony => {
 };
 
 /** `create()` associates the PRF key but does not reliably return PRF output; `derivePasskeyKey` gets it. */
-const registerPrfPasskey = async (userId: string): Promise<PasskeyCeremony> => {
+const registerPrfPasskey = async (
+  userId: string,
+  context: 'session' | 'enrolment',
+): Promise<PasskeyCeremony> => {
   if ((await checkPasskeyPrfCapability()) === 'unsupported') {
-    throw new PasskeyPrfError(
-      'This browser cannot use a passkey to unlock your saved addresses. Use a password instead.',
-    );
+    throw new PasskeyPrfError(BROWSER_LACKS_PRF);
   }
 
   let regRes: Awaited<ReturnType<typeof authAddPasskey>>;
@@ -323,7 +381,7 @@ const registerPrfPasskey = async (userId: string): Promise<PasskeyCeremony> => {
     regRes = await authAddPasskey({ userId, extensions: getPrfEnableInput() });
   } catch (err) {
     if (err instanceof Error && err.name === 'InvalidStateError') {
-      throw new PasskeyAlreadyRegisteredError();
+      throw new PasskeyAlreadyRegisteredError(context);
     }
     throw err;
   }
@@ -336,10 +394,10 @@ const registerPrfPasskey = async (userId: string): Promise<PasskeyCeremony> => {
     code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED' ||
     regRes.error?.message === 'Previously registered'
   ) {
-    throw new PasskeyAlreadyRegisteredError();
+    throw new PasskeyAlreadyRegisteredError(context);
   }
   if (code === 'ERROR_CEREMONY_ABORTED' || regRes.error?.message === 'Registration cancelled') {
-    throw new PasskeyPrfError('Registration cancelled');
+    throw new PasskeyCancelledError();
   }
   if (regRes.error || !regRes.data) {
     throw new PasskeyPrfError(regRes.error?.message || 'Passkey registration failed');
@@ -352,16 +410,27 @@ const registerPrfPasskey = async (userId: string): Promise<PasskeyCeremony> => {
 const derivePasskeyKey = async (
   userId: string,
   { credentialId, rowId, clientExtensionResults }: PasskeyCeremony,
+  context: 'session' | 'enrolment',
 ): Promise<CryptoKey> => {
+  const lacksPrfMessage =
+    context === 'enrolment' ? AUTHENTICATOR_LACKS_PRF_ENROLMENT : AUTHENTICATOR_LACKS_PRF;
   try {
     if (!isPrfEnabled(clientExtensionResults)) {
-      throw new PasskeyPrfError(
-        'This passkey cannot unlock your saved addresses. Try another one, or use a password instead.',
-      );
+      throw new PasskeyPrfError(lacksPrfMessage);
     }
     return await derivePasskeyEncKey(await evaluatePrfForCredential(credentialId));
   } catch (err) {
-    return discardProvisionalPasskey({ userId, passkeyId: rowId, cause: err });
+    const cause =
+      err instanceof PasskeyPrfError && err.message === AUTHENTICATOR_LACKS_PRF
+        ? new PasskeyPrfError(lacksPrfMessage)
+        : err;
+    return discardProvisionalPasskey({
+      userId,
+      passkeyId: rowId,
+      cause,
+      context,
+      isFinalizing: false,
+    });
   }
 };
 
@@ -377,9 +446,10 @@ export const createPasskeyVault = async ({
 }): Promise<UnlockedVaultSession> => {
   const named = api.forAccount(account.userId);
   await refuseIfAlreadyEnrolled(named);
+  await discardUnfinishedPasskeys(account.userId);
 
-  const passkey = await registerPrfPasskey(account.userId);
-  const encKey = await derivePasskeyKey(account.userId, passkey);
+  const passkey = await registerPrfPasskey(account.userId, 'enrolment');
+  const encKey = await derivePasskeyKey(account.userId, passkey, 'enrolment');
   const { vault, wrappedDek } = await createVault({ encKey });
 
   let finalized: { readonly createdAt: number; readonly unlockVersion: number };
@@ -395,6 +465,8 @@ export const createPasskeyVault = async ({
       userId: account.userId,
       passkeyId: passkey.rowId,
       cause: err,
+      context: 'enrolment',
+      isFinalizing: true,
     });
   }
 
@@ -430,7 +502,15 @@ export const loginWithPasskey = async ({
 
   const account = accountOf(authRes.data.user);
   const { credentialId, clientExtensionResults } = readCeremony(authRes);
-  const encKey = await derivePasskeyEncKey(extractPrfOutput(clientExtensionResults));
+  const prfOutput = (() => {
+    try {
+      return extractPrfOutput(clientExtensionResults);
+    } catch (err) {
+      if (err instanceof PasskeyPrfError) throw new PasskeyPrfError(PASSKEY_LOGIN_LACKS_PRF);
+      throw err;
+    }
+  })();
+  const encKey = await derivePasskeyEncKey(prfOutput);
 
   const named = api.forAccount(account.userId);
   const [status, wrappedDek] = await Promise.all([
@@ -489,10 +569,10 @@ const wrapUnderNewPasskey = async (
   | SessionEnded
 > => {
   const { userId } = currentSession;
-  const passkey = await registerPrfPasskey(userId);
+  const passkey = await registerPrfPasskey(userId, 'session');
   // An ended session leaves the provisional passkey: what ended it took the cookie that could delete it.
   if (!isCurrent()) return SESSION_ENDED;
-  const encKey = await derivePasskeyKey(userId, passkey);
+  const encKey = await derivePasskeyKey(userId, passkey, 'session');
   const wrappedDek = await rewrapDek(currentSession, { encKey }, currentSession.wrappedDek);
   if (!isCurrent()) return SESSION_ENDED;
 
@@ -506,7 +586,13 @@ const wrapUnderNewPasskey = async (
       wrappedDek,
     });
   } catch (err) {
-    return discardProvisionalPasskey({ userId, passkeyId: passkey.rowId, cause: err });
+    return discardProvisionalPasskey({
+      userId,
+      passkeyId: passkey.rowId,
+      cause: err,
+      context: 'session',
+      isFinalizing: true,
+    });
   }
   if (!isCurrent()) return SESSION_ENDED;
   const name = await nameNewPasskey(userId, passkey.rowId);

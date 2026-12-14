@@ -5,8 +5,11 @@ import type { UnlockStatusV2Response } from '@yozz.app/vault-contract';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountVaultApi, VaultApiClient } from './api';
+import { AUTHENTICATOR_LACKS_PRF } from './passkey-prf';
 import { createIndexedDbRevisionMarks } from './revision-marks';
+import { vaultFailureOf } from './screen-policy';
 import {
+  AlreadyEnrolledError,
   addPasskeyToSession,
   changePasswordOfSession,
   confirmIdentity,
@@ -485,6 +488,19 @@ describe('Vault unlock and session orchestration', () => {
       PASSKEY_DERIVES_ANOTHER_KEY,
     );
 
+    // A browser or authenticator that returns no PRF output at login is pointed to pairing, not a password.
+    mocks.signInPasskey.mockResolvedValueOnce({
+      data: { session: {}, user: userOf(ALICE) },
+      webauthn: {
+        response: { id: 'pk-registered-id' },
+        clientExtensionResults: {},
+      },
+    });
+    const loginErr = await loginWithPasskey({ api, idbFactory }).catch((err: unknown) => err);
+    expect(loginErr).toBeInstanceOf(Error);
+    expect((loginErr as Error).message).toContain('link this browser from Settings');
+    expect((loginErr as Error).message).not.toContain('password');
+
     enrolled.store.close();
   });
 
@@ -500,7 +516,7 @@ describe('Vault unlock and session orchestration', () => {
     mocks.deletePasskey.mockResolvedValue({ error: { message: 'network down' } });
 
     await expect(createPasskeyVault({ account: ALICE, api, idbFactory })).rejects.toThrow(
-      /could not be removed/,
+      "Passkey setup didn't finish, and the unfinished passkey couldn't be removed. Delete the YOZZ passkey from your authenticator before trying again, or use a password.",
     );
     // The row id: `/passkey/delete-passkey` resolves `where: [{ field: 'id' }]`.
     expect(mocks.deletePasskey).toHaveBeenCalledWith({ userId: 'user-123', passkeyId: 'pk-row' });
@@ -524,8 +540,9 @@ describe('Vault unlock and session orchestration', () => {
       },
     });
 
-    await expect(createPasskeyVault({ account: ALICE, api, idbFactory })).rejects.toThrow(
-      /already logs in with a password/,
+    // Its own type, which the enrol screen takes as "log in instead".
+    await expect(createPasskeyVault({ account: ALICE, api, idbFactory })).rejects.toBeInstanceOf(
+      AlreadyEnrolledError,
     );
     // Before registering anything.
     expect(mocks.addPasskey).not.toHaveBeenCalled();
@@ -1361,9 +1378,12 @@ describe('Vault unlock and session orchestration', () => {
         },
       });
 
-      await expect(
-        addPasskeyToSession({ currentSession: session, isCurrent: () => true, api }),
-      ).rejects.toBeInstanceOf(PasskeyAlreadyRegisteredError);
+      const refusal = addPasskeyToSession({ currentSession: session, isCurrent: () => true, api });
+      await expect(refusal).rejects.toBeInstanceOf(PasskeyAlreadyRegisteredError);
+      // In Settings the account has a working passkey there, not an unfinished one.
+      await expect(refusal).rejects.toThrow(
+        'This authenticator already has a passkey for this account. Choose a different authenticator or device.',
+      );
       session.store.close();
     });
 
@@ -1386,6 +1406,213 @@ describe('Vault unlock and session orchestration', () => {
         addPasskeyToSession({ currentSession: session, isCurrent: () => true, api }),
       ).rejects.toBeInstanceOf(PasskeyAlreadyRegisteredError);
       session.store.close();
+    });
+  });
+});
+
+describe('creating a passkey vault, when a prompt or the authenticator says no', () => {
+  const CANCELLED = 'The passkey prompt was cancelled or timed out. Try again.';
+  let idbFactory: IDBFactory;
+  let worker: ReturnType<typeof createMockWorker>;
+  let alice: AccountVaultApi;
+
+  /** Prompt 1 succeeds: a provisional passkey row exists from here on. */
+  const registered = () =>
+    mocks.addPasskey.mockResolvedValueOnce({
+      data: { id: 'pk-row' },
+      webauthn: {
+        response: { id: 'pk-cred-0002' },
+        clientExtensionResults: { prf: { enabled: true } },
+      },
+    });
+
+  const failureOfEnrolment = async () => {
+    const thrown = await createPasskeyVault({ account: ALICE, api: worker.api, idbFactory }).then(
+      () => {
+        throw new Error('the enrolment was expected to fail');
+      },
+      (error: unknown) => error,
+    );
+    return vaultFailureOf(thrown);
+  };
+
+  beforeEach(() => {
+    idbFactory = new IDBFactory();
+    worker = createMockWorker();
+    alice = worker.vaultOf(ALICE.userId);
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    mocks.listPasskeys.mockResolvedValue({ data: [], error: null });
+    mocks.deletePasskey.mockResolvedValue({ data: { status: true }, error: null });
+    mocks.renamePasskey.mockResolvedValue({ data: {}, error: null });
+  });
+
+  it('says a first prompt Better Auth reports as aborted was cancelled, and leaves nothing to discard', async () => {
+    mocks.addPasskey.mockResolvedValueOnce({
+      data: null,
+      error: { code: 'ERROR_CEREMONY_ABORTED', message: 'Registration cancelled', status: 400 },
+    });
+
+    expect(await failureOfEnrolment()).toEqual({ message: CANCELLED, isReportable: false });
+    expect(mocks.deletePasskey).not.toHaveBeenCalled();
+    expect(alice.finalizePasskeyUnlock).not.toHaveBeenCalled();
+  });
+
+  it('says a first prompt dismissed with NotAllowedError was cancelled', async () => {
+    const dismissed = new Error('The operation either timed out or was not allowed.');
+    dismissed.name = 'NotAllowedError';
+    mocks.addPasskey.mockRejectedValueOnce(dismissed);
+
+    expect(await failureOfEnrolment()).toEqual({ message: CANCELLED, isReportable: false });
+    expect(alice.finalizePasskeyUnlock).not.toHaveBeenCalled();
+  });
+
+  it('says a second prompt that resolved to nothing was cancelled, and discards the provisional passkey', async () => {
+    registered();
+    vi.stubGlobal('navigator', { credentials: { get: vi.fn(async () => null) } });
+
+    expect(await failureOfEnrolment()).toEqual({ message: CANCELLED, isReportable: false });
+    expect(mocks.deletePasskey).toHaveBeenCalledWith({ userId: ALICE.userId, passkeyId: 'pk-row' });
+    expect(alice.finalizePasskeyUnlock).not.toHaveBeenCalled();
+  });
+
+  it('says a second prompt aborted with AbortError was cancelled, and discards the provisional passkey', async () => {
+    registered();
+    const aborted = new Error('The operation was aborted.');
+    aborted.name = 'AbortError';
+    vi.stubGlobal('navigator', {
+      credentials: {
+        get: vi.fn(async () => {
+          throw aborted;
+        }),
+      },
+    });
+
+    expect(await failureOfEnrolment()).toEqual({ message: CANCELLED, isReportable: false });
+    expect(mocks.deletePasskey).toHaveBeenCalledWith({ userId: ALICE.userId, passkeyId: 'pk-row' });
+  });
+
+  it('says an authenticator without PRF cannot do passkey encryption, and discards its passkey', async () => {
+    mocks.addPasskey.mockResolvedValueOnce({
+      data: { id: 'pk-row' },
+      webauthn: {
+        response: { id: 'pk-cred-0002' },
+        clientExtensionResults: { prf: { enabled: false } },
+      },
+    });
+
+    expect(await failureOfEnrolment()).toEqual({
+      message: `${AUTHENTICATOR_LACKS_PRF.slice(0, -1)}, or use a password.`,
+      isReportable: false,
+    });
+    expect(mocks.deletePasskey).toHaveBeenCalledWith({ userId: ALICE.userId, passkeyId: 'pk-row' });
+  });
+
+  it('redirects to login instead of advising deletion when a lost finalisation response already wrapped the passkey', async () => {
+    registered();
+    mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(14));
+    const failingApi: VaultApiClient = {
+      ...worker.api,
+      forAccount: userId => ({
+        ...worker.api.forAccount(userId),
+        finalizePasskeyUnlock: async () => {
+          throw new Error('connection dropped');
+        },
+      }),
+    };
+    mocks.deletePasskey.mockResolvedValueOnce({
+      error: {
+        status: 403,
+        code: 'PASSKEY_IN_USE',
+        message: 'Cannot delete active wrapped passkey',
+      },
+    });
+
+    await expect(
+      createPasskeyVault({ account: ALICE, api: failingApi, idbFactory }),
+    ).rejects.toBeInstanceOf(AlreadyEnrolledError);
+  });
+
+  it('does not advise deleting a passkey when cleanup fails after an ambiguous finalisation error', async () => {
+    registered();
+    mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(15));
+    const failingApi: VaultApiClient = {
+      ...worker.api,
+      forAccount: userId => ({
+        ...worker.api.forAccount(userId),
+        finalizePasskeyUnlock: async () => {
+          throw new Error('connection dropped');
+        },
+      }),
+    };
+    mocks.deletePasskey.mockResolvedValueOnce({ error: { message: 'network down' } });
+
+    const err = await createPasskeyVault({ account: ALICE, api: failingApi, idbFactory }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("Couldn't confirm whether passkey setup finished");
+    expect((err as Error).message).toContain('try logging in before removing');
+  });
+
+  it('removes passkeys an unfinished setup left before registering, so their authenticator is not refused', async () => {
+    mocks.listPasskeys.mockResolvedValueOnce({
+      data: [{ id: 'pk-left-row', credentialID: 'pk-left', name: null, createdAt: '2026-12-01' }],
+      error: null,
+    });
+    registered();
+    mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(12));
+
+    const session = await createPasskeyVault({ account: ALICE, api: worker.api, idbFactory });
+
+    expect(mocks.deletePasskey).toHaveBeenCalledWith({
+      userId: ALICE.userId,
+      passkeyId: 'pk-left-row',
+    });
+    const [deleteOrder] = mocks.deletePasskey.mock.invocationCallOrder;
+    const [registerOrder] = mocks.addPasskey.mock.invocationCallOrder;
+    expect(deleteOrder).toBeLessThan(registerOrder ?? 0);
+    expect(session.mode).toBe('passkey');
+    session.store.close();
+  });
+
+  it('still registers when the leftover passkeys cannot be listed', async () => {
+    mocks.listPasskeys.mockRejectedValueOnce(new Error('network down'));
+    registered();
+    mockPrfAssertion('pk-cred-0002', new Uint8Array(32).fill(13));
+
+    const session = await createPasskeyVault({ account: ALICE, api: worker.api, idbFactory });
+
+    expect(session.mode).toBe('passkey');
+    session.store.close();
+  });
+
+  it('removes nothing from an account that already has a vault', async () => {
+    (
+      await createPasswordVault({
+        account: ALICE,
+        password: 'password123456',
+        api: worker.api,
+        idbFactory,
+      })
+    ).store.close();
+
+    await expect(
+      createPasskeyVault({ account: ALICE, api: worker.api, idbFactory }),
+    ).rejects.toBeInstanceOf(AlreadyEnrolledError);
+    expect(mocks.listPasskeys).not.toHaveBeenCalled();
+    expect(mocks.deletePasskey).not.toHaveBeenCalled();
+  });
+
+  it('says an authenticator still holding an unfinished passkey is one to clear at enrolment', async () => {
+    const previously = new Error('The authenticator was previously registered');
+    previously.name = 'InvalidStateError';
+    mocks.addPasskey.mockRejectedValueOnce(previously);
+
+    expect(await failureOfEnrolment()).toEqual({
+      message:
+        'This authenticator already has an unfinished passkey for this account. Delete the YOZZ passkey from your authenticator and try again, or use a password.',
+      isReportable: false,
     });
   });
 });

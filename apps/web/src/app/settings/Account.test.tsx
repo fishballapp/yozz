@@ -100,9 +100,9 @@ vi.mock('../../vault/cli-keys', () => ({
   revokeCliKey: vi.fn(async () => {}),
 }));
 vi.mock('../../vault/auth-client', () => ({ signOut: () => mocks.signingOut.promise }));
-vi.mock('../../vault/passkey-prf', () => ({
+vi.mock('../../vault/passkey-prf', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../vault/passkey-prf')>()),
   checkPasskeyPrfCapability: async () => 'supported',
-  PasskeyPrfError: class PasskeyPrfError extends Error {},
 }));
 vi.mock('../../vault/api-base-url', () => ({
   isApiConfigured: () => true,

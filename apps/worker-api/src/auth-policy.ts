@@ -2,7 +2,6 @@
 import { ACCOUNT_HEADER, PASSKEY_NAME_MAX_LENGTH } from '@yozz.app/vault-contract';
 import { APIError } from 'better-auth/api';
 import { type CreateAuthOverrides, createAuth } from './auth.ts';
-import { isPasskeyWrapped } from './db/unlock.ts';
 import { getWebOrigin, type RuntimeEnv } from './env.ts';
 
 type PolicyContext = {
@@ -56,39 +55,6 @@ const requireActivePasskeyMode = async ({ env, body }: PolicyContext): Promise<v
 
   if (passkey.unlock_mode !== 'passkey' || !passkey.wrapped_dek) {
     return invalidMode('Account is not in passkey mode or passkey is not wrapped');
-  }
-};
-
-/**
- * Better Auth's delete reaches only a provisional passkey, one the web app registered and has not
- * yet wrapped the DEK under. A wrapped one is removed by `DELETE /api/v1/vault/unlock/passkey/:id`,
- * which deletes the wrap with it and keeps the last one.
- */
-const refuseWrappedPasskeyDeletion = async ({
-  env,
-  overrides,
-  body,
-  headers,
-}: PolicyContext): Promise<void> => {
-  // The passkey ROW id, not the credential id.
-  const passkeyId = (body as { id?: string } | undefined)?.id;
-  if (!passkeyId) return badRequest('Passkey deletion requires a passkey id');
-
-  const session = await createAuth(env, overrides).api.getSession({
-    headers: headers ?? new Headers(),
-  });
-  if (!session) {
-    throw new APIError('UNAUTHORIZED', {
-      message: 'Passkey deletion requires a session',
-      code: 'UNAUTHORIZED',
-    });
-  }
-
-  if (await isPasskeyWrapped(env.DB, session.user.id, passkeyId)) {
-    throw new APIError('FORBIDDEN', {
-      message: 'Cannot delete active wrapped passkey',
-      code: 'PASSKEY_IN_USE',
-    });
   }
 };
 
@@ -211,7 +177,8 @@ export const ENDPOINT_POLICIES: Readonly<
   '/passkey/verify-registration': [requireNamedAccount, refuseSessionFromRegistration],
   '/passkey/list-user-passkeys': [requireNamedAccount],
   '/passkey/update-passkey': [requireNamedAccount, requireOwnPasskeyWithShortName],
-  '/passkey/delete-passkey': [requireNamedAccount, refuseWrappedPasskeyDeletion],
+  // `/passkey/delete-passkey` is served atomically by `app.ts` ahead of Better Auth so a
+  // concurrent `finalizePasskeyUnlock` can never lose an active passkey row.
   '/sign-out': [requireNamedAccount],
   '/device-pairing/redeem': [requireWebOrigin],
 };

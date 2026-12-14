@@ -366,6 +366,25 @@ describe('Worker auth policies and magic link', () => {
     );
 
     expect(resUnwrapped.status).toBe(200);
+    expect(await resUnwrapped.json<{ status: boolean }>()).toEqual({ status: true });
+
+    const resMissing = await app.request(
+      'http://localhost/api/auth/passkey/delete-passkey',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: cookieHeader,
+          Origin: 'https://mail.yozz.app',
+          [ACCOUNT_HEADER]: userId,
+        },
+        body: JSON.stringify({ id: 'pk-unwrapped' }),
+      },
+      env,
+    );
+
+    expect(resMissing.status).toBe(404);
+    expect((await resMissing.json<{ code: string }>()).code).toBe('PASSKEY_NOT_FOUND');
   });
 
   /**

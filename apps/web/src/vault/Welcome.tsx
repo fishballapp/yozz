@@ -45,6 +45,9 @@ const trust = (
       Your mail stays wherever it already lives.
     </p>
     <p className="mt-3 text-2xs text-paper-faint">
+      YOZZ connects to your existing accounts over IMAP and SMTP.
+    </p>
+    <p className="mt-2 text-2xs text-paper-faint">
       YOZZ doesn't add end-to-end encryption. Your provider keeps the access it already has.
     </p>
   </div>

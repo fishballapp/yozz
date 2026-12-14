@@ -70,9 +70,9 @@ vi.mock('../vault/api-base-url', () => ({
   getApiBaseUrl: () => 'http://api.test',
 }));
 
-vi.mock('../vault/passkey-prf', () => ({
+vi.mock('../vault/passkey-prf', async importOriginal => ({
+  ...(await importOriginal<typeof import('../vault/passkey-prf')>()),
   checkPasskeyPrfCapability: async () => mocks.prf,
-  PasskeyPrfError: class PasskeyPrfError extends Error {},
 }));
 
 vi.mock('../vault/api', () => ({

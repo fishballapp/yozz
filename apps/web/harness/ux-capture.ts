@@ -352,11 +352,12 @@ const run = async () => {
       }
       const enrol: Scene = { name: 'enrol', path: '/enrol' };
       if (wanted(enrol)) await shoot(browser, out, enrol, viewport, signedIn);
+      // Both modes are open from the start; this one is the password half, scrolled to and focused.
       const enrolPassword: Scene = {
         name: 'enrol-password',
         path: '/enrol',
         prepare: async page => {
-          await page.getByRole('button', { name: 'Use a password instead' }).click();
+          await page.locator('#enrol-password').focus();
         },
       };
       if (wanted(enrolPassword)) await shoot(browser, out, enrolPassword, viewport, signedIn);
