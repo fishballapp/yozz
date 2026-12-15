@@ -18,7 +18,7 @@ answer:
 | Forward everything to one provider | That provider receives a copy of each forwarded message | It keeps receiving |
 | Webmail that syncs on its servers | The service holds a password or token for your accounts, and may keep copies of your mail. Check its policy | It can check mail and notify you |
 | Desktop app, such as Thunderbird | The app connects from your computer and can keep mail there | Nothing is checked once the app has quit |
-| YOZZ in a browser | Your browser reads each account. YOZZ stores logins and certain mail data encrypted | No sync or notifications |
+| [YOZZ](/) in a browser | Your browser reads each account. YOZZ stores logins and certain mail data encrypted | No sync or notifications |
 
 The trade-off is access. A service that checks your mail while you are away needs something that
 opens your mailbox while you are away. That can be worth it for alerts and server-side features.

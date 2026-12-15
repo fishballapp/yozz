@@ -27,7 +27,7 @@ full list of what stops and what stays.
 Cloudflare Email Routing itself keeps working: incoming mail for `you@yourdomain.com` still forwards
 to your Gmail (or any other destination inbox) with no volume limit. What you need to replace is the
 outbound half: an SMTP server allowed to send for your domain, and a mail client that lets you pick
-`you@yourdomain.com` as **From**.
+`you@yourdomain.com` as **From**. [YOZZ](/) is a webmail client that does the second part: it sends as any address you own over the SMTP server you give it.
 
 ## Four ways to send as your domain
 

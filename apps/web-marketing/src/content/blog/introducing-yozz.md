@@ -7,7 +7,7 @@ publishedOn: 2026-11-27
 kind: "update"
 ---
 
-YOZZ is live at [yozz.app](https://yozz.app). It is a webmail client over the mail accounts you
+YOZZ is live at [yozz.app](/). It is a webmail client over the mail accounts you
 already own: your personal Gmail, your work account, and the custom-domain addresses you run for a
 side project or a small company. It never hosts mailboxes and issues no `@yozz.app` addresses.
 
@@ -37,7 +37,7 @@ first.
 Most mail clients answer Gmail with more: AI side panels, inbox tabs, categories, promotions, chat,
 meetings and calendars.
 
-YOZZ goes the other way. It is deliberately smaller — the minimum client that can run a working
+YOZZ goes the other way. It is deliberately smaller: the minimum client that can run a working
 life across several accounts, keeping Gmail's three-pane shape so your habits carry over. Every
 addition has to push something else out.
 
@@ -49,8 +49,8 @@ What is here:
 - A plain-text Markdown composer with a preview step before Send, and drafts that follow you
   between devices.
 - Received HTML rendered in a sandboxed frame with no network and remote images off until you ask
-  — once for a message, or always for a sender once client-side DKIM checks confirm the mail came
-  from that domain.
+  (once for a message, or always for a sender once client-side DKIM checks confirm the mail came
+  from that domain).
 
 What is deliberately left out:
 
@@ -80,7 +80,7 @@ a key derived from your passkey (via WebAuthn PRF) or your password. That key ne
 YOZZ is a **zero-knowledge webmail client**: our servers keep ciphertext they cannot open, and our
 relay forwards encrypted bytes it cannot read. If we were breached or subpoenaed, there is no
 readable mailbox or credential store to hand over. **YOZZ does not create another readable copy of
-your mailbox** — your mail stays wherever it already lives.
+your mailbox**. Your mail stays wherever it already lives.
 
 Four kinds of mail-derived data do reach our servers, all sealed under your key like your stored
 passwords:
@@ -88,8 +88,8 @@ passwords:
 - your drafts, and the files you attach to them, so a draft started on a laptop is waiting on your
   phone;
 - mail sent from a send-only address, because no mailbox exists to hold a Sent copy;
-- a copy of each mailbox's list — sender, recipients, subject, dates, flags and attachment names,
-  with no message bodies — so a new device shows a recent list at once;
+- a copy of each mailbox's list (sender, recipients, subject, dates, flags and attachment names,
+  with no message bodies) so a new device shows a recent list at once;
 - which messages and senders you have allowed remote images for.
 
 Zero-knowledge here has a clear boundary, and it belongs next to the claim:
@@ -159,10 +159,10 @@ YOZZ's source is public at [github.com/fishballapp/yozz](https://github.com/fish
 web app, Worker backend and CLI are licensed under AGPL-3.0.
 
 To run mail from a browser without a backend reading it, we wrote four TypeScript protocol
-libraries with no native code — [`@yozz.app/tls`](https://www.npmjs.com/package/@yozz.app/tls),
+libraries with no native code: [`@yozz.app/tls`](https://www.npmjs.com/package/@yozz.app/tls),
 [`@yozz.app/x509`](https://www.npmjs.com/package/@yozz.app/x509),
 [`@yozz.app/imap`](https://www.npmjs.com/package/@yozz.app/imap) and
-[`@yozz.app/smtp`](https://www.npmjs.com/package/@yozz.app/smtp) — and published them on npm under
+[`@yozz.app/smtp`](https://www.npmjs.com/package/@yozz.app/smtp). We published them on npm under
 the MIT licence. They run in browsers and Node alike, and CI runs `@yozz.app/tls` against
 BoringSSL's BoGo suite and `@yozz.app/x509` against x509-limbo on every push.
 

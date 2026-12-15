@@ -42,7 +42,7 @@ yozz send '<draftId>'
 5. **`yozz send`** sends exactly that version of the draft, from its From address’s own SMTP
    server.
 
-The CLI works with the addresses already in your YOZZ account. An address you read needs IMAP on
+The CLI works with the addresses already in your [YOZZ account](/). An address you read needs IMAP on
 port 993 and SMTP on port 465; a send-only address needs only SMTP on 465. Each signs in with a
 username and password (an app password for Gmail). There is no OAuth
 sign-in, so an account that requires it will not connect.

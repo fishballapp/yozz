@@ -45,7 +45,7 @@ read Google’s wording and send a test from the setup you plan to use.
 | Your provider’s webmail | Nothing new to install, and the right From address | A separate inbox for each provider |
 | Desktop app, such as Thunderbird | Many accounts in one app, over IMAP and SMTP | Set up on each computer. It is not a web inbox |
 | Forwarding, plus an SMTP service | Incoming mail still lands in Gmail | Replies as your domain have to be sent from another app |
-| Webmail client over your IMAP and SMTP | Many addresses in one browser tab, each sending through its own server | Another service in the path. Check where it keeps your passwords and mail |
+| Webmail client, such as [YOZZ](/), over your IMAP and SMTP | Many addresses in one browser tab, each sending through its own server | Another service in the path. Check where it keeps your passwords and mail |
 
 ### Google Workspace
 

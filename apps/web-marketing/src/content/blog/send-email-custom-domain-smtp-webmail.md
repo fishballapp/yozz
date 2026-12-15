@@ -14,7 +14,8 @@ answer:
 ## Get an SMTP server for your domain
 
 SMTP is how your mail app hands a message to a service for delivery. Owning a domain does not
-give you an SMTP server, and neither does every service that receives or forwards its mail.
+give you an SMTP server, and neither does every service that receives or forwards its mail. A
+webmail client such as [YOZZ](/) takes that server’s host and login and sends through it.
 
 - **Your current mailbox host:** find the settings in its help pages, and check that your plan
   allows SMTP from other apps.
