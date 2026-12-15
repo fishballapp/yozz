@@ -19,6 +19,14 @@ When you create a YOZZ account, your browser generates a random encryption key f
 saved mail credentials, drafts, attachments, send-only sent mail and preferences are encrypted under
 that key before they leave your device.
 
+<figure>
+  <picture>
+    <source media="(max-width: 640px)" srcset="/blog/passkey-or-password-vault-unlock-phone.svg" width="346" height="627" />
+    <img src="/blog/passkey-or-password-vault-unlock.svg" alt="In your browser, either a passkey with WebAuthn PRF or a password of 12 or more characters with 650,000 PBKDF2 rounds unwraps your vault key, which decrypts your vault. YOZZ’s servers hold the wrapped vault key and vault records only as ciphertext." width="672" height="468" loading="lazy" />
+  </picture>
+  <figcaption>The vault holds what you save in YOZZ. Email at your providers is not encrypted by it.</figcaption>
+</figure>
+
 Your passkey or password is what unwraps that vault key when you log in. YOZZ lets you use one or
 the other, never both at the same time.
 

@@ -106,6 +106,19 @@ const { class: className, ...rest } = Astro.props;
     margin-top: 0;
   }
 
+  /* A diagram draws its own card, and has a phone version its `<picture>` swaps in. */
+  .prose :global(figure) {
+    margin-block: 28px;
+  }
+
+  .prose :global(figcaption) {
+    margin-top: 12px;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+    color: var(--text-faint);
+  }
+
   .prose :global(hr) {
     margin-block: 40px;
     border: 0;
