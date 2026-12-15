@@ -1,12 +1,12 @@
-# yozz.app: the landing page, the blog and the policies. The app is mail.yozz.app, under its own
-# headers (apps/web/public/_headers), so nothing here guards unlock keys.
+# yozz.app: the landing page, the blog, the comparison pages and the policies. The app is
+# mail.yozz.app, under its own headers (apps/web/public/_headers), so nothing here guards unlock keys.
 #
 # Rules are kept in ASCII key order because Cloudflare's deployed Workers Assets edge sorts
 # `_headers` map keys alphabetically (unlike `wrangler dev`, which keeps file order). Putting CSP
 # on `/*` makes `/` run before `/*` in prod and emit two CSP headers; instead, `/*` carries only
 # the shared non-CSP headers, `/` gets the landing-page CSP directly, and `/:segment` +
-# `/:segment/*` give every non-root path the default strict CSP before `/blog`, `/blog/*` (`:` < `b`)
-# and `/blog/rss.xml` (`*` < `r`) override it with `! Content-Security-Policy`.
+# `/:segment/*` give every non-root path the default strict CSP before `/blog`, `/blog/*`, `/vs/*`
+# (`:` < `b`) and `/blog/rss.xml` (`*` < `r`) override it with `! Content-Security-Policy`.
 #
 # Each path `_redirects` sends to mail.yozz.app also carries `X-Robots-Tag: noindex, nofollow`.
 # Search engines follow the 308 to crawlable `mail.yozz.app` (which supplies the same `noindex`),
@@ -77,6 +77,10 @@
 
 /settings/*
   X-Robots-Tag: noindex, nofollow
+
+/vs/*
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eu.i.posthog.com; upgrade-insecure-requests
 
 /welcome
   X-Robots-Tag: noindex, nofollow

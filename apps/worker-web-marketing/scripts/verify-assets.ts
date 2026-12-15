@@ -2,8 +2,8 @@
 /**
  * Checks the site's build (../web-marketing/dist), which wrangler.jsonc serves as it is, before a
  * deploy. Its CSP (../web-marketing/public/_headers) runs only the site's own files, and gives
- * PostHog's host only to the counted pages, the landing page and the blog (DECISIONS.md, "The
- * policies at /privacy and /terms carry no analytics"). So it refuses:
+ * PostHog's host only to the counted pages: the landing page, the blog and the comparison pages
+ * (DECISIONS.md, "The policies at /privacy and /terms carry no analytics"). So it refuses:
  *
  * - an inline script, which would silently never run (JSON-LD is data, which no CSP governs);
  * - a script from another host, which the CSP blocks;
@@ -43,7 +43,10 @@ const pages = files.filter(({ file }) => file.endsWith('.html'));
 const scripts = files.filter(({ file }) => file.endsWith('.js'));
 
 const isCountedPage = (file: string): boolean =>
-  file === 'index.html' || file === 'blog.html' || file.startsWith('blog/');
+  file === 'index.html' ||
+  file === 'blog.html' ||
+  file.startsWith('blog/') ||
+  file.startsWith('vs/');
 
 const isJsonLd = (attributes: string): boolean =>
   /\stype=(?:"application\/ld\+json"|'application\/ld\+json')/i.test(attributes);

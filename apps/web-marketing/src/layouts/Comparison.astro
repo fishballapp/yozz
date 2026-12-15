@@ -1,0 +1,74 @@
+---
+import type { CollectionEntry } from 'astro:content';
+import ColumnClose from '../components/ColumnClose.astro';
+import LedgerRow from '../components/LedgerRow.astro';
+import Prose from '../components/Prose.astro';
+import ShortAnswer from '../components/ShortAnswer.astro';
+import Blog from './Blog.astro';
+
+// One /vs page in the blog's reading column: the verdict, a block per product, then the prose.
+type Props = { comparison: CollectionEntry<'comparisons'> };
+
+const { title, description, heading, checkedOn, verdict, relatedLink, products } =
+  Astro.props.comparison.data;
+---
+
+<Blog title={title} description={description}>
+  <article>
+    <h1 class="section-title">{heading}</h1>
+    <p class="meta">Prices and features checked {checkedOn}</p>
+
+    <ShortAnswer paragraphs={verdict} cta="start-comparison-top" relatedLink={relatedLink} />
+
+    {
+      products.map(({ name, verdict: productVerdict, bestFor, tradeOffs, price }) => (
+        <section class="product">
+          <h2>{name}</h2>
+          <ul>
+            <LedgerRow label="Verdict">{productVerdict}</LedgerRow>
+            <LedgerRow label="Best for">{bestFor}</LedgerRow>
+            <LedgerRow label="Trade-offs">{tradeOffs}</LedgerRow>
+            <LedgerRow label="Price">{price}</LedgerRow>
+          </ul>
+        </section>
+      ))
+    }
+
+    <Prose>
+      <slot />
+    </Prose>
+
+    <ColumnClose cta="start-comparison-closing" />
+  </article>
+</Blog>
+
+<style>
+  article {
+    max-width: 42rem;
+  }
+
+  .section-title {
+    margin-top: 0;
+  }
+
+  .meta {
+    margin-top: 16px;
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.25rem;
+    color: var(--text-faint);
+  }
+
+  .product {
+    margin-top: clamp(36px, 5vw, 56px);
+  }
+
+  .product h2 {
+    margin-bottom: 12px;
+    font-size: 1.5rem;
+    line-height: 1.2;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+</style>

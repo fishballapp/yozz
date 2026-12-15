@@ -1,6 +1,6 @@
 /**
- * The marketing analytics, read by the counted pages (landing and blog). public/_headers names the
- * ingest host in `connect-src` for those pages and no other (DECISIONS.md, "The blog at /blog").
+ * The marketing analytics, read by the counted pages (landing, blog and comparisons).
+ * public/_headers names the ingest host in `connect-src` for those pages and no other (DECISIONS.md, "The blog at /blog").
  */
 
 // Public key of YOZZ's own PostHog "web" project (docs/marketing-stack.md, Analytics); safe to

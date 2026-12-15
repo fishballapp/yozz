@@ -2,9 +2,10 @@
 import type { CollectionEntry } from 'astro:content';
 import { articleHref, blogPosting } from '@internal/marketing/blog';
 import { getNextArticle } from '../blog';
+import ColumnClose from '../components/ColumnClose.astro';
 import Prose from '../components/Prose.astro';
 import PublishedDate from '../components/PublishedDate.astro';
-import StartButton from '../components/StartButton.astro';
+import ShortAnswer from '../components/ShortAnswer.astro';
 import Blog from './Blog.astro';
 
 // One article in the policies' reading column: back to the blog, the heading and its date, a
@@ -33,13 +34,7 @@ const structuredData = blogPosting({
 
     {
       answer !== undefined && (
-        <div class="answer">
-          {answer.map(paragraph => <p>{paragraph}</p>)}
-          <div class="answer-actions">
-            <StartButton size="small" label={actionLabel} data-cta="start-article-top" />
-            <a href="/">See how YOZZ works</a>
-          </div>
-        </div>
+        <ShortAnswer paragraphs={answer} actionLabel={actionLabel} cta="start-article-top" />
       )
     }
 
@@ -47,17 +42,7 @@ const structuredData = blogPosting({
       <slot />
     </Prose>
 
-    <section class="close" aria-labelledby="close-title">
-      <h2 id="close-title">Try YOZZ with the mail accounts you already own.</h2>
-      <p>Free while in beta. No card. Open source.</p>
-      <div class="act">
-        <StartButton class="cta" data-cta="start-article-closing" />
-        <small>
-          Make a vault with a passkey or password we cannot reset, then add each address over IMAP
-          (993) and SMTP (465). Gmail needs an app password.
-        </small>
-      </div>
-    </section>
+    <ColumnClose cta="start-article-closing" />
 
     {
       next !== null && (
@@ -104,82 +89,8 @@ const structuredData = blogPosting({
     color: var(--text-faint);
   }
 
-  .answer {
-    margin-top: clamp(28px, 4vw, 40px);
-    padding-bottom: clamp(28px, 4vw, 40px);
-    border-bottom: 1px solid var(--line);
-    font-size: 1.1875rem;
-    line-height: 1.5;
-    color: var(--ink);
-  }
-
-  .answer p + p {
-    margin-top: 12px;
-  }
-
-  .answer-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px 24px;
-    margin-top: 24px;
-  }
-
-  .answer-actions > a:not([data-cta]) {
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-    line-height: 44px;
-    color: var(--text-dim);
-    text-decoration: underline;
-    text-underline-offset: 4px;
-  }
-
-  .answer-actions > a:not([data-cta]):hover {
-    color: var(--ink);
-  }
-
   .body {
     margin-top: clamp(36px, 5vw, 56px);
-  }
-
-  /* The landing page's closing block (Close.astro), at the column's scale. */
-  .close {
-    margin-top: clamp(64px, 8vw, 96px);
-    padding-block: clamp(32px, 4vw, 48px);
-    border-block: 1px solid var(--ink);
-  }
-
-  .close h2 {
-    font-size: clamp(1.75rem, 3vw, 2.25rem);
-    line-height: 1.08;
-    font-weight: 600;
-    letter-spacing: -0.03em;
-    text-wrap: balance;
-  }
-
-  .close p {
-    margin-top: 12px;
-    font-size: 1.125rem;
-    line-height: 1.4;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-    color: var(--text-dim);
-  }
-
-  .act {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px 24px;
-    margin-top: 28px;
-  }
-
-  .act small {
-    flex: 1 1 16rem;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    line-height: 1.125rem;
-    color: var(--text-faint);
   }
 
   .next {
@@ -207,11 +118,5 @@ const structuredData = blogPosting({
   .next p:not(.label) {
     margin-top: 6px;
     color: var(--text-dim);
-  }
-
-  @media (max-width: 760px) {
-    .cta {
-      width: 100%;
-    }
   }
 </style>

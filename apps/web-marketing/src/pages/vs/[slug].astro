@@ -1,0 +1,19 @@
+---
+import { type CollectionEntry, getCollection, render } from 'astro:content';
+import Comparison from '../../layouts/Comparison.astro';
+
+export const getStaticPaths = async () =>
+  (await getCollection('comparisons')).map(comparison => ({
+    params: { slug: comparison.id },
+    props: { comparison },
+  }));
+
+type Props = { comparison: CollectionEntry<'comparisons'> };
+
+const { comparison } = Astro.props;
+const { Content } = await render(comparison);
+---
+
+<Comparison comparison={comparison}>
+  <Content />
+</Comparison>

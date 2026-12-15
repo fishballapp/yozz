@@ -2,14 +2,14 @@
 layout: ../layouts/Policy.astro
 title: Privacy policy
 description: What YOZZ's servers hold and can read, what they cannot, what your browser keeps, who else handles your data, why, for how long, and how to delete it.
-updated: 7 December 2026
+updated: 15 December 2026
 ---
 
 YOZZ is a zero-knowledge webmail client: a client over mail accounts you already have. Our servers
 cannot read your mail passwords, the encrypted records YOZZ keeps for you, or mail crossing our
 relay. They can see some things, and this page lists them. It covers the app at mail.yozz.app, its
-server at api.yozz.app, the `yozz` command-line tool, and this site at yozz.app with its blog and
-these pages.
+server at api.yozz.app, the `yozz` command-line tool, and this site at yozz.app with its blog,
+its comparison pages and these policy pages.
 
 Zero-knowledge describes the servers we run. It is not end-to-end encrypted email: your mail
 provider keeps whatever access it already has. And because we serve the code that encrypts, this
@@ -75,11 +75,11 @@ port in its address, and a settings lookup names the domain. When a relay connec
 also says which mail server it was. Cloudflare sees your IP address with every request, as any host
 does.
 
-## Analytics, on the home page and blog only
+## Analytics, on the home page, blog and comparison pages only
 
-We count visits to the home page, yozz.app/, and the blog, yozz.app/blog and its posts, with
-PostHog, in PostHog's EU cloud: page views, time on the page, and clicks on their sign-up
-("Start using YOZZ") and "Log in" links. Nothing else is recorded: no session recordings, no
+We count visits to the home page, yozz.app/, the blog, yozz.app/blog and its posts, and the
+comparison pages under yozz.app/vs, with PostHog, in PostHog's EU cloud: page views, time on the
+page, and clicks on their sign-up ("Start using YOZZ") and "Log in" links. Nothing else is recorded: no session recordings, no
 heatmaps, no automatic click tracking, no scroll depth.
 
 - **Before you choose** in the cookie banner, we count your visit without cookies, and nothing is
@@ -104,7 +104,7 @@ tab, and the page and referrer you arrived with.
 PostHog receives your IP address with each count, as any server does. Our project is set to discard
 it, so PostHog does not store it.
 
-Change your mind any time with "Cookie settings" at the foot of the home page or the blog, or at
+Change your mind any time with "Cookie settings" at the foot of any of these pages, or at
 [yozz.app/?cookie-settings](/?cookie-settings), which opens the choice. A visit to that page is
 counted only if you accept.
 
@@ -245,7 +245,8 @@ The **`yozz` command-line tool** keeps, on the computer it runs on: its sign-in 
   servers if it has them, and the mail provider found through the domain's MX record (that
   provider's settings servers, and the Thunderbird database's entry for it). They receive the
   domain, or the provider's domain, from our servers, not your address.
-- **PostHog**, in its EU cloud, counts visits to the home page and the blog (above).
+- **PostHog**, in its EU cloud, counts visits to the home page, the blog and the comparison pages
+  (above).
   [Privacy policy](https://posthog.com/privacy)
 - **Remote images.** If you load a message's remote images, your browser fetches them from
   wherever the sender put them, and that server sees your IP address.
@@ -264,8 +265,8 @@ We do not sell your data or use it for advertising.
 - **In our legitimate interests:**
   - keeping YOZZ working and secure: the request logs, the IP address and browser recorded with
     each session, and limits on how often the relay and settings lookup can be used;
-  - knowing how many people visit the home page and the blog and whether they lead them to try
-    YOZZ: the count without cookies. You can object at any time by writing to us;
+  - knowing how many people visit the home page, the blog and the comparison pages, and whether
+    they lead them to try YOZZ: the count without cookies. You can object at any time by writing to us;
   - reading the feedback you choose to send, confirming receipt, fixing what it reports and
     answering you if you left a reply email, and the 48-hour IP hash that limits how often notes
     can be sent.
@@ -292,7 +293,7 @@ note of your cookie choice are strictly necessary, so they need no consent.
   your account. If you reload or log out without cancelling, the code becomes unusable and expired
   records are cleared automatically as new pairings are started.
 - **Cloudflare's request logs:** 7 days.
-- **Visit counts for the home page and blog at PostHog:** no longer than 2 years.
+- **Visit counts for the home page, blog and comparison pages at PostHog:** no longer than 2 years.
 - **Feedback you send:** 365 days, its IP hash 48 hours, and its email copy until we delete it
   (above).
 - **What your browser and the command-line tool keep:** until you log out or delete it, as above.

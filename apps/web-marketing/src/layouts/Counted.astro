@@ -4,9 +4,9 @@ import PostHogBundled from '@internal/marketing/PostHogBundled.astro';
 import { POSTHOG_API_KEY, POSTHOG_HOST } from '../analytics';
 import Page from './Page.astro';
 
-// A page PostHog counts: the landing page and the blog, the only responses whose CSP the Worker
-// widens to PostHog's host (DECISIONS.md, "Analytics on the landing page only"). The page decides
-// when to call `startBundledPostHog()`.
+// A page PostHog counts: the landing page, the blog and the comparison pages, the only responses
+// whose CSP lets PostHog through (public/_headers; DECISIONS.md, "Analytics on the landing page
+// only"). The page decides when to call `startBundledPostHog()`.
 type Props = {
   title: string;
   description: string;

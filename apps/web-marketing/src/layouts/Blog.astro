@@ -4,8 +4,9 @@ import SiteHeader from '../components/SiteHeader.astro';
 import Sprite from '../components/Sprite.astro';
 import Counted from './Counted.astro';
 
-// A blog page, /blog or an article: counted like the landing page, but for every browser, signed in
-// or not, since nothing here is the app's (DECISIONS.md, "The blog at /blog").
+// A blog page (/blog or an article) or a comparison page (/vs/…): counted like the landing page, but
+// for every browser, signed in or not, since nothing here is the app's (DECISIONS.md, "The blog at
+// /blog").
 type Props = {
   title: string;
   description: string;
