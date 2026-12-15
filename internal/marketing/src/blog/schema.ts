@@ -1,5 +1,8 @@
 import { z } from 'astro/zod';
 
+/** A calendar day. YAML reads an unquoted `2026-11-27` as a date, so both forms pass. */
+const isoDay = z.union([z.date().transform(date => date.toISOString().slice(0, 10)), z.iso.date()]);
+
 /**
  * The frontmatter every blog article has (`src/content.config.ts`). A site spreads it into its own
  * collection schema beside any site-specific fields (`guideFields`, `footerLabel`, etc.).
@@ -17,8 +20,10 @@ export const blogFields = {
    * routine compares it with the queries Search Console shows for the page.
    */
   targetQuery: z.string().optional(),
-  /** The day it went up. YAML reads an unquoted `2026-11-27` as a date, so both forms pass. */
-  publishedOn: z.union([z.date().transform(date => date.toISOString().slice(0, 10)), z.iso.date()]),
+  /** The day it went up. */
+  publishedOn: isoDay,
+  /** The day of its last substantive edit, emitted as `dateModified`. Never bump it for a typo. */
+  updatedOn: isoDay.optional(),
 };
 
 /** Optional guide-style fields for blogs that mix updates and search-answering guides. */

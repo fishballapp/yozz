@@ -10,6 +10,8 @@ export type Props = {
   ogTitle?: string;
   ogDescription?: string;
   ogSiteName: string;
+  // Other names the site goes by, emitted as `WebSite.alternateName` on the home page.
+  alternateName?: string | readonly string[];
   ogLocale?: string;
   // The share image. `path` is from the site root (e.g. '/og.png'); `width` and `height` are the
   // file's real pixels, declared so the first share renders before the scraper has fetched it.
@@ -42,6 +44,7 @@ const {
   ogTitle,
   ogDescription,
   ogSiteName,
+  alternateName,
   ogLocale,
   ogImage,
   themeColor,
@@ -68,7 +71,15 @@ const ogImageUrl = ogImage !== undefined ? new URL(ogImage.path, Astro.site).hre
 
 const jsonLdBlocks = [
   ...(pageUrl === homeUrl
-    ? [{ '@context': 'https://schema.org', '@type': 'WebSite', name: ogSiteName, url: homeUrl }]
+    ? [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebSite',
+          name: ogSiteName,
+          ...(alternateName !== undefined && { alternateName }),
+          url: homeUrl,
+        },
+      ]
     : []),
   ...(structuredData !== undefined ? [structuredData] : []),
 ];
