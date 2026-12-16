@@ -1,6 +1,6 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import * as Console from 'effect/Console';
-import * as Crypto from 'effect/Crypto';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Base64Url from 'effect/encoding/Base64Url';
 import * as Option from 'effect/Option';
@@ -195,8 +195,8 @@ export const approveInBrowser = Effect.fn('login.approveInBrowser')(function* <A
       message: 'The page to approve this login at is not an http(s) URL, so nothing was opened.',
     });
   }
-  const crypto = yield* Crypto.Crypto;
-  const state = Base64Url.encode(yield* crypto.randomBytes(32).pipe(Effect.orDie));
+  const random = yield* SecureRandom.SecureRandom;
+  const state = Base64Url.encode(yield* random.randomBytes(32));
   const { port, requests } = yield* listen(state);
   const authUrl = new URL(consent);
   for (const [key, value] of Object.entries({ port: String(port), state, ...params })) {
@@ -264,7 +264,7 @@ export const loginViaBrowser = ({
 }): Effect.Effect<
   Redacted.Redacted<string>,
   CliLoginError,
-  Crypto.Crypto | ChildProcessSpawner.ChildProcessSpawner
+  SecureRandom.SecureRandom | ChildProcessSpawner.ChildProcessSpawner
 > =>
   approveInBrowser({
     product,

@@ -1,4 +1,4 @@
-import * as Crypto from 'effect/Crypto';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Base64Url from 'effect/encoding/Base64Url';
 import * as FileSystem from 'effect/FileSystem';
@@ -16,11 +16,11 @@ export const writePrivateFile = Effect.fn('files.writePrivateFile')(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const dir = path.dirname(file);
   yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
   yield* fs.chmod(dir, 0o700);
-  const suffix = Base64Url.encode(yield* crypto.randomBytes(12));
+  const suffix = Base64Url.encode(yield* random.randomBytes(12));
   const pending = path.join(dir, `.${path.basename(file)}.${suffix}.tmp`);
   const options = { flag: 'wx', mode: 0o600 } as const;
   yield* typeof content === 'string'
@@ -43,8 +43,8 @@ export const seal = Effect.fn('files.seal')(function* ({
   readonly additionalData: Uint8Array<ArrayBuffer>;
   readonly plaintext: Uint8Array<ArrayBuffer>;
 }) {
-  const crypto = yield* Crypto.Crypto;
-  const iv = new Uint8Array(yield* crypto.randomBytes(IV_BYTES).pipe(Effect.orDie));
+  const random = yield* SecureRandom.SecureRandom;
+  const iv = new Uint8Array(yield* random.randomBytes(IV_BYTES));
   const body = yield* Effect.promise(() =>
     globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, plaintext),
   );

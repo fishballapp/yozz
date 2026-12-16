@@ -2,6 +2,7 @@ import * as CliConfig from 'effect/cli/CliConfig';
 import * as CliOutput from 'effect/cli/CliOutput';
 import * as Command from 'effect/cli/Command';
 import * as GlobalFlag from 'effect/cli/GlobalFlag';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as HttpClient from 'effect/http/HttpClient';
 import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
@@ -56,6 +57,7 @@ Start with yozz login, then yozz whoami.`),
  */
 export const CliLayer = Layer.mergeAll(
   CliConfig.layer({ builtIns: [GlobalFlag.Help, GlobalFlag.Version] }),
+  SecureRandom.layerWebCrypto,
   CliOutput.layer({
     ...CliOutput.defaultFormatter(),
     formatVersion: (_name, version) => version,

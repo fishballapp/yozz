@@ -1,8 +1,10 @@
 import * as NodeServices from '@effect/platform-node/NodeServices';
 import { assert, describe, layer } from '@effect/vitest';
 import { freshVault, type Vault } from '@yozz.app/vault';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as FileSystem from 'effect/FileSystem';
+import * as Layer from 'effect/Layer';
 import * as Path from 'effect/Path';
 import { UsageError, VaultUnreadable } from '../errors.ts';
 import { fileRevisionMarks } from './revision-marks.ts';
@@ -32,7 +34,7 @@ const open = (vault: Vault) =>
     ),
   );
 
-layer(NodeServices.layer)(it => {
+layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
   describe('file revision marks', () => {
     it.effect('trust a record on first sight, and refuse its replay in a later run', () =>
       Effect.gen(function* () {

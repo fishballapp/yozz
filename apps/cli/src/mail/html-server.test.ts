@@ -5,8 +5,10 @@ import * as NodeServices from '@effect/platform-node/NodeServices';
 import { describe, expect, layer } from '@effect/vitest';
 import { MAIL_FRAME_MEASURE_SCRIPT } from '@yozz.app/mail/threads/frame-scripts';
 import SERVED_MAIL_SCRIPT from '@yozz.app/mail/threads/served-mail?iife';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
 import { dataBlockTextOf, openHtmlServer, pageOf } from './html-server.ts';
 
 type Answer = {
@@ -58,7 +60,7 @@ const opened = (allowRemoteImages = false) =>
 const hashOf = (script: string) =>
   `'sha256-${createHash('sha256').update(script).digest('base64')}'`;
 
-layer(NodeServices.layer)(it => {
+layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
   describe('the HTML server', () => {
     it.effect('gives each page its own long secret, on 127.0.0.1 alone', () =>
       Effect.gen(function* () {

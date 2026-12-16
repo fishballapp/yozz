@@ -2,7 +2,7 @@ import type { ImapMessageSummary } from '@yozz.app/imap';
 import type { FetchedBody } from '@yozz.app/mail/threads/bodies';
 import type { FolderCache, FolderSync, MailCache } from '@yozz.app/mail/threads/cache';
 import { FOLDERS, type Folder } from '@yozz.app/mail/threads/thread';
-import type * as Crypto from 'effect/Crypto';
+import type * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as FileSystem from 'effect/FileSystem';
 import * as Option from 'effect/Option';
@@ -172,7 +172,9 @@ export const mailboxCache = Effect.fn('cache.mailboxCache')(function* ({
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | Crypto.Crypto>();
+  const context = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+  >();
   const run = Effect.runPromiseWith(context);
   const additionalData = (name: string) =>
     new TextEncoder().encode(JSON.stringify(['yozz-cli-cache', mailbox, name]));

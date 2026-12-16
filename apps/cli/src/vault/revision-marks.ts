@@ -1,5 +1,5 @@
 import type { RevisionMarks } from '@yozz.app/vault';
-import type * as Crypto from 'effect/Crypto';
+import type * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as FileSystem from 'effect/FileSystem';
 import * as Path from 'effect/Path';
@@ -42,7 +42,7 @@ export const fileRevisionMarks = Effect.fn('vault.fileRevisionMarks')(function* 
   yield* read;
   const writing = yield* Semaphore.make(1);
   const run = Effect.runPromiseWith(
-    yield* Effect.context<FileSystem.FileSystem | Path.Path | Crypto.Crypto>(),
+    yield* Effect.context<FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom>(),
   );
 
   const raise = (id: string, revision: number) =>

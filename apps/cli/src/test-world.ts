@@ -55,7 +55,7 @@ const browserOpening = (opened: Deferred.Deferred<string>) =>
     ChildProcessSpawner.make(command =>
       Deferred.succeed(
         opened,
-        ChildProcess.isStandardCommand(command) ? (command.args.at(-1) ?? '') : '',
+        ChildProcess.isStandardCommand(command) ? String(command.args.at(-1) ?? '') : '',
       ).pipe(
         Effect.andThen(
           Effect.fail(

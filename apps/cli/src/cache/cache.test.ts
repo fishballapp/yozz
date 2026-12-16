@@ -1,8 +1,10 @@
 import * as NodeServices from '@effect/platform-node/NodeServices';
 import { assert, describe, expect, layer } from '@effect/vitest';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as FileSystem from 'effect/FileSystem';
+import * as Layer from 'effect/Layer';
 import * as Path from 'effect/Path';
 import { seal, writePrivateFile } from '../files.ts';
 import { makeFakeImapServer } from '../mail/fake-imap-server.ts';
@@ -25,7 +27,7 @@ const filesUnder = (dir: string) =>
     return files.toSorted();
   });
 
-layer(NodeServices.layer)(it => {
+layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
   describe('the mail cache on disk', () => {
     it.effect('holds nothing readable, owner-only, under the mailbox', () =>
       Effect.gen(function* () {

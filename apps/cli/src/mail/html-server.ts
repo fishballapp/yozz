@@ -6,7 +6,7 @@ import {
   type ServedMail,
 } from '@yozz.app/mail/threads/frame-scripts';
 import SERVED_MAIL_SCRIPT from '@yozz.app/mail/threads/served-mail?iife';
-import * as Crypto from 'effect/Crypto';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Base64Url from 'effect/encoding/Base64Url';
 import * as Option from 'effect/Option';
@@ -96,7 +96,7 @@ export const openHtmlServer = Effect.fnUntraced(function* ({
 }: {
   readonly allowRemoteImages: boolean;
 }) {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const headers = pageHeaders({ allowRemoteImages });
   const pages = new Map<string, Buffer>();
   const visits = yield* Queue.unbounded<void>();
@@ -145,7 +145,7 @@ export const openHtmlServer = Effect.fnUntraced(function* ({
   return {
     /** A new page for this message's HTML, under its own URL, whose secret reaches nothing else. */
     add: Effect.fnUntraced(function* (html: string) {
-      const secret = Base64Url.encode(yield* crypto.randomBytes(SECRET_BYTES).pipe(Effect.orDie));
+      const secret = Base64Url.encode(yield* random.randomBytes(SECRET_BYTES));
       pages.set(`/${secret}`, Buffer.from(pageOf({ html, allowRemoteImages })));
       return `${origin}/${secret}`;
     }),

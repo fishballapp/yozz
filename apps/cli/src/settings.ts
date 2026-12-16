@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import * as Config from 'effect/Config';
 import * as Context from 'effect/Context';
-import type * as Crypto from 'effect/Crypto';
+import type * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as FileSystem from 'effect/FileSystem';
 import * as Layer from 'effect/Layer';
@@ -65,7 +65,9 @@ export class Settings extends Context.Service<
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const files = yield* Effect.context<FileSystem.FileSystem | Path.Path | Crypto.Crypto>();
+        const files = yield* Effect.context<
+          FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+        >();
         const xdgHome = (name: string, fallback: string) =>
           Config.String(name).pipe(Config.withDefault(path.join(homedir(), fallback)));
         const configHome = yield* xdgHome('XDG_CONFIG_HOME', '.config');

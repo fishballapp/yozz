@@ -67,8 +67,8 @@ catalog:
   "@cloudflare/vite-plugin": ^2.0.1
   "@cloudflare/vitest-plugin": 1.11.1
   "@cloudflare/workers-types": ^5.20261207.1
-  "@effect/platform-node": 4.0.0
-  "@effect/vitest": 4.0.0
+  "@effect/platform-node": 4.2.1
+  "@effect/vitest": 4.2.1
   "@expo/metro-runtime": ~58.0.17
   "@fontsource-variable/geist": ^5.3.0
   "@fontsource-variable/geist-mono": ^5.3.0
@@ -89,7 +89,7 @@ catalog:
   class-variance-authority: ^0.7.1
   cn: ^0.4.0
   dompurify: ^3.5.1
-  effect: 4.0.0
+  effect: 4.2.1
   expo: 58.1.0
   expo-constants: ~58.0.16
   expo-file-system: ~58.0.15

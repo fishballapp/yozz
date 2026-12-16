@@ -1,6 +1,7 @@
 import { connect } from 'node:net';
 import * as NodeServices from '@effect/platform-node/NodeServices';
 import { assert, describe, layer } from '@effect/vitest';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
@@ -35,7 +36,7 @@ const rawConnection = (port: string, head: string) => {
   return { ready: ready.promise, closed };
 };
 
-layer(NodeServices.layer)(it => {
+layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
   describe('the browser login', () => {
     /** A machine whose browser opener fails, after handing the URL it was asked to open (the
      * command's last argument) to `opened`: the login goes on, as its URL is printed too. */
@@ -45,7 +46,7 @@ layer(NodeServices.layer)(it => {
         ChildProcessSpawner.make(command =>
           Deferred.succeed(
             opened,
-            ChildProcess.isStandardCommand(command) ? (command.args.at(-1) ?? '') : '',
+            ChildProcess.isStandardCommand(command) ? String(command.args.at(-1) ?? '') : '',
           ).pipe(
             Effect.andThen(
               Effect.fail(
@@ -188,7 +189,7 @@ layer(NodeServices.layer)(it => {
         ChildProcessSpawner.ChildProcessSpawner,
         ChildProcessSpawner.make(command => {
           if (ChildProcess.isStandardCommand(command)) {
-            spawned.push({ command: command.command, args: command.args });
+            spawned.push({ command: command.command, args: command.args.map(String) });
           }
           return Effect.fail(
             PlatformError.systemError({
@@ -244,7 +245,7 @@ layer(NodeServices.layer)(it => {
               ChildProcessSpawner.make(command =>
                 Deferred.succeed(opened, {
                   command: ChildProcess.isStandardCommand(command) ? command.command : '',
-                  args: ChildProcess.isStandardCommand(command) ? command.args : [],
+                  args: ChildProcess.isStandardCommand(command) ? command.args.map(String) : [],
                 }).pipe(
                   Effect.andThen(
                     Effect.fail(
