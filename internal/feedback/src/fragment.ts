@@ -17,6 +17,9 @@ import {
   MAX_NAME_LENGTH,
   normalizeFeedbackName,
   OS_VERSION_PATTERN,
+  OTA_CHANNEL_PATTERN,
+  OTA_RUNTIME_VERSION_PATTERN,
+  OTA_UPDATE_ID_PATTERN,
   type ReturnUrlPlatform,
   type ReturnUrls,
   SCREEN_PATTERN,
@@ -33,6 +36,10 @@ export type FeedbackFragmentPayload = {
   readonly distinctId?: string;
   readonly appVersion?: string;
   readonly appBuild?: string;
+  readonly otaUpdateId?: string;
+  readonly otaRuntimeVersion?: string;
+  readonly otaChannel?: string;
+  readonly otaIsEmbedded?: boolean;
   readonly platform?: FeedbackPlatform;
   readonly osVersion?: string;
   readonly locale?: string;
@@ -50,6 +57,10 @@ type WireFragmentPayload = {
   ph?: string;
   v?: string;
   b?: string;
+  ou?: string;
+  orv?: string;
+  oc?: string;
+  oe?: 0 | 1;
   p?: FeedbackPlatform;
   ov?: string;
   l?: string;
@@ -97,6 +108,9 @@ const isMemberOf = <const Values extends readonly string[]>(
 const readPatternString = (candidate: unknown, pattern: RegExp): string | undefined =>
   typeof candidate === 'string' && pattern.test(candidate) ? candidate : undefined;
 
+const readOtaUpdateId = (candidate: unknown): string | undefined =>
+  readPatternString(candidate, OTA_UPDATE_ID_PATTERN)?.toLowerCase();
+
 const sliceUtf16CodePointSafe = (value: string, maxLength: number): string => {
   if (value.length <= maxLength) return value;
   const sliced = value.slice(0, maxLength);
@@ -135,6 +149,18 @@ const serializeWireFragment = (payload: FeedbackFragmentPayload): WireFragmentPa
   if (payload.appBuild !== undefined && APP_BUILD_PATTERN.test(payload.appBuild)) {
     wire.b = payload.appBuild;
   }
+  const otaUpdateId = readOtaUpdateId(payload.otaUpdateId);
+  if (otaUpdateId !== undefined) wire.ou = otaUpdateId;
+  if (
+    payload.otaRuntimeVersion !== undefined &&
+    OTA_RUNTIME_VERSION_PATTERN.test(payload.otaRuntimeVersion)
+  ) {
+    wire.orv = payload.otaRuntimeVersion;
+  }
+  if (payload.otaChannel !== undefined && OTA_CHANNEL_PATTERN.test(payload.otaChannel)) {
+    wire.oc = payload.otaChannel;
+  }
+  if (payload.otaIsEmbedded !== undefined) wire.oe = payload.otaIsEmbedded ? 1 : 0;
   if (payload.platform !== undefined) wire.p = payload.platform;
   if (payload.osVersion !== undefined && OS_VERSION_PATTERN.test(payload.osVersion)) {
     wire.ov = payload.osVersion;
@@ -194,6 +220,10 @@ export const parseFeedbackFragment = (rawHash: string): FeedbackFragmentPayload 
   const distinctId = readPatternString(record.ph, DISTINCT_ID_PATTERN);
   const appVersion = readPatternString(record.v, APP_VERSION_PATTERN);
   const appBuild = readPatternString(record.b, APP_BUILD_PATTERN);
+  const otaUpdateId = readOtaUpdateId(record.ou);
+  const otaRuntimeVersion = readPatternString(record.orv, OTA_RUNTIME_VERSION_PATTERN);
+  const otaChannel = readPatternString(record.oc, OTA_CHANNEL_PATTERN);
+  const hasOtaIsEmbedded = record.oe === 0 || record.oe === 1;
   const platform = isMemberOf(FEEDBACK_PLATFORMS, record.p) ? record.p : undefined;
   const osVersion = readPatternString(record.ov, OS_VERSION_PATTERN);
   const locale = readPatternString(record.l, LOCALE_PATTERN);
@@ -210,6 +240,10 @@ export const parseFeedbackFragment = (rawHash: string): FeedbackFragmentPayload 
     ...(distinctId !== undefined && { distinctId }),
     ...(appVersion !== undefined && { appVersion }),
     ...(appBuild !== undefined && { appBuild }),
+    ...(otaUpdateId !== undefined && { otaUpdateId }),
+    ...(otaRuntimeVersion !== undefined && { otaRuntimeVersion }),
+    ...(otaChannel !== undefined && { otaChannel }),
+    ...(hasOtaIsEmbedded && { otaIsEmbedded: record.oe === 1 }),
     ...(platform !== undefined && { platform }),
     ...(osVersion !== undefined && { osVersion }),
     ...(locale !== undefined && { locale }),

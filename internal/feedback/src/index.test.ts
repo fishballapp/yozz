@@ -151,6 +151,53 @@ describe('feedback fragment encoding and decoding', () => {
     );
   });
 
+  it('round-trips the OTA update under its compact keys, lowercasing the ID', () => {
+    const encoded = encodeFeedbackFragment({
+      otaUpdateId: '0195C1B2-AAAA-7BBB-8CCC-1234567890AB',
+      otaRuntimeVersion: 'exposdk:58.0.0',
+      otaChannel: 'production',
+      otaIsEmbedded: false,
+    });
+
+    expect(JSON.parse(atob(encoded.slice('v1.'.length)))).toEqual({
+      ou: '0195c1b2-aaaa-7bbb-8ccc-1234567890ab',
+      orv: 'exposdk:58.0.0',
+      oc: 'production',
+      oe: 0,
+    });
+    expect(parseFeedbackFragment(encoded)).toEqual({
+      otaUpdateId: '0195c1b2-aaaa-7bbb-8ccc-1234567890ab',
+      otaRuntimeVersion: 'exposdk:58.0.0',
+      otaChannel: 'production',
+      otaIsEmbedded: false,
+    });
+    expect(parseFeedbackFragment(encodeFeedbackFragment({ otaIsEmbedded: true }))).toEqual({
+      otaIsEmbedded: true,
+    });
+  });
+
+  it('drops malformed OTA fields on encode and on decode', () => {
+    expect(
+      encodeFeedbackFragment({
+        otaUpdateId: 'not-a-uuid',
+        otaRuntimeVersion: 'has spaces',
+        otaChannel: '-production',
+      }),
+    ).toBe('');
+    expect(encodeFeedbackFragment({ otaRuntimeVersion: 'user@example.com' })).toBe('');
+    expect(encodeFeedbackFragment({ otaRuntimeVersion: 'https://example.com' })).toBe('');
+    expect(
+      parseFeedbackFragment(encodeFeedbackFragment({ otaRuntimeVersion: '2.1.0(42)' })),
+    ).toEqual({
+      otaRuntimeVersion: '2.1.0(42)',
+    });
+
+    const wire = { m: 'hello', ou: 'not-a-uuid', orv: 'a'.repeat(129), oc: 'a b', oe: true };
+    expect(parseFeedbackFragment(`#v1.${btoa(JSON.stringify(wire)).replace(/=+$/u, '')}`)).toEqual({
+      message: 'hello',
+    });
+  });
+
   it('drops invalid fields while preserving valid ones', () => {
     const raw = btoa(
       JSON.stringify({ k: 'invalid', m: 'hello', s: '/deck/1?leak=1', v: '2.4.0' }),

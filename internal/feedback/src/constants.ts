@@ -58,6 +58,12 @@ export const APP_BUILD_PATTERN = /^[A-Za-z0-9._+-]{1,40}$/;
 export const OS_VERSION_PATTERN = /^[A-Za-z0-9._ +()-]{1,40}$/;
 export const LOCALE_PATTERN = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,4}$/;
 export const SCREEN_PATTERN = /^\/[A-Za-z0-9/_[\].-]{0,119}$/;
+/** An OTA update's UUID. iOS reports it in uppercase, so it is lowercased where sent and stored. */
+export const OTA_UPDATE_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+/** A version, `nativeVersion` (`2.1.0(42)`), `exposdk:` tag, or 40-char fingerprint (excludes `@` and `/`). */
+export const OTA_RUNTIME_VERSION_PATTERN = /^[A-Za-z0-9._:()+-]{1,128}$/u;
+export const OTA_CHANNEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 export const DISTINCT_ID_PATTERN = /^[A-Za-z0-9._:@+-]{1,128}$/;
 export const EMAIL_PATTERN =
   /^[^\s@<>(),;:"\\[\]?&#/%]+@[^\s@<>(),;:"\\[\]?&#/%]+\.[^\s@<>(),;:"\\[\]?&#/%]{2,}$/;
@@ -220,6 +226,11 @@ export type SubmitFeedbackRequest = {
   readonly email?: string;
   readonly appVersion?: string;
   readonly appBuild?: string;
+  readonly otaUpdateId?: string;
+  readonly otaRuntimeVersion?: string;
+  readonly otaChannel?: string;
+  /** Whether the running JS is the bundle built into the binary rather than a downloaded update. */
+  readonly otaIsEmbedded?: boolean;
   readonly osVersion?: string;
   readonly locale?: string;
   readonly screen?: string;
