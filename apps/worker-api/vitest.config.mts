@@ -7,7 +7,7 @@ export default defineConfig({
   test: { setupFiles: ['./src/temporal.ts'] },
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: './wrangler.jsonc' },
+      config: true,
       miniflare: {
         d1Databases: {
           DB: 'yozz',

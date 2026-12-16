@@ -5,7 +5,6 @@
  * `Origin` equal to the web origin are required, so start the API Worker with
  * `WEB_ORIGIN=http://localhost:5178` and pass its `better-auth.session_token` as `--cookie`.
  */
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit } from '@playwright/test';
 import { createServer } from 'vite';
@@ -17,74 +16,10 @@ const ENGINES = { chromium, firefox, webkit };
 type EngineName = keyof typeof ENGINES;
 
 const PAGE_PORT = 5178;
-const BRIDGE_PORT = 8178;
-const BRIDGE_KEY = 'm8-local';
-const WORKER_DIR = fileURLToPath(new URL('../../../../spikes/relay/worker', import.meta.url));
 
 const argOf = (flag: string): string | undefined => {
   const index = process.argv.indexOf(flag);
   return index === -1 ? undefined : process.argv[index + 1];
-};
-
-/** The spike Worker under local workerd, where `cloudflare:sockets` `connect` works. */
-const startBridge = async (): Promise<() => void> => {
-  const wrangler = spawn(
-    'pnpm',
-    [
-      'exec',
-      'wrangler',
-      'dev',
-      '--port',
-      String(BRIDGE_PORT),
-      '--var',
-      `SPIKE_KEY:${BRIDGE_KEY}`,
-      // The spike's `compatibility_date` is ahead of the catalog's workerd, which refuses a date
-      // from its future. If this errors, workerd prints the newest date it knows; use that.
-      '--compatibility-date',
-      '2026-06-24',
-    ],
-    {
-      cwd: WORKER_DIR,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
-      // Its own process group: killing the `pnpm exec wrangler` wrapper leaves `workerd` on the port.
-      detached: true,
-    },
-  );
-  const log: string[] = [];
-  for (const stream of [wrangler.stdout, wrangler.stderr]) {
-    stream.on('data', (chunk: Buffer) => log.push(chunk.toString()));
-  }
-
-  // 426 is the Worker answering: key accepted, target allowed, not an upgrade.
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    if (wrangler.exitCode !== null) throw new Error(`wrangler exited:\n${log.join('')}`);
-    try {
-      const probe = await fetch(
-        `http://localhost:${BRIDGE_PORT}/?key=${BRIDGE_KEY}&target=posteo.de:993`,
-      );
-      if (probe.status === 426) break;
-      throw new Error(`bridge answered ${probe.status}: ${await probe.text()}`);
-    } catch (error) {
-      if (Date.now() > deadline) {
-        throw new Error(`bridge never came up:\n${log.join('')}\n${error}`);
-      }
-      await new Promise(resolve => setTimeout(resolve, 300));
-    }
-  }
-  return async () => {
-    if (wrangler.pid !== undefined) {
-      try {
-        process.kill(-wrangler.pid, 'SIGTERM');
-      } catch {
-        // already gone
-      }
-    }
-    if (wrangler.exitCode === null) {
-      await new Promise<void>(resolve => wrangler.once('exit', () => resolve()));
-    }
-  };
 };
 
 const relayFlag = argOf('--relay');
@@ -92,7 +27,12 @@ const bridgeFlag = argOf('--bridge');
 const cookieFlag = argOf('--cookie');
 
 const isRelay = relayFlag !== undefined;
-const endpointUrl = relayFlag ?? bridgeFlag ?? `ws://localhost:${BRIDGE_PORT}/?key=${BRIDGE_KEY}`;
+const endpointUrl = relayFlag ?? bridgeFlag;
+if (endpointUrl === undefined) {
+  throw new Error(
+    'Pass --relay <ws-url> (with --cookie <better-auth.session_token>) or --bridge <ws-url>.',
+  );
+}
 
 const engines: readonly EngineName[] = (() => {
   const only = argOf('--engine');
@@ -102,8 +42,6 @@ const engines: readonly EngineName[] = (() => {
   }
   return [only as EngineName];
 })();
-
-const stopBridge = isRelay || bridgeFlag !== undefined ? async () => {} : await startBridge();
 
 const vite = await createServer({
   root: fileURLToPath(new URL('.', import.meta.url)),
@@ -172,7 +110,6 @@ try {
   }
 } finally {
   await vite.close();
-  await stopBridge();
 }
 
 console.log(

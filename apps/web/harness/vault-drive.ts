@@ -53,20 +53,20 @@ const latestMagicLink = (): string => {
       '-F',
       '@yozz.app/worker-api',
       'exec',
-      'wrangler',
+      'cf',
       'd1',
-      'execute',
-      'yozz',
+      'raw',
+      'e613d9ec-35ce-46b9-a578-7566994c9753',
       '--local',
-      '--json',
-      '--command',
+      '--sql',
       "SELECT identifier FROM verification WHERE identifier LIKE 'magic-link:%' ORDER BY createdAt DESC LIMIT 1",
+      '-q',
     ],
     { encoding: 'utf8' },
   );
   const json = out.slice(out.indexOf('['));
-  const rows = JSON.parse(json)[0]?.results as { identifier: string }[];
-  const token = rows[0]?.identifier.replace('magic-link:', '');
+  const rows = JSON.parse(json)[0]?.results.rows as [string][];
+  const token = rows[0]?.[0].replace('magic-link:', '');
   if (!token) return fail('no verification row in the local D1');
   return `${API}/api/auth/magic-link/verify?token=${token}&callbackURL=${encodeURIComponent(`${WEB}/`)}`;
 };
@@ -408,13 +408,14 @@ const ageSessions = () => {
       '-F',
       '@yozz.app/worker-api',
       'exec',
-      'wrangler',
+      'cf',
       'd1',
-      'execute',
-      'yozz',
+      'raw',
+      'e613d9ec-35ce-46b9-a578-7566994c9753',
       '--local',
-      '--command',
+      '--sql',
       `UPDATE session SET createdAt = '${twoDaysAgo}'`,
+      '-q',
     ],
     { encoding: 'utf8' },
   );

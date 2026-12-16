@@ -5,6 +5,7 @@
     "includes": [
       "**",
       "!**/node_modules",
+      "!**/.cloudflare",
       "!**/dist",
       "!**/routeTree.gen.ts",
       "!**/*.gen.*",

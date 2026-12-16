@@ -81,7 +81,7 @@ must print are in [docs/gates.md](docs/gates.md).
 This repository is an exported copy of a private monorepo, so it has no pull requests and its
 history is one commit per snapshot. Production deploys from here: every push to `main` runs every
 gate, then deploys [yozz.app](https://yozz.app) and the app through [`cd.yml`](.github/workflows/cd.yml).
-Self-hosting is possible (`apps/worker-api/wrangler.jsonc` and `.dev.vars.example` list what the
+Self-hosting is possible (`apps/worker-api/cloudflare.config.ts` and `.dev.vars.example` list what the
 worker needs; replace our account and database ids) but not something we document or support.
 
 ## What is in this repository
@@ -116,12 +116,12 @@ Needs Node 26 and pnpm (the version in `package.json`'s `packageManager`).
 ```bash
 pnpm install
 cp apps/worker-api/.dev.vars.example apps/worker-api/.dev.vars   # set BETTER_AUTH_SECRET to any 32+ chars
-pnpm -F @yozz.app/worker-api db:migrate:local                    # migrations into wrangler dev's local D1
+pnpm -F @yozz.app/worker-api db:migrate:local                    # migrations into cf dev's local D1
 pnpm -F @yozz.app/worker-api dev                                 # http://localhost:8177; magic links print here
 VITE_API_URL=http://localhost:8177 pnpm -F @yozz.app/web dev     # http://localhost:5177
 ```
 
-Open `/welcome`, enter an address, paste the magic link printed in the wrangler terminal into the
+Open `/welcome`, enter an address, paste the magic link printed in the `cf dev` terminal into the
 same tab, pick an unlock mode, then add a mail address under `/settings/new`. Passkey unlock needs a
 PRF-capable authenticator (Chrome with Google Password Manager, or Safari with iCloud Keychain).
 

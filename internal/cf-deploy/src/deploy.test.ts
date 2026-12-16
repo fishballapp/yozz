@@ -1,23 +1,77 @@
 import { describe, expect, it } from 'vitest';
-import { readRuntimeSecrets, stripJsonc } from './deploy.ts';
+import { extractDeployTarget, parseCliArgs, readRuntimeSecrets } from './deploy.ts';
 
 const varlockEnv = (config: Record<string, { value?: unknown }>): NodeJS.ProcessEnv => ({
   __VARLOCK_ENV: JSON.stringify({ config }),
 });
 
-describe('stripJsonc', () => {
-  it('removes comments and trailing commas without touching string contents', () => {
-    const raw = `{
-      // line comment with "quotes"
-      /* block comment */
-      "url": "https://api.example.com/*not-a-comment*/",
-      "pattern": "a,}",
-      "list": ["x,]", "escaped \\"quote\\",}",],
-    }`;
-    expect(JSON.parse(stripJsonc(raw))).toEqual({
-      url: 'https://api.example.com/*not-a-comment*/',
-      pattern: 'a,}',
-      list: ['x,]', 'escaped "quote",}'],
+describe('extractDeployTarget', () => {
+  it('extracts accountId, workerName, and the first D1 database id', () => {
+    expect(
+      extractDeployTarget({
+        accountId: 'ef1db00eff7bafcb12e7acb5754d1377',
+        worker: {
+          name: 'example-api',
+          compatibilityDate: '2026-09-01',
+          env: {
+            KV: { type: 'kv', id: 'kv-id' },
+            DB: { type: 'd1', name: 'example', id: '0883834c-cd8f-4526-803f-2bfcec7a8671' },
+          },
+        },
+      }),
+    ).toEqual({
+      accountId: 'ef1db00eff7bafcb12e7acb5754d1377',
+      workerName: 'example-api',
+      databaseId: '0883834c-cd8f-4526-803f-2bfcec7a8671',
+    });
+  });
+
+  it('omits databaseId when the Worker has no D1 binding', () => {
+    expect(
+      extractDeployTarget({
+        accountId: 'ef1db00eff7bafcb12e7acb5754d1377',
+        worker: { name: 'sh-ballot-web', compatibilityDate: '2026-09-01' },
+      }),
+    ).toEqual({
+      accountId: 'ef1db00eff7bafcb12e7acb5754d1377',
+      workerName: 'sh-ballot-web',
+    });
+  });
+
+  it('throws when accountId or worker.name is missing', () => {
+    expect(() =>
+      extractDeployTarget({ worker: { name: 'example-api', compatibilityDate: '2026-09-01' } }),
+    ).toThrow('accountId');
+  });
+});
+
+describe('parseCliArgs', () => {
+  it('parses deploy flags and forwards safe extra cf args', () => {
+    expect(parseCliArgs(['--migrate', '--', '--tag', 'v1'])).toEqual({
+      kind: 'deploy',
+      shouldMigrate: true,
+      extraCfArgs: ['--tag', 'v1'],
+    });
+  });
+
+  it('refuses forbidden cf flags after --', () => {
+    expect(() => parseCliArgs(['--', '--dry-run'])).toThrow('--dry-run');
+    expect(() => parseCliArgs(['--', '--secrets-file', 'x'])).toThrow('--secrets-file');
+    expect(() => parseCliArgs(['--', '--provision'])).toThrow('--provision');
+    expect(() => parseCliArgs(['--', '--dispatch-namespace', 'ns'])).toThrow(
+      '--dispatch-namespace',
+    );
+  });
+
+  it('parses migrate and exec subcommands', () => {
+    expect(parseCliArgs(['migrate', '--cwd', '../../packages/db'])).toEqual({
+      kind: 'migrate',
+      cwd: '../../packages/db',
+    });
+    expect(parseCliArgs(['exec', '--', 'cf', 'd1', 'migrations', 'list', 'abc'])).toEqual({
+      kind: 'exec',
+      command: 'cf',
+      args: ['d1', 'migrations', 'list', 'abc'],
     });
   });
 });

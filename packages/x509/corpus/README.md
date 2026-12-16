@@ -95,6 +95,6 @@ widening `TARGETS` first** — never lowering the floor to fit what came back.
   unbounded nesting, trailing data — is authored, not harvested, and is
   [`der.test.ts`](../src/der.test.ts). The private-CA defect
   corpus stays where it is, in
-  [`make-test-certs.sh`](../../../spikes/relay/make-test-certs.sh).
+  [`make-test-certs.sh`](make-test-certs.sh).
 
 Certificates expire and that is fine: M2 decodes DER and M3 diffs fields, and neither checks time.

@@ -5,10 +5,10 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "varlock run --include-internal -- cf-deploy --domains api.yozz.app -- --var MODE:production",
-    "typegen": "wrangler types",
-    "db:migrate:local": "wrangler d1 migrations apply yozz --local",
+    "dev": "cf dev",
+    "deploy": "varlock run --include-internal -- cf-deploy",
+    "typegen": "cf workers types",
+    "db:migrate:local": "cf d1 migrations apply e613d9ec-35ce-46b9-a578-7566994c9753 --local",
     "db:migrate:remote": "varlock run --include-internal -- cf-deploy migrate",
     "db:generate-auth": "node scripts/generate-auth-schema.ts",
     "db:check-auth": "node scripts/generate-auth-schema.ts --check",
@@ -27,14 +27,16 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@internal/cf-deploy": "workspace:*",
     "@types/node": "catalog:",
     "@varlock/1password-plugin": "catalog:",
     "@yozz.app/vault": "workspace:*",
+    "cf": "catalog:",
     "varlock": "catalog:",
-    "vitest": "catalog:",
-    "wrangler": "catalog:"
+    "vite": "catalog:",
+    "vitest": "catalog:"
   }
 }

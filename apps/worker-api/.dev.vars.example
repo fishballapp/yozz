@@ -1,10 +1,7 @@
-# Copy to .dev.vars. MODE is intentionally absent from wrangler.jsonc, so env.ts falls
-# back to the localhost origins and magic links print to this terminal instead of
-# being sent — FORWARD_EMAIL_ALIAS_PASSWORD is only read in production. Production
-# deploys set MODE in package.json's `deploy` script (`--var MODE:production`).
-# Set WEB_ORIGIN / BASE_URL only to point at something other than
-# http://localhost:5177 and http://localhost:8177.
+# Copy to .dev.vars for local `cf dev`. `cloudflare.config.ts` omits MODE in dev (and sets
+# `MODE: 'production'` on deploy), so env.ts defaults to localhost origins and prints magic links to
+# this terminal — FORWARD_EMAIL_ALIAS_PASSWORD is only read in production. To override WEB_ORIGIN
+# or BASE_URL locally, pass them in the shell environment (not here: `.dev.vars` fills declared
+# `bindings.secret()` entries only).
 BETTER_AUTH_SECRET=
 FORWARD_EMAIL_ALIAS_PASSWORD=
-# WEB_ORIGIN=http://localhost:5177
-# BASE_URL=http://localhost:8177

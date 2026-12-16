@@ -294,31 +294,27 @@ const waitForHttp = async (url: string, label: string) => {
   throw new Error(`${label} never answered at ${url}`);
 };
 
+const YOZZ_D1_ID = 'e613d9ec-35ce-46b9-a578-7566994c9753';
+
 const startWorker = async (persistTo: string): Promise<ChildProcess> => {
-  const wrangler = ['-F', '@yozz.app/worker-api', 'exec', 'wrangler'];
+  const cf = ['-F', '@yozz.app/worker-api', 'exec', 'cf'];
   execFileSync(
     'pnpm',
-    [...wrangler, 'd1', 'migrations', 'apply', 'yozz', '--local', '--persist-to', persistTo],
+    [...cf, 'd1', 'migrations', 'apply', YOZZ_D1_ID, '--local', '--persist-to', persistTo],
     { stdio: 'pipe', env: { ...process.env, CI: '1' } },
   );
-  const worker = spawn(
-    'pnpm',
-    [
-      ...wrangler,
-      'dev',
-      '--port',
-      String(API_PORT),
-      '--persist-to',
-      persistTo,
-      '--var',
-      `WEB_ORIGIN:${WEB}`,
-      '--var',
-      `BASE_URL:${API}`,
-      '--var',
-      `BETTER_AUTH_SECRET:${randomBytes(32).toString('hex')}`,
-    ],
-    { cwd: WEB_APP, detached: true, stdio: 'ignore' },
-  );
+  const worker = spawn('pnpm', [...cf, 'dev', '--port', String(API_PORT)], {
+    cwd: WEB_APP,
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      YOZZ_PERSIST_TO: persistTo,
+      WEB_ORIGIN: WEB,
+      BASE_URL: API,
+      BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+    },
+  });
   await waitForHttp(`${API}/api/v1/autoconfig`, 'the Worker');
   return worker;
 };
@@ -351,21 +347,21 @@ const signUp = async (page: Page, persistTo: string) => {
       '-F',
       '@yozz.app/worker-api',
       'exec',
-      'wrangler',
+      'cf',
       'd1',
-      'execute',
-      'yozz',
+      'raw',
+      YOZZ_D1_ID,
       '--local',
       '--persist-to',
       persistTo,
-      '--json',
-      '--command',
+      '--sql',
       "SELECT identifier FROM verification WHERE identifier LIKE 'magic-link:%' ORDER BY createdAt DESC LIMIT 1",
+      '-q',
     ],
     { encoding: 'utf8' },
   );
-  const rows = JSON.parse(out.slice(out.indexOf('[')))[0]?.results as { identifier: string }[];
-  const token = rows[0]?.identifier.replace('magic-link:', '');
+  const rows = JSON.parse(out.slice(out.indexOf('[')))[0]?.results.rows as [string][];
+  const token = rows[0]?.[0].replace('magic-link:', '');
   if (token === undefined) throw new Error('no magic link in the local D1');
   await page.goto(
     `${API}/api/auth/magic-link/verify?token=${token}&callbackURL=${encodeURIComponent(`${WEB}/`)}`,

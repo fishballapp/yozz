@@ -3,7 +3,7 @@ import { passkeyRpIdOf } from '@yozz.app/vault-contract';
 export type RuntimeEnv = Env & {
   BETTER_AUTH_SECRET: string;
   FORWARD_EMAIL_ALIAS_PASSWORD: string;
-  /** Absent under `wrangler dev`; the deploy script sets it with `--var MODE:production`. */
+  /** Absent under `cf dev`; `cloudflare.config.ts` sets `'production'` on deploy. */
   MODE?: string;
   BASE_URL?: string;
   WEB_ORIGIN?: string;

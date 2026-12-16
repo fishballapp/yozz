@@ -1,25 +1,25 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { loadAndParseConfig, type ParsedCloudflareConfig } from '@cloudflare/config';
 
 export type DeployTarget = {
   readonly workerName: string;
   readonly accountId: string;
-  readonly databaseName?: string;
+  readonly databaseId?: string;
 };
 
 export type CliCommand =
   | {
       readonly kind: 'deploy';
-      readonly domains: readonly string[];
       readonly shouldMigrate: boolean;
-      readonly wranglerPath?: string;
-      readonly extraWranglerArgs: readonly string[];
+      readonly configPath?: string;
+      readonly extraCfArgs: readonly string[];
     }
   | {
       readonly kind: 'migrate';
-      readonly wranglerPath?: string;
+      readonly configPath?: string;
       readonly cwd?: string;
     }
   | {
@@ -37,100 +37,20 @@ const FORBIDDEN_RUNTIME_SECRETS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Wrangler flags that would redirect the upload target, override secrets/domains, or turn the
+ * `cf deploy` flags that would redirect the target, override secrets/provisioning, or turn the
  * upload into a no-op while secret pruning still runs against the parsed config.
  */
-const FORBIDDEN_EXTRA_WRANGLER_FLAGS: ReadonlySet<string> = new Set([
-  '-c',
-  '--config',
-  '--name',
-  '-e',
-  '--env',
+const FORBIDDEN_EXTRA_CF_FLAGS: ReadonlySet<string> = new Set([
+  '-m',
+  '--mode',
+  '--worker',
+  '--dispatch-namespace',
   '--dry-run',
   '--secrets-file',
-  '--domains',
-  '--domain',
+  '--prebuilt',
+  '--provision',
+  '--no-provision',
 ]);
-
-/** Strips `//` and `/* *\/` comments and trailing commas from JSONC without altering strings. */
-export const stripJsonc = (text: string): string => {
-  const withoutComments: string[] = [];
-  let inString = false;
-  let escaped = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i] ?? '';
-    const next = text[i + 1] ?? '';
-
-    if (inString) {
-      withoutComments.push(ch);
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      withoutComments.push(ch);
-    } else if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < text.length && text[i] !== '\n') i++;
-      if (i < text.length) withoutComments.push('\n');
-    } else if (ch === '/' && next === '*') {
-      i += 2;
-      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
-      if (i + 1 >= text.length) {
-        throw new Error('Unterminated block comment in JSONC.');
-      }
-      i++;
-    } else {
-      withoutComments.push(ch);
-    }
-  }
-
-  const stripped = withoutComments.join('');
-  const result: string[] = [];
-  inString = false;
-  escaped = false;
-
-  for (let i = 0; i < stripped.length; i++) {
-    const ch = stripped[i] ?? '';
-
-    if (inString) {
-      result.push(ch);
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      result.push(ch);
-      continue;
-    }
-
-    if (ch === ',') {
-      let j = i + 1;
-      while (j < stripped.length && /\s/u.test(stripped[j] ?? '')) j++;
-      const lookahead = stripped[j];
-      if (lookahead === '}' || lookahead === ']') continue;
-    }
-
-    result.push(ch);
-  }
-
-  return result.join('');
-};
 
 const nonEmptyString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -138,25 +58,41 @@ const nonEmptyString = (value: unknown): string | undefined =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Parses `wrangler.jsonc` structurally so comments or nested bindings can never redirect a deploy. */
-export const readDeployTarget = (wranglerJsonc: string): DeployTarget => {
-  const parsed: unknown = JSON.parse(stripJsonc(wranglerJsonc));
-  if (!isRecord(parsed)) {
-    throw new Error('wrangler.jsonc must parse to a JSON object.');
-  }
-
-  const workerName = nonEmptyString(parsed.name);
-  const accountId = nonEmptyString(parsed.account_id);
-  const d1 = Array.isArray(parsed.d1_databases) ? parsed.d1_databases[0] : undefined;
-  const databaseName = isRecord(d1) ? nonEmptyString(d1.database_name) : undefined;
+/** Extracts the deploy target structurally from a parsed `cloudflare.config.ts`. */
+export const extractDeployTarget = (config: ParsedCloudflareConfig): DeployTarget => {
+  const accountId = nonEmptyString(config.accountId);
+  const workerName = nonEmptyString(config.worker?.name);
 
   if (workerName === undefined || accountId === undefined) {
-    throw new Error('Need top-level "name" and "account_id" in wrangler.jsonc.');
+    throw new Error('Need top-level "accountId" and "worker.name" in cloudflare.config.ts.');
   }
 
-  return databaseName === undefined
+  const envBindings = config.worker?.env;
+  let databaseId: string | undefined;
+  if (envBindings !== undefined) {
+    for (const binding of Object.values(envBindings)) {
+      if (binding.type === 'd1') {
+        const candidate = nonEmptyString(binding.id);
+        if (candidate !== undefined) {
+          databaseId = candidate;
+          break;
+        }
+      }
+    }
+  }
+
+  return databaseId === undefined
     ? { workerName, accountId }
-    : { workerName, accountId, databaseName };
+    : { workerName, accountId, databaseId };
+};
+
+/** Loads `cloudflare.config.ts` in production mode and returns its deploy target. */
+export const readDeployTarget = async (configPath: string): Promise<DeployTarget> => {
+  const { config } = await loadAndParseConfig(configPath, {
+    isPreview: false,
+    mode: 'production',
+  });
+  return extractDeployTarget(config);
 };
 
 /** Reads the deploy token injected by `varlock run --include-internal`. */
@@ -260,12 +196,12 @@ const readFlagValue = (args: readonly string[], index: number, flag: string): st
   return value;
 };
 
-const validateExtraWranglerArgs = (extraArgs: readonly string[]): void => {
+const validateExtraCfArgs = (extraArgs: readonly string[]): void => {
   for (const arg of extraArgs) {
     const flag = arg.split('=', 1)[0] ?? arg;
-    if (FORBIDDEN_EXTRA_WRANGLER_FLAGS.has(flag)) {
+    if (FORBIDDEN_EXTRA_CF_FLAGS.has(flag)) {
       throw new Error(
-        `Refusing to forward ${flag} after --: cf-deploy manages target config, domains, secrets, and dry-run directly.`,
+        `Refusing to forward ${flag} after --: cf-deploy manages target config, secrets, provisioning, and dry-run directly.`,
       );
     }
   }
@@ -276,12 +212,12 @@ export const parseCliArgs = (argv: readonly string[]): CliCommand => {
 
   if (subcommand === 'migrate') {
     const rest = argv.slice(1);
-    let wranglerPath: string | undefined;
+    let configPath: string | undefined;
     let cwd: string | undefined;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
-      if (arg === '--wrangler') {
-        wranglerPath = readFlagValue(rest, i, arg);
+      if (arg === '--config') {
+        configPath = readFlagValue(rest, i, arg);
         i++;
       } else if (arg === '--cwd') {
         cwd = readFlagValue(rest, i, arg);
@@ -292,8 +228,8 @@ export const parseCliArgs = (argv: readonly string[]): CliCommand => {
     }
     return {
       kind: 'migrate',
-      ...(wranglerPath === undefined ? {} : { wranglerPath }),
-      ...(cwd === undefined ? {} : { cwd }),
+      ...(configPath !== undefined && { configPath }),
+      ...(cwd !== undefined && { cwd }),
     };
   }
 
@@ -321,7 +257,7 @@ export const parseCliArgs = (argv: readonly string[]): CliCommand => {
 
     return {
       kind: 'exec',
-      ...(cwd === undefined ? {} : { cwd }),
+      ...(cwd !== undefined && { cwd }),
       command,
       args: tail.slice(1),
     };
@@ -329,35 +265,30 @@ export const parseCliArgs = (argv: readonly string[]): CliCommand => {
 
   const sep = argv.indexOf('--');
   const ownArgs = sep === -1 ? argv : argv.slice(0, sep);
-  const extraWranglerArgs = sep === -1 ? [] : argv.slice(sep + 1);
+  const extraCfArgs = sep === -1 ? [] : argv.slice(sep + 1);
 
-  const domains: string[] = [];
   let shouldMigrate = false;
-  let wranglerPath: string | undefined;
+  let configPath: string | undefined;
 
   for (let i = 0; i < ownArgs.length; i++) {
     const arg = ownArgs[i];
-    if (arg === '--domains' || arg === '--domain') {
-      domains.push(readFlagValue(ownArgs, i, arg));
-      i++;
-    } else if (arg === '--migrate') {
+    if (arg === '--migrate') {
       shouldMigrate = true;
-    } else if (arg === '--wrangler') {
-      wranglerPath = readFlagValue(ownArgs, i, arg);
+    } else if (arg === '--config') {
+      configPath = readFlagValue(ownArgs, i, arg);
       i++;
     } else {
       throw new Error(`Unknown flag: ${arg}`);
     }
   }
 
-  validateExtraWranglerArgs(extraWranglerArgs);
+  validateExtraCfArgs(extraCfArgs);
 
   return {
     kind: 'deploy',
-    domains,
     shouldMigrate,
-    ...(wranglerPath === undefined ? {} : { wranglerPath }),
-    extraWranglerArgs,
+    ...(configPath !== undefined && { configPath }),
+    extraCfArgs,
   };
 };
 
@@ -369,7 +300,7 @@ const spawnCommand = (
   new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(command, [...args], {
       stdio: 'inherit',
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.cwd !== undefined && { cwd: options.cwd }),
       env: options.env,
     });
 
@@ -403,17 +334,18 @@ const spawnCommand = (
     });
   });
 
-const wranglerAs = (
+const cfAs = (
   token: string,
+  accountId: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   cwd?: string,
 ): Promise<void> =>
-  spawnCommand('wrangler', args, {
-    ...(cwd === undefined ? {} : { cwd }),
+  spawnCommand('cf', args, {
+    ...(cwd !== undefined && { cwd }),
     // Map CLOUDFLARE_DEPLOY_TOKEN onto CLOUDFLARE_API_TOKEN for this child process only, so it can
     // never collide with a Worker's own runtime CLOUDFLARE_API_TOKEN secret.
-    env: { ...env, CLOUDFLARE_API_TOKEN: token, CI: 'true' },
+    env: { ...env, CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: accountId, CI: 'true' },
   });
 
 const formatCfApiErrors = (errors: unknown): string => {
@@ -481,48 +413,52 @@ const cfSecrets = async (
   });
 };
 
-const resolveWranglerFile = (wranglerPath: string | undefined, cwd: string): string =>
-  resolve(cwd, wranglerPath ?? 'wrangler.jsonc');
+const resolveConfigFile = (configPath: string | undefined, cwd: string): string => {
+  const resolved = resolve(cwd, configPath ?? 'cloudflare.config.ts');
+  // `cf deploy` discovers `cloudflare.config.ts` from `workerDir` rather than taking `--config`,
+  // so reject any other filename that would let secret pruning and upload target different configs.
+  if (basename(resolved) !== 'cloudflare.config.ts') {
+    throw new Error(
+      `--config must point to a cloudflare.config.ts file (got ${basename(resolved)}).`,
+    );
+  }
+  return resolved;
+};
 
 export const runDeploy = async (
   options: Extract<CliCommand, { kind: 'deploy' }>,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> => {
-  const wranglerFile = resolveWranglerFile(options.wranglerPath, process.cwd());
-  const workerDir = dirname(wranglerFile);
-  const target = readDeployTarget(readFileSync(wranglerFile, 'utf8'));
+  const configFile = resolveConfigFile(options.configPath, process.cwd());
+  const workerDir = dirname(configFile);
+  const target = await readDeployTarget(configFile);
   const token = readDeployToken(env);
   const secrets = readRuntimeSecrets(env, token);
   const declaredKeys = Object.keys(secrets);
 
-  if (options.shouldMigrate && target.databaseName === undefined) {
-    throw new Error(`--migrate requires a d1_databases[0].database_name entry in ${wranglerFile}.`);
+  if (options.shouldMigrate && target.databaseId === undefined) {
+    throw new Error(`--migrate requires a D1 binding with an "id" in ${configFile}.`);
   }
 
   const tmp = mkdtempSync(join(tmpdir(), 'cf-deploy-'));
   const secretsFile = join(tmp, 'secrets.json');
   try {
-    // Dry-run the bundle before touching production (and before any D1 migration), so a bundler
-    // failure never leaves the database migrated ahead of the live Worker.
-    await wranglerAs(
+    // Build and dry-run before touching production (and before any D1 migration), so a bundler
+    // failure never leaves the database migrated ahead of the live Worker. The built output in
+    // `.cloudflare/output/v1` is then reused via `--prebuilt` to avoid a second build.
+    await cfAs(
       token,
-      [
-        'deploy',
-        '--config',
-        wranglerFile,
-        '--dry-run',
-        '--outdir',
-        join(tmp, 'bundle'),
-        ...options.extraWranglerArgs,
-      ],
+      target.accountId,
+      ['deploy', '--dry-run', '--no-provision', ...options.extraCfArgs],
       env,
       workerDir,
     );
 
-    if (options.shouldMigrate && target.databaseName !== undefined) {
-      await wranglerAs(
+    if (options.shouldMigrate && target.databaseId !== undefined) {
+      await cfAs(
         token,
-        ['d1', 'migrations', 'apply', target.databaseName, '--remote', '--config', wranglerFile],
+        target.accountId,
+        ['d1', 'migrations', 'apply', target.databaseId],
         env,
         workerDir,
       );
@@ -530,16 +466,16 @@ export const runDeploy = async (
 
     writeFileSync(secretsFile, JSON.stringify(secrets), { mode: 0o600 });
     try {
-      await wranglerAs(
+      await cfAs(
         token,
+        target.accountId,
         [
           'deploy',
-          '--config',
-          wranglerFile,
+          '--prebuilt',
+          '--no-provision',
           '--secrets-file',
           secretsFile,
-          ...options.domains.flatMap(domain => ['--domains', domain]),
-          ...options.extraWranglerArgs,
+          ...options.extraCfArgs,
         ],
         env,
         workerDir,
@@ -548,8 +484,8 @@ export const runDeploy = async (
       rmSync(secretsFile, { force: true });
     }
 
-    // `wrangler deploy --secrets-file` is additive and `wrangler secret delete` is interactive
-    // only, so prune Worker secrets no longer declared in `.env.schema` through the CF API.
+    // `cf deploy --secrets-file` is additive, so prune Worker secrets no longer declared in
+    // `.env.schema` through the Cloudflare API.
     const stale = staleSecrets(await cfSecrets(target, token, 'GET'), declaredKeys);
     for (const name of stale) {
       process.stdout.write(`Pruning stale secret: ${name}\n`);
@@ -570,19 +506,20 @@ export const runMigrate = async (
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> => {
   const baseDir = resolve(process.cwd(), options.cwd ?? '.');
-  const wranglerFile = resolveWranglerFile(options.wranglerPath, baseDir);
-  const target = readDeployTarget(readFileSync(wranglerFile, 'utf8'));
+  const configFile = resolveConfigFile(options.configPath, baseDir);
+  const target = await readDeployTarget(configFile);
   const token = readDeployToken(env);
 
-  if (target.databaseName === undefined) {
-    throw new Error(`No d1_databases[0].database_name entry found in ${wranglerFile}.`);
+  if (target.databaseId === undefined) {
+    throw new Error(`No D1 binding with an "id" found in ${configFile}.`);
   }
 
-  await wranglerAs(
+  await cfAs(
     token,
-    ['d1', 'migrations', 'apply', target.databaseName, '--remote', '--config', wranglerFile],
+    target.accountId,
+    ['d1', 'migrations', 'apply', target.databaseId],
     env,
-    dirname(wranglerFile),
+    dirname(configFile),
   );
 };
 
@@ -594,7 +531,7 @@ export const runExec = async (
   const cwd = options.cwd === undefined ? undefined : resolve(process.cwd(), options.cwd);
 
   await spawnCommand(options.command, options.args, {
-    ...(cwd === undefined ? {} : { cwd }),
+    ...(cwd !== undefined && { cwd }),
     env: { ...env, CLOUDFLARE_API_TOKEN: token, CI: 'true' },
   });
 };
