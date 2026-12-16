@@ -47,7 +47,7 @@ overrides:
   react-native-safe-area-context: "catalog:"
   react-native-screens: "catalog:"
   react-native-worklets: "catalog:"
-  "@better-auth/core": 1.7.29
+  "@better-auth/core": 1.7.30
 allowBuilds:
   "@biomejs/biome": true
   core-js: false
@@ -61,7 +61,7 @@ catalog:
   "@astrojs/sitemap": ^3.7.4
   "@babel/core": ^7.29.7
   "@base-ui/react": ^1.8.0
-  "@better-auth/passkey": 1.7.29
+  "@better-auth/passkey": 1.7.30
   "@biomejs/biome": ^2.6.9
   "@cloudflare/config": ^1.0.0
   "@cloudflare/vite-plugin": ^2.0.1
@@ -83,12 +83,12 @@ catalog:
   "@varlock/1password-plugin": ^2.0.7
   "@vitejs/plugin-react": ^6.1.1
   astro: ^7.4.14
-  better-auth: 1.7.29
+  better-auth: 1.7.30
   better-auth-cloudflare: ^0.3.1
   cf: ^1.0.0
   class-variance-authority: ^0.7.1
   cn: ^0.4.0
-  dompurify: ^3.5.0
+  dompurify: ^3.5.1
   effect: 4.0.0
   expo: 58.1.0
   expo-constants: ~58.0.16
