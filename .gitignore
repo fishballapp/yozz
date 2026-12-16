@@ -4,7 +4,9 @@ dist
 .DS_Store
 .env
 
-# Cloudflare Workers local state + dev secrets (the example file is tracked)
+# Cloudflare Workers local state, build output, and dev secrets (the example file is tracked)
+.cloudflare/
+!.cloudflare/types/
 .wrangler/
 .dev.vars*
 !.dev.vars.example

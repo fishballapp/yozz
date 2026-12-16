@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks the app's build (../web/dist), which wrangler.jsonc serves as it is, before a deploy. It
+ * Checks the app's build (../web/dist), which cloudflare.config.ts serves as it is, before a deploy. It
  * refuses a page that would run a script the origin did not ship (an inline one, which the CSP in
  * apps/web/public/_headers blocks, or one from another host), and a script nothing loads: a file
  * on the origin that nothing runs says something untrue to a reader checking the build.

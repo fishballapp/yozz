@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks the site's build (../web-marketing/dist), which wrangler.jsonc serves as it is, before a
+ * Checks the site's build (../web-marketing/dist), which cloudflare.config.ts serves as it is, before a
  * deploy. Its CSP (../web-marketing/public/_headers) runs only the site's own files, and gives
  * PostHog's host only to the counted pages: the landing page, the blog and the comparison pages
  * (DECISIONS.md, "The policies at /privacy and /terms carry no analytics"). So it refuses:

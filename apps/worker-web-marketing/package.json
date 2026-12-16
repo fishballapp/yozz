@@ -8,16 +8,18 @@
   "scripts": {
     "build": "node scripts/verify-assets.ts",
     "deploy": "pnpm -F @yozz.app/web-marketing build && pnpm run deploy:built",
-    "deploy:built": "node scripts/verify-assets.ts && varlock run -- wrangler deploy",
-    "dev": "wrangler dev"
+    "deploy:built": "node scripts/verify-assets.ts && varlock run -- cf deploy ../web-marketing/dist --no-provision",
+    "dev": "vite build && vite preview"
   },
   "dependencies": {
     "@yozz.app/web-marketing": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "catalog:",
     "@types/node": "catalog:",
     "@varlock/1password-plugin": "catalog:",
+    "cf": "catalog:",
     "varlock": "catalog:",
-    "wrangler": "catalog:"
+    "vite": "catalog:"
   }
 }
