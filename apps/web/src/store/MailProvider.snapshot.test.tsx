@@ -127,7 +127,7 @@ it('a lock while the snapshot is written leaves no mark of it in the cache', asy
       putDone.resolve();
     },
   };
-  mocks.syncMailbox.mockImplementation(async (_run: unknown, cache: MailCache) => {
+  mocks.syncMailbox.mockImplementation(async ({ cache }: { cache: MailCache }) => {
     await syncInto(cache, [1, 2]);
     return {
       state: { status: 'synced', at: 1, complete: ['inbox'] },

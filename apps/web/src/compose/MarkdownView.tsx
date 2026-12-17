@@ -1,10 +1,13 @@
 import { Markdown, type MarkdownComponents } from '@tanstack/markdown/react';
 import { MAIL_MARKDOWN } from '@yozz.app/mail/compose/markdown';
+import type { ReactNode } from 'react';
 
-/** Renders a markdown draft the way the recipient will read it. Every element `MAIL_MARKDOWN` can make is mapped: an unmapped tag would render with browser defaults and lie about what gets sent. */
+const el =
+  (Tag: 'p' | 'strong' | 'ul' | 'ol' | 'li' | 'blockquote' | 'code' | 'pre', className: string) =>
+  ({ children }: { children?: ReactNode }) => <Tag className={className}>{children}</Tag>;
+
 const COMPONENTS: MarkdownComponents = {
-  p: ({ children }) => <p className="my-2 first:mt-0 last:mb-0">{children}</p>,
-  // The same scheme allowlist as renderHtml()'s sent alternative; received mail is stricter and does not belong here.
+  p: el('p', 'my-2 first:mt-0 last:mb-0'),
   a: ({ children, href }) => (
     <a
       href={href}
@@ -15,22 +18,13 @@ const COMPONENTS: MarkdownComponents = {
       {children}
     </a>
   ),
-  strong: ({ children }) => <strong className="font-semibold text-paper">{children}</strong>,
-  ul: ({ children }) => <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>,
-  ol: ({ children }) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
-  li: ({ children }) => <li className="pl-1">{children}</li>,
-  // The quoted original in a reply: a hairline on the leading edge and dimmer ink.
-  blockquote: ({ children }) => (
-    <blockquote className="my-3 border-l border-rule pl-3 text-paper-dim">{children}</blockquote>
-  ),
-  code: ({ children }) => (
-    <code className="bg-ink px-1 py-0.5 font-mono text-2xs text-paper">{children}</code>
-  ),
-  pre: ({ children }) => (
-    <pre className="my-3 whitespace-pre-wrap break-words bg-ink p-3 font-mono text-2xs text-paper">
-      {children}
-    </pre>
-  ),
+  strong: el('strong', 'font-semibold text-paper'),
+  ul: el('ul', 'my-2 list-disc space-y-1 pl-5'),
+  ol: el('ol', 'my-2 list-decimal space-y-1 pl-5'),
+  li: el('li', 'pl-1'),
+  blockquote: el('blockquote', 'my-3 border-l border-rule pl-3 text-paper-dim'),
+  code: el('code', 'bg-ink px-1 py-0.5 font-mono text-2xs text-paper'),
+  pre: el('pre', 'my-3 whitespace-pre-wrap break-words bg-ink p-3 font-mono text-2xs text-paper'),
   hr: () => <hr className="my-4 border-rule-soft" />,
 };
 

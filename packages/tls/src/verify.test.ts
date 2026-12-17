@@ -516,6 +516,19 @@ describe('verifyServerKeyExchange (TLS 1.2, RFC 5246 §7.4.3)', () => {
     }
   });
 
+  it('refuses a key whose curve OID is malformed with bad_certificate', async () => {
+    const signed = await signServerKeyExchange(TLS_1_2_SIGNERS.ecdsa_secp256r1_sha256, 0x0403);
+    const spkiDer = new Uint8Array(signed.spkiDer);
+    // The last octet of P-256's OID, continuing into an arc that never comes.
+    const curveOidEnd = spkiDer.toHex().indexOf('2a8648ce3d030107') / 2 + 7;
+    expect(spkiDer[curveOidEnd]).toBe(0x07);
+    spkiDer[curveOidEnd] = 0x87;
+    expect(await verifyServerKeyExchange({ ...signed, spkiDer })).toEqual({
+      ok: false,
+      description: 'bad_certificate',
+    });
+  });
+
   it('refuses an SPKI it cannot parse with bad_certificate', async () => {
     const signed = await signServerKeyExchange(TLS_1_2_SIGNERS.ed25519, 0x0807);
     expect(await verifyServerKeyExchange({ ...signed, spkiDer: Uint8Array.of(1, 2, 3) })).toEqual({

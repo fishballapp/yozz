@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { createVault, generatePairingKeyPair } from '@yozz.app/vault';
-import type { ApprovePairingRequest, PairingDirection } from '@yozz.app/vault-contract';
+import type { ApprovePairingRequest, PairingDirection } from '@yozz.app/vault-contract/pairing';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountVaultApi, PairingApiClient, VaultApiClient } from './api';

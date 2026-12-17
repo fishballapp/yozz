@@ -1,7 +1,6 @@
 import type { AlgorithmIdentifier, SubjectPublicKeyInfo } from './certificate.ts';
-import { decodeDer, decodeInteger } from './der.ts';
+import { DerError, DerScanner, failStructure, UNIVERSAL_TAG } from './der.ts';
 
-/** Absent means refused. Six algorithms and two key types cover every certificate in x509-limbo and the harvested corpus. */
 const SIGNATURE_ALGORITHMS: Readonly<
   Record<string, { readonly name: 'RSASSA-PKCS1-v1_5' | 'ECDSA'; readonly hash: string }>
 > = {
@@ -12,124 +11,100 @@ const SIGNATURE_ALGORITHMS: Readonly<
   '1.2.840.10045.4.3.3': { name: 'ECDSA', hash: 'SHA-384' },
   '1.2.840.10045.4.3.4': { name: 'ECDSA', hash: 'SHA-512' },
 };
-
-const RSA_OID = '1.2.840.113549.1.1.1';
-const EC_PUBLIC_KEY_OID = '1.2.840.10045.2.1';
-
-/** With the width one half of an ECDSA signature takes in P1363 form. P-192 is absent on purpose. */
 const CURVES: Readonly<
-  Record<string, { readonly namedCurve: string; readonly halfWidth: number }>
+  Record<string, { readonly namedCurve: string; readonly scalarLength: number }>
 > = {
-  '1.2.840.10045.3.1.7': { namedCurve: 'P-256', halfWidth: 32 },
-  '1.3.132.0.34': { namedCurve: 'P-384', halfWidth: 48 },
-  '1.3.132.0.35': { namedCurve: 'P-521', halfWidth: 66 },
+  '1.2.840.10045.3.1.7': { namedCurve: 'P-256', scalarLength: 32 },
+  '1.3.132.0.34': { namedCurve: 'P-384', scalarLength: 48 },
+  '1.3.132.0.35': { namedCurve: 'P-521', scalarLength: 66 },
 };
+const RSA_OID = '1.2.840.113549.1.1.1';
+const EC_OID = '1.2.840.10045.2.1';
 
-/** What `@yozz.app/tls` advertises as `signature_algorithms_cert` (RFC 9846 §4.3.3), so the two lists cannot disagree. */
 export const CERTIFICATE_SIGNATURE_ALGORITHM_OIDS: readonly string[] =
   Object.keys(SIGNATURE_ALGORITHMS);
-
 export const CERTIFICATE_CURVE_OIDS: readonly string[] = Object.keys(CURVES);
 
-/** The CA/Browser Forum floor. */
-const MINIMUM_RSA_MODULUS_BITS = 2048;
+const toBufferSource = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
+  bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
 
-/** DER `SEQUENCE { r, s }` to WebCrypto's fixed-width `r || s`, via bigint so DER's minimality is enforced. */
-const p1363FromDer = (signature: Uint8Array, halfWidth: number): Uint8Array | null => {
-  const sequence = decodeDer(signature);
-  if (!sequence.isConstructed || sequence.children.length !== 2) return null;
-  const [r, s] = sequence.children;
-  if (r === undefined || s === undefined) return null;
-
-  const fixedWidth = (value: bigint): Uint8Array | null => {
-    if (value < 0n) return null;
-    const octets = new Uint8Array(halfWidth);
-    let remaining = value;
-    for (let index = halfWidth - 1; index >= 0; index -= 1) {
-      octets[index] = Number(remaining & 0xffn);
-      remaining >>= 8n;
+/**
+ * `ECDSA-Sig-Value` to the fixed-width `r || s` WebCrypto takes, each scalar in `scalarLength`
+ * octets. Throws `DerError` for a malformed signature or a scalar that does not fit.
+ */
+export const ecdsaDerToP1363 = (
+  signatureDer: Uint8Array,
+  scalarLength: number,
+): Uint8Array<ArrayBuffer> => {
+  const scanner = new DerScanner(signatureDer);
+  scanner.expectContained(0, signatureDer.length, UNIVERSAL_TAG.sequence, 'ECDSA-Sig-Value');
+  const sequenceEnd = scanner.contentEnd;
+  const concatenated = new Uint8Array(scalarLength * 2);
+  let position = scanner.contentStart;
+  for (const scalarStart of [0, scalarLength]) {
+    scanner.expectUniversal(position, sequenceEnd, 1, UNIVERSAL_TAG.integer, 'ECDSA scalar');
+    const isPositive = scanner.readInteger() > 0n;
+    const { contentStart, contentEnd } = scanner;
+    const hasSignOctet = signatureDer[contentStart] === 0;
+    const magnitude = signatureDer.subarray(contentStart + (hasSignOctet ? 1 : 0), contentEnd);
+    if (!isPositive || magnitude.length > scalarLength) {
+      throw new DerError('malformed-value', position, 'ECDSA scalar out of range');
     }
-    return remaining === 0n ? octets : null;
-  };
-
-  const encodedR = fixedWidth(decodeInteger(r));
-  const encodedS = fixedWidth(decodeInteger(s));
-  if (encodedR === null || encodedS === null) return null;
-  return Uint8Array.from([...encodedR, ...encodedS]);
+    concatenated.set(magnitude, scalarStart + scalarLength - magnitude.length);
+    position = contentEnd;
+  }
+  if (position !== sequenceEnd) failStructure(position, 'ECDSA-Sig-Value trailing');
+  return concatenated;
 };
 
+/** Read off the modulus octets: no bigint is built for a key that may be refused. */
 const rsaModulusBits = (subjectPublicKey: Uint8Array): number | null => {
+  const scanner = new DerScanner(subjectPublicKey);
   try {
-    const sequence = decodeDer(subjectPublicKey);
-    if (!sequence.isConstructed) return null;
-    const [modulus] = sequence.children;
-    if (modulus === undefined) return null;
-    const value = decodeInteger(modulus);
-    return value <= 0n ? null : value.toString(2).length;
+    scanner.expectContained(0, subjectPublicKey.length, UNIVERSAL_TAG.sequence, 'RSAPublicKey');
+    const { contentStart, contentEnd } = scanner;
+    scanner.expectUniversal(contentStart, contentEnd, 1, UNIVERSAL_TAG.integer, 'modulus');
+  } catch {
+    return null;
+  }
+  const modulus = subjectPublicKey.subarray(scanner.contentStart, scanner.contentEnd);
+  const [first, second] = modulus;
+  if (first === undefined) return null;
+  const isNegative = first >= 0x80;
+  const hasNeedlessZero = first === 0 && second !== undefined && second < 0x80;
+  if (isNegative || hasNeedlessZero) return null;
+  const magnitude = first === 0 ? modulus.subarray(1) : modulus;
+  const leading = magnitude[0];
+  return leading === undefined ? null : magnitude.length * 8 - (Math.clz32(leading) - 24);
+};
+
+const decodeOidDer = (der: Uint8Array | null): string | null => {
+  if (der === null) return null;
+  try {
+    const scanner = new DerScanner(der);
+    scanner.expectContained(0, der.length, UNIVERSAL_TAG.oid, 'OID');
+    return scanner.readOid();
   } catch {
     return null;
   }
 };
 
 export type KeyRejection = 'unsupported' | 'too-weak';
-
-/** `null` when the key is acceptable. */
 export const rejectKey = (spki: SubjectPublicKeyInfo): KeyRejection | null => {
-  if (spki.algorithm.oid === EC_PUBLIC_KEY_OID) {
-    const curveOid =
-      spki.algorithm.parametersDer === null ? null : readOidBytes(spki.algorithm.parametersDer);
+  if (spki.algorithm.oid === EC_OID) {
+    const curveOid = decodeOidDer(spki.algorithm.parametersDer);
     if (curveOid === null) return 'unsupported';
     return CURVES[curveOid] === undefined ? 'too-weak' : null;
   }
   if (spki.algorithm.oid === RSA_OID) {
-    const bits = rsaModulusBits(spki.subjectPublicKey);
-    if (bits === null) return 'unsupported';
-    // A modulus that is not a whole number of octets is malformed in practice.
-    return bits < MINIMUM_RSA_MODULUS_BITS || bits % 8 !== 0 ? 'too-weak' : null;
+    const modulusBits = rsaModulusBits(spki.subjectPublicKey);
+    if (modulusBits === null) return 'unsupported';
+    return modulusBits < 2048 || modulusBits % 8 !== 0 ? 'too-weak' : null;
   }
   return 'unsupported';
 };
 
-const readOidBytes = (der: Uint8Array): string | null => {
-  try {
-    const node = decodeDer(der);
-    if (node.tagClass !== 'universal' || node.tagNumber !== 6) return null;
-    return decodeOidOf(node.content);
-  } catch {
-    return null;
-  }
-};
-
-const decodeOidOf = (content: Uint8Array): string | null => {
-  const arcs: bigint[] = [];
-  let value = 0n;
-  let isStart = true;
-  for (const octet of content) {
-    if (isStart && octet === 0x80) return null;
-    value = (value << 7n) | BigInt(octet & 0x7f);
-    const isLast = (octet & 0x80) === 0;
-    if (isLast) {
-      arcs.push(value);
-      value = 0n;
-    }
-    isStart = isLast;
-  }
-  const [first, ...rest] = arcs;
-  if (!isStart || first === undefined) return null;
-  const firstArc = (() => {
-    if (first < 40n) return 0n;
-    if (first < 80n) return 1n;
-    return 2n;
-  })();
-  return [firstArc, first - firstArc * 40n, ...rest].join('.');
-};
-
-/** WebCrypto's types want a buffer proven not to be shared, which a view cannot prove. */
-const nonShared = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
-
 export type SignatureVerdict = 'valid' | 'invalid' | 'unsupported-algorithm' | 'unusable-key';
-
-/** Never throws on attacker input: an unparseable signature is `invalid`. */
 export const verifySignature = async ({
   signedDer,
   signature,
@@ -141,44 +116,33 @@ export const verifySignature = async ({
   algorithm: AlgorithmIdentifier;
   issuerKey: SubjectPublicKeyInfo;
 }): Promise<SignatureVerdict> => {
-  const parameters = SIGNATURE_ALGORITHMS[algorithm.oid];
-  if (parameters === undefined) return 'unsupported-algorithm';
+  const signatureAlgorithm = SIGNATURE_ALGORITHMS[algorithm.oid];
+  if (signatureAlgorithm === undefined) return 'unsupported-algorithm';
   if (rejectKey(issuerKey) !== null) return 'unusable-key';
-
-  const curveOid =
-    issuerKey.algorithm.parametersDer === null
-      ? null
-      : readOidBytes(issuerKey.algorithm.parametersDer);
-  const curve = curveOid === null ? undefined : CURVES[curveOid];
-
-  // WebCrypto throws a DataError on an ECDSA signature against an RSA key.
-  const isEcdsa = parameters.name === 'ECDSA';
-  if (isEcdsa !== (issuerKey.algorithm.oid === EC_PUBLIC_KEY_OID)) return 'invalid';
+  const { name, hash } = signatureAlgorithm;
+  const isEcdsa = name === 'ECDSA';
+  if (isEcdsa !== (issuerKey.algorithm.oid === EC_OID)) return 'invalid';
+  const curve = isEcdsa ? CURVES[decodeOidDer(issuerKey.algorithm.parametersDer) ?? ''] : undefined;
   if (isEcdsa && curve === undefined) return 'unusable-key';
-
-  return await (async (): Promise<SignatureVerdict> => {
-    try {
-      const key = await crypto.subtle.importKey(
-        'spki',
-        nonShared(issuerKey.der),
-        isEcdsa
-          ? { name: 'ECDSA', namedCurve: curve?.namedCurve ?? '' }
-          : { name: 'RSASSA-PKCS1-v1_5', hash: parameters.hash },
-        false,
-        ['verify'],
-      );
-      const encoded = isEcdsa ? p1363FromDer(signature, curve?.halfWidth ?? 0) : signature;
-      if (encoded === null) return 'invalid';
-      const isValid = await crypto.subtle.verify(
-        isEcdsa ? { name: 'ECDSA', hash: parameters.hash } : { name: 'RSASSA-PKCS1-v1_5' },
-        key,
-        nonShared(encoded),
-        nonShared(signedDer),
-      );
-      return isValid ? 'valid' : 'invalid';
-    } catch {
-      // WebCrypto throws on a key it cannot import and on a malformed signature.
-      return 'invalid';
-    }
-  })();
+  try {
+    const key = await crypto.subtle.importKey(
+      'spki',
+      toBufferSource(issuerKey.der),
+      isEcdsa ? { name, namedCurve: curve?.namedCurve ?? '' } : { name, hash },
+      false,
+      ['verify'],
+    );
+    const signatureBytes = isEcdsa
+      ? ecdsaDerToP1363(signature, curve?.scalarLength ?? 0)
+      : toBufferSource(signature);
+    const isValid = await crypto.subtle.verify(
+      isEcdsa ? { name, hash } : { name },
+      key,
+      signatureBytes,
+      toBufferSource(signedDer),
+    );
+    return isValid ? 'valid' : 'invalid';
+  } catch {
+    return 'invalid';
+  }
 };

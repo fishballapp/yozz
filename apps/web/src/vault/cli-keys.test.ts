@@ -7,7 +7,10 @@ import {
   openVault,
   pairingCode,
 } from '@yozz.app/vault';
-import { CliLoginCallbackSchema, type CreateCliKeyRequest } from '@yozz.app/vault-contract';
+import {
+  CliLoginCallbackSchema,
+  type CreateCliKeyRequest,
+} from '@yozz.app/vault-contract/cli-keys';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AccountVaultApi, VaultApiClient } from './api';
 import {

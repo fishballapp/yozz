@@ -2,58 +2,37 @@ import {
   asciiToString,
   BACKSLASH,
   CR,
-  DQUOTE,
   isDigit,
   LBRACE,
   LBRACKET,
   LF,
   LPAREN,
   PLUS,
+  QUOTE,
   RBRACE,
   RBRACKET,
   RPAREN,
+  rawBytesToString,
   SPACE,
   TAB,
+  ZERO,
 } from './bytes.ts';
-
-import type { ImapResponseCode } from './response.ts';
+import { type ImapFailure, type ImapResult, protocolFailure } from './result.ts';
 
 export const DEFAULT_MAX_LITERAL_BYTES = 64 * 1024 * 1024;
-const MAX_UINT32 = 4294967295;
+const MAX_UINT32 = 4_294_967_295;
 
 export type ImapToken =
-  | { readonly kind: 'atom'; readonly value: string }
+  | { readonly kind: 'atom' | 'quoted'; readonly value: string }
   | { readonly kind: 'number'; readonly value: number }
-  | { readonly kind: 'quoted'; readonly value: string }
   | { readonly kind: 'literal'; readonly value: Uint8Array }
-  | { readonly kind: 'lparen' }
-  | { readonly kind: 'rparen' }
-  | { readonly kind: 'lbracket' }
-  | { readonly kind: 'rbracket' }
-  | { readonly kind: 'plus' }
-  | { readonly kind: 'nil' };
-
-export type ImapFailure =
-  | { readonly kind: 'no'; readonly text: string; readonly code?: ImapResponseCode | null }
-  | { readonly kind: 'bad'; readonly text: string; readonly code?: ImapResponseCode | null }
-  | { readonly kind: 'bye'; readonly text: string; readonly code?: ImapResponseCode | null }
-  | { readonly kind: 'closed' }
-  | { readonly kind: 'protocol'; readonly detail: string }
-  | { readonly kind: 'unsupported'; readonly detail: string };
-
-export type ImapResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly reason: ImapFailure };
-
-export type LogicalLineSegment =
-  | { readonly kind: 'text'; readonly bytes: Uint8Array }
-  | { readonly kind: 'literal'; readonly bytes: Uint8Array };
-
+  | { readonly kind: 'lparen' | 'rparen' | 'lbracket' | 'rbracket' | 'plus' | 'nil' };
+export type LogicalLineSegment = { readonly kind: 'text' | 'literal'; readonly bytes: Uint8Array };
 export type LogicalLine = {
   readonly segments: readonly LogicalLineSegment[];
   readonly rawText: string;
 };
-
+/** Where to take up a line whose end was not buffered yet. */
 export type ReadLineResume = {
   readonly resumeAt: number;
   readonly needBytes: number;
@@ -61,358 +40,258 @@ export type ReadLineResume = {
   readonly textStart?: number;
   readonly pendingLiteral?: { readonly start: number; readonly end: number };
 };
-
 type ReadLineResult =
   | { readonly status: 'complete'; readonly line: LogicalLine; readonly consumedBytes: number }
-  | {
-      readonly status: 'incomplete';
-      readonly resumeAt: number;
-      readonly needBytes: number;
-      readonly segments?: readonly LogicalLineSegment[];
-      readonly textStart?: number;
-      readonly pendingLiteral?: { readonly start: number; readonly end: number };
-    }
+  | ({ readonly status: 'incomplete' } & ReadLineResume)
   | { readonly status: 'failure'; readonly failure: ImapFailure };
 
-const checkBareLf = (bytes: Uint8Array, start: number, end: number): ImapFailure | null => {
-  for (let i = start; i < end; i++) {
-    if (bytes[i] === LF && (i === 0 || bytes[i - 1] !== CR)) {
-      return { kind: 'protocol', detail: `Bare LF at index ${i}` };
-    }
-  }
-  return null;
+const PUNCTUATION: Record<number, ImapToken> = {
+  [LPAREN]: { kind: 'lparen' },
+  [RPAREN]: { kind: 'rparen' },
+  [LBRACKET]: { kind: 'lbracket' },
+  [RBRACKET]: { kind: 'rbracket' },
 };
+const PLUS_TOKEN: ImapToken = { kind: 'plus' };
+const NIL_TOKEN: ImapToken = { kind: 'nil' };
 
-type LiteralHeaderResult =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'invalid'; readonly detail: string }
-  | { readonly kind: 'valid'; readonly length: number; readonly braceIndex: number };
+/** Indexed by byte: 1 for each that ends an atom. */
+const ENDS_ATOM = new Uint8Array(256);
+for (const byte of [SPACE, TAB, CR, LF, LPAREN, RPAREN, LBRACKET, RBRACKET, QUOTE]) {
+  ENDS_ATOM[byte] = 1;
+}
 
-const parseLiteralHeader = (
-  bytes: Uint8Array,
-  textStart: number,
-  crlfIndex: number,
-  maxLiteralBytes: number,
-): LiteralHeaderResult => {
-  if (crlfIndex === 0) return { kind: 'none' };
-  let i = crlfIndex - 1;
-  if (bytes[i] !== RBRACE) return { kind: 'none' };
-  i--;
-  if (i >= textStart && bytes[i] === PLUS) {
-    i--;
+const parseLiteralHeader = (buf: Uint8Array, textStart: number, crlf: number, maxBytes: number) => {
+  if (crlf === 0 || buf[crlf - 1] !== RBRACE) return { kind: 'none' as const };
+  let braceIndex = crlf - 2;
+  if (braceIndex >= textStart && buf[braceIndex] === PLUS) braceIndex--;
+  const digitsEnd = braceIndex + 1;
+  while (braceIndex >= textStart && isDigit(buf[braceIndex] ?? 0)) braceIndex--;
+  if (braceIndex < textStart || buf[braceIndex] !== LBRACE) {
+    return buf.subarray(textStart, crlf - 1).includes(LBRACE)
+      ? { kind: 'invalid' as const, detail: 'Invalid literal header syntax' }
+      : { kind: 'none' as const };
   }
-  const digitsEnd = i + 1;
-  while (i >= textStart && isDigit(bytes[i] ?? 0)) {
-    i--;
-  }
-  if (i < textStart || bytes[i] !== LBRACE) {
-    // A `{` anywhere before the closing `}` means a malformed literal header, not a plain line.
-    for (let j = crlfIndex - 2; j >= textStart; j--) {
-      if (bytes[j] === LBRACE) {
-        return { kind: 'invalid', detail: 'Invalid literal header syntax' };
-      }
-    }
-    return { kind: 'none' };
-  }
-
-  const braceIndex = i;
-  const digitsStart = i + 1;
+  const digitsStart = braceIndex + 1;
   if (digitsStart >= digitsEnd) {
-    return { kind: 'invalid', detail: 'Empty literal length in literal header' };
+    return { kind: 'invalid' as const, detail: 'Empty literal length in literal header' };
   }
-
-  const digitsStr = asciiToString(bytes.slice(digitsStart, digitsEnd));
-  const num = Number.parseInt(digitsStr, 10);
-  if (!Number.isSafeInteger(num) || num > MAX_UINT32) {
+  let length = 0;
+  for (let i = digitsStart; i < digitsEnd; i++) length = length * 10 + ((buf[i] ?? 0) - ZERO);
+  if (length > MAX_UINT32) {
     return {
-      kind: 'invalid',
-      detail: `Literal length ${digitsStr} is not a valid 32-bit unsigned integer`,
+      kind: 'invalid' as const,
+      detail: `Literal length ${asciiToString(buf.subarray(digitsStart, digitsEnd))} is not a valid 32-bit unsigned integer`,
     };
   }
-  if (num > maxLiteralBytes) {
+  if (length > maxBytes) {
     return {
-      kind: 'invalid',
-      detail: `Literal of ${num} bytes exceeds maxLiteralBytes (${maxLiteralBytes})`,
+      kind: 'invalid' as const,
+      detail: `Literal of ${length} bytes exceeds maxLiteralBytes (${maxBytes})`,
     };
   }
-
-  return { kind: 'valid', length: num, braceIndex };
+  return { kind: 'valid' as const, length, braceIndex };
 };
 
+/**
+ * Reads one line and its literals from the start of `buffer`. With `copyLiterals`, what outlives the
+ * call shares no memory with `buffer`, which the caller is then free to reuse.
+ */
 export const readLogicalLine = (
   buffer: Uint8Array,
-  maxLiteralBytes: number = DEFAULT_MAX_LITERAL_BYTES,
+  maxLiteralBytes = DEFAULT_MAX_LITERAL_BYTES,
   resume?: ReadLineResume,
+  { copyLiterals = false }: { readonly copyLiterals?: boolean } = {},
 ): ReadLineResult => {
   const segments: LogicalLineSegment[] = resume?.segments ? [...resume.segments] : [];
-  let scanOffset = resume?.resumeAt ?? 0;
-  let textStart = resume?.textStart ?? resume?.resumeAt ?? 0;
+  let scan = resume?.resumeAt ?? 0;
+  let textStart = resume?.textStart ?? scan;
+  const literalBytes = (start: number, end: number) =>
+    copyLiterals ? buffer.slice(start, end) : buffer.subarray(start, end);
+  const incomplete = (
+    resumeAt: number,
+    needBytes: number,
+    nextStart: number,
+    pendingLiteral?: { readonly start: number; readonly end: number },
+  ): ReadLineResult => ({
+    status: 'incomplete',
+    resumeAt,
+    needBytes,
+    segments: copyLiterals
+      ? segments.map(({ kind, bytes }) => ({ kind, bytes: bytes.slice() }))
+      : segments,
+    textStart: nextStart,
+    ...(pendingLiteral !== undefined && { pendingLiteral }),
+  });
 
   if (resume?.pendingLiteral !== undefined) {
     const { start, end } = resume.pendingLiteral;
-    if (buffer.length < end) {
-      return {
-        status: 'incomplete',
-        resumeAt: scanOffset,
-        needBytes: end,
-        segments,
-        textStart,
-        pendingLiteral: resume.pendingLiteral,
-      };
-    }
-    segments.push({
-      kind: 'literal',
-      bytes: buffer.slice(start, end),
-    });
-    scanOffset = end;
+    if (buffer.length < end) return incomplete(scan, end, textStart, resume.pendingLiteral);
+    segments.push({ kind: 'literal', bytes: literalBytes(start, end) });
+    scan = end;
     textStart = end;
   }
 
-  while (scanOffset < buffer.length) {
-    let crlfIndex = -1;
-    for (let i = scanOffset; i < buffer.length - 1; i++) {
-      if (buffer[i] === CR && buffer[i + 1] === LF) {
-        crlfIndex = i;
-        break;
+  while (scan < buffer.length) {
+    const lf = buffer.indexOf(LF, scan);
+    if (lf === -1) break;
+    if (lf === 0 || buffer[lf - 1] !== CR) {
+      return { status: 'failure', failure: { kind: 'protocol', detail: `Bare LF at index ${lf}` } };
+    }
+    const crlf = lf - 1;
+    const header = parseLiteralHeader(buffer, textStart, crlf, maxLiteralBytes);
+    if (header.kind === 'invalid') {
+      return { status: 'failure', failure: { kind: 'protocol', detail: header.detail } };
+    }
+    if (header.kind === 'none') {
+      if (crlf >= textStart) {
+        segments.push({ kind: 'text', bytes: buffer.subarray(textStart, crlf) });
       }
-    }
-
-    if (crlfIndex === -1) {
-      const lfFailure = checkBareLf(buffer, scanOffset, buffer.length);
-      if (lfFailure !== null) return { status: 'failure', failure: lfFailure };
-      const nextResumeAt = Math.max(textStart, buffer.length - 1);
       return {
-        status: 'incomplete',
-        resumeAt: nextResumeAt,
-        needBytes: buffer.length + 1,
-        segments,
-        textStart,
-      };
-    }
-
-    const lfFailure = checkBareLf(buffer, scanOffset, crlfIndex);
-    if (lfFailure !== null) return { status: 'failure', failure: lfFailure };
-
-    const headerResult = parseLiteralHeader(buffer, textStart, crlfIndex, maxLiteralBytes);
-
-    if (headerResult.kind === 'invalid') {
-      return {
-        status: 'failure',
-        failure: {
-          kind: 'protocol',
-          detail: headerResult.detail,
+        status: 'complete',
+        consumedBytes: lf + 1,
+        line: {
+          segments,
+          get rawText() {
+            return segments
+              .map(({ kind, bytes }) =>
+                kind === 'text' ? asciiToString(bytes) : `<literal:${bytes.length}B>`,
+              )
+              .join('');
+          },
         },
       };
     }
-
-    if (headerResult.kind === 'valid') {
-      const braceIndex = headerResult.braceIndex;
-      const literalLength = headerResult.length;
-
-      if (braceIndex > textStart) {
-        segments.push({ kind: 'text', bytes: buffer.slice(textStart, braceIndex) });
-      }
-
-      const literalDataStart = crlfIndex + 2;
-      const literalDataEnd = literalDataStart + literalLength;
-
-      if (buffer.length < literalDataEnd) {
-        return {
-          status: 'incomplete',
-          resumeAt: crlfIndex,
-          needBytes: literalDataEnd,
-          segments,
-          textStart: literalDataEnd,
-          pendingLiteral: { start: literalDataStart, end: literalDataEnd },
-        };
-      }
-
-      segments.push({
-        kind: 'literal',
-        bytes: buffer.slice(literalDataStart, literalDataEnd),
-      });
-
-      scanOffset = literalDataEnd;
-      textStart = literalDataEnd;
-    } else {
-      if (crlfIndex >= textStart) {
-        segments.push({ kind: 'text', bytes: buffer.slice(textStart, crlfIndex) });
-      }
-      const consumedBytes = crlfIndex + 2;
-
-      let rawText = '';
-      for (const seg of segments) {
-        if (seg.kind === 'text') {
-          rawText += asciiToString(seg.bytes);
-        } else {
-          rawText += `<literal:${seg.bytes.length}B>`;
-        }
-      }
-
-      return {
-        status: 'complete',
-        line: { segments, rawText },
-        consumedBytes,
-      };
+    if (header.braceIndex > textStart) {
+      segments.push({ kind: 'text', bytes: buffer.subarray(textStart, header.braceIndex) });
     }
+    const start = lf + 1;
+    const end = start + header.length;
+    if (buffer.length < end) return incomplete(crlf, end, end, { start, end });
+    segments.push({ kind: 'literal', bytes: literalBytes(start, end) });
+    scan = end;
+    textStart = end;
   }
-
-  return {
-    status: 'incomplete',
-    resumeAt: Math.max(textStart, buffer.length - 1),
-    needBytes: buffer.length + 1,
-    segments,
-    textStart,
-  };
+  return incomplete(Math.max(textStart, buffer.length - 1), buffer.length + 1, textStart);
 };
 
-const tokenizeTextSegment = (bytes: Uint8Array, tokens: ImapToken[]): ImapResult<void> => {
-  let i = 0;
-  const len = bytes.length;
+/** Reads a quoted string from just after its opening quote, taking each `\` escape out. */
+const unescapeQuoted = (
+  text: string,
+  contentStart: number,
+): ImapResult<{ readonly value: string; readonly end: number }> => {
+  let value = '';
+  for (let position = contentStart; position < text.length; position++) {
+    const char = text.charCodeAt(position);
+    if (char === QUOTE) return { ok: true, value: { value, end: position + 1 } };
+    if (char === LF && text.charCodeAt(position - 1) !== CR) {
+      return protocolFailure('Bare LF in quoted string');
+    }
+    if (char === BACKSLASH && ++position >= text.length) {
+      return protocolFailure('Unterminated escape in quoted string');
+    }
+    value += text[position];
+  }
+  return protocolFailure('Unterminated quoted string');
+};
 
-  while (i < len) {
-    const byte = bytes[i] ?? 0;
+const findAtomEnd = (text: string, start: number): number => {
+  let end = start;
+  while (end < text.length && ENDS_ATOM[text.charCodeAt(end)] !== 1) end++;
+  return end;
+};
 
-    if (byte === SPACE || byte === TAB || byte === CR || byte === LF) {
-      i++;
+/** Null unless `text.slice(start, end)` is all digits and fits: Gmail's 64-bit ids stay atoms. */
+const uint32Of = (text: string, start: number, end: number): number | null => {
+  let value = 0;
+  for (let i = start; i < end; i++) {
+    const char = text.charCodeAt(i);
+    if (!isDigit(char)) return null;
+    value = value * 10 + (char - ZERO);
+  }
+  return value <= MAX_UINT32 ? value : null;
+};
+
+const atomTokenOf = (text: string, start: number, end: number): ImapToken => {
+  const number = uint32Of(text, start, end);
+  if (number !== null) return { kind: 'number', value: number };
+  const value = text.slice(start, end);
+  return value.length === 3 && value.toUpperCase() === 'NIL' ? NIL_TOKEN : { kind: 'atom', value };
+};
+
+/** A `+` by itself marks a continuation; `+FLAGS` is an atom. */
+const isLonePlus = (text: string, position: number): boolean => {
+  if (text.charCodeAt(position) !== PLUS) return false;
+  const next = position + 1;
+  return (
+    next === text.length ||
+    (text.charCodeAt(next) !== QUOTE && ENDS_ATOM[text.charCodeAt(next)] === 1)
+  );
+};
+
+const tokenizeText = (bytes: Uint8Array, tokens: ImapToken[]): ImapResult<void> => {
+  const text = rawBytesToString(bytes);
+  // The next `\` and LF at or after the last quoted string, or -1 for none, so that checking each
+  // string for either does not search the rest of the line again.
+  let nextBackslash = text.indexOf('\\');
+  let nextLineFeed = text.indexOf('\n');
+  let position = 0;
+  while (position < text.length) {
+    const char = text.charCodeAt(position);
+    if (char === SPACE || char === TAB || char === CR || char === LF) {
+      position++;
       continue;
     }
-
-    if (byte === LPAREN) {
-      tokens.push({ kind: 'lparen' });
-      i++;
+    const punctuation = PUNCTUATION[char];
+    if (punctuation !== undefined) {
+      tokens.push(punctuation);
+      position++;
       continue;
     }
-
-    if (byte === RPAREN) {
-      tokens.push({ kind: 'rparen' });
-      i++;
-      continue;
-    }
-
-    if (byte === LBRACKET) {
-      tokens.push({ kind: 'lbracket' });
-      i++;
-      continue;
-    }
-
-    if (byte === RBRACKET) {
-      tokens.push({ kind: 'rbracket' });
-      i++;
-      continue;
-    }
-
-    if (byte === DQUOTE) {
-      i++;
-      let quotedStr = '';
-      let isTerminated = false;
-
-      while (i < len) {
-        const qb = bytes[i] ?? 0;
-        if (qb === LF && (i === 0 || bytes[i - 1] !== CR)) {
-          return { ok: false, reason: { kind: 'protocol', detail: 'Bare LF in quoted string' } };
-        }
-        if (qb === BACKSLASH) {
-          i++;
-          if (i >= len) {
-            return {
-              ok: false,
-              reason: { kind: 'protocol', detail: 'Unterminated escape in quoted string' },
-            };
-          }
-          quotedStr += String.fromCharCode(bytes[i] ?? 0);
-          i++;
-        } else if (qb === DQUOTE) {
-          isTerminated = true;
-          i++;
-          break;
-        } else {
-          quotedStr += String.fromCharCode(qb);
-          i++;
-        }
+    if (char === QUOTE) {
+      const contentStart = position + 1;
+      const closingQuote = text.indexOf('"', contentStart);
+      if (nextBackslash !== -1 && nextBackslash < contentStart) {
+        nextBackslash = text.indexOf('\\', contentStart);
       }
-
-      if (!isTerminated) {
-        return {
-          ok: false,
-          reason: { kind: 'protocol', detail: 'Unterminated quoted string' },
-        };
+      if (nextLineFeed !== -1 && nextLineFeed < contentStart) {
+        nextLineFeed = text.indexOf('\n', contentStart);
       }
-
-      tokens.push({ kind: 'quoted', value: quotedStr });
-      continue;
-    }
-
-    if (byte === PLUS) {
-      const next = i + 1 < len ? (bytes[i + 1] ?? 0) : 0;
-      const isNextAtomChar =
-        next !== 0 &&
-        next !== SPACE &&
-        next !== TAB &&
-        next !== LPAREN &&
-        next !== RPAREN &&
-        next !== LBRACKET &&
-        next !== RBRACKET &&
-        next !== CR &&
-        next !== LF;
-
-      if (!isNextAtomChar) {
-        tokens.push({ kind: 'plus' });
-        i++;
+      const isPlain =
+        closingQuote !== -1 &&
+        (nextBackslash === -1 || nextBackslash > closingQuote) &&
+        (nextLineFeed === -1 || nextLineFeed > closingQuote);
+      if (isPlain) {
+        tokens.push({ kind: 'quoted', value: text.slice(contentStart, closingQuote) });
+        position = closingQuote + 1;
         continue;
       }
+      const unescaped = unescapeQuoted(text, contentStart);
+      if (!unescaped.ok) return unescaped;
+      tokens.push({ kind: 'quoted', value: unescaped.value.value });
+      position = unescaped.value.end;
+      continue;
     }
-
-    const atomStart = i;
-    while (i < len) {
-      const b = bytes[i] ?? 0;
-      if (
-        b === SPACE ||
-        b === TAB ||
-        b === CR ||
-        b === LF ||
-        b === LPAREN ||
-        b === RPAREN ||
-        b === LBRACKET ||
-        b === RBRACKET ||
-        b === DQUOTE
-      ) {
-        break;
-      }
-      i++;
+    if (isLonePlus(text, position)) {
+      tokens.push(PLUS_TOKEN);
+      position++;
+      continue;
     }
-
-    const atomStr = asciiToString(bytes.slice(atomStart, i));
-
-    if (atomStr.toUpperCase() === 'NIL') {
-      tokens.push({ kind: 'nil' });
-    } else if (/^\d+$/.test(atomStr)) {
-      const num = Number.parseInt(atomStr, 10);
-      // RFC 9051's `number` is 32-bit, but Gmail's X-GM-THRID is 64-bit and arrives bare.
-      if (num > MAX_UINT32) {
-        tokens.push({ kind: 'atom', value: atomStr });
-      } else {
-        tokens.push({ kind: 'number', value: num });
-      }
-    } else {
-      tokens.push({ kind: 'atom', value: atomStr });
-    }
+    const atomEnd = findAtomEnd(text, position);
+    tokens.push(atomTokenOf(text, position, atomEnd));
+    position = atomEnd;
   }
-
   return { ok: true, value: undefined };
 };
 
 export const tokenizeLogicalLine = (line: LogicalLine): ImapResult<readonly ImapToken[]> => {
   const tokens: ImapToken[] = [];
-
-  for (const seg of line.segments) {
-    if (seg.kind === 'literal') {
-      tokens.push({ kind: 'literal', value: seg.bytes });
-    } else {
-      const result = tokenizeTextSegment(seg.bytes, tokens);
-      if (!result.ok) return result;
+  for (const { kind, bytes } of line.segments) {
+    if (kind === 'literal') {
+      tokens.push({ kind: 'literal', value: bytes });
+      continue;
     }
+    const tokenized = tokenizeText(bytes, tokens);
+    if (!tokenized.ok) return tokenized;
   }
-
   return { ok: true, value: tokens };
 };

@@ -2,234 +2,196 @@ import { Checkbox } from '@base-ui/react/checkbox';
 import { Dialog } from '@base-ui/react/dialog';
 import { Toggle } from '@base-ui/react/toggle';
 import { ToggleGroup } from '@base-ui/react/toggle-group';
-import {
-  ATTACHMENT_ACCEPT_ATTRIBUTE,
-  FEEDBACK_KINDS,
-  type FeedbackKind,
-  MAX_ATTACHMENTS_PER_SUBMISSION,
-} from '@internal/feedback';
+import * as fb from '@internal/feedback';
 import { ArrowUpRightIcon, CaretDownIcon, CheckIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
 import { formatMailDiagnostic } from '@yozz.app/mail/diagnostics';
 import { cn } from 'cn';
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
+import type { ComponentProps, ReactNode, RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { formatBytes } from '../threads/attachments';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { Input, Textarea } from '../ui/Field';
+import { formatBytes } from '../ui/format';
 import { Definition } from '../ui/PageSection';
-import {
-  FEEDBACK_APP_SLUG,
-  FEEDBACK_FALLBACK_EMAIL,
-  feedbackEnvironment,
-  feedbackServiceHost,
-  PRIVACY_POLICY_URL,
-} from './config';
-import {
-  AMBIGUOUS_GUIDANCE,
-  AMBIGUOUS_REASON,
-  ATTACHMENTS_AT_CAP,
-  ATTACHMENTS_HINT,
-  attachmentStatusLabel,
-  confirmationOf,
-  conflictAlert,
-  DROP_AT_CAP,
-  DROP_TO_ATTACH,
-  describeMessageLength,
-  discardQuestionOf,
-  displayFilename,
-  EARLIER_ATTEMPT_NOTICE,
-  EMAIL_INVALID,
-  invalidAlert,
-  isRetryableUpload,
-  kindTagOf,
-  messageEmpty,
-  messageMilestone,
-  milestoneAnnouncement,
-  notFoundAlert,
-  quotaSummary,
-  REFERENCE_HELP,
-  rateLimitedAlert,
-  replyEmailHelp,
-  STILL_STUCK,
-  sendButtonLabel,
-  TECHNICAL_DETAILS_HELP,
-  TECHNICAL_DETAILS_LABEL,
-  technicalDetailsToggleLabel,
-  uploadFailureLine,
-  uploadStoppedSummary,
-  WHATS_SENT_DELETION,
-  whatsSentContext,
-  whatsSentExclusions,
-  whatsSentStorage,
-} from './copy';
-import { type FeedbackHost, useFeedback, useFeedbackDialog } from './FeedbackProvider';
-import {
-  type FeedbackAttachment,
-  type FeedbackDraft,
-  hasIncludedDiagnostic,
-  isDraftClean,
-  maxUserMessageLength,
-  uploadedCountOf,
-} from './model';
+import * as cfg from './config';
+import * as copy from './copy';
+import * as fp from './FeedbackProvider';
 
-type DialogValue = NonNullable<ReturnType<typeof useFeedbackDialog>>;
+const KIND_LABEL: Record<fb.FeedbackKind, string> = { bug: 'Bug', idea: 'Idea', other: 'Other' };
+const TONE: Partial<Record<string, string>> = { failed: 'text-danger', uploaded: 'text-paper-dim' };
+const READ_ONLY =
+  'bg-ink read-only:border-rule-soft read-only:text-paper-dim read-only:hover:border-rule-soft';
+const FOOTER_BAR =
+  'flex shrink-0 border-t border-rule-soft px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-3.5';
+const FOOTER_BTN = 'h-11 max-sm:flex-1 sm:h-8';
+const ROW_BTN = 'h-11 sm:h-7';
+const BODY = 'max-w-[60ch] text-base text-paper-dim';
+const HELP = 'mt-2 max-w-[60ch] text-2xs text-paper-faint';
+const ALERT_BOX = 'flex max-w-[60ch] flex-col gap-1.5 text-base';
+const DOT = (
+  <span aria-hidden className="shrink-0 text-paper-faint">
+    ·
+  </span>
+);
 
-const KIND_LABEL: Record<FeedbackKind, string> = { bug: 'Bug', idea: 'Idea', other: 'Other' };
+type DProp = { dialog: fp.FeedbackDialogValue };
 
-/** The fallback address as a mail link, plus an optional second machine address set in mono. */
-const withFallbackEmail = (text: string, monoAddress?: string): ReactNode =>
-  text.split(FEEDBACK_FALLBACK_EMAIL).flatMap((part, index) => {
-    const renderedPart =
-      monoAddress === undefined ? part : withMono(part, monoAddress, 'text-2xs text-paper-dim');
-    return index === 0
-      ? [renderedPart]
-      : [
-          <a
-            key={index}
-            href={`mailto:${FEEDBACK_FALLBACK_EMAIL}`}
-            className="font-mono text-2xs text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
-          >
-            {FEEDBACK_FALLBACK_EMAIL}
-          </a>,
-          renderedPart,
-        ];
-  });
-
-/** A machine value inside a sentence, set in mono as every machine value is. */
-const withMono = (text: string, value: string | undefined, className = 'text-paper'): ReactNode => {
-  if (value === undefined || !text.includes(value)) return text;
-  const at = text.indexOf(value);
+const withMono = (text: string, value?: string, cls = 'text-paper'): ReactNode => {
+  const at = value ? text.indexOf(value) : -1;
+  if (!value || at < 0) return text;
   return (
     <>
       {text.slice(0, at)}
-      <span className={cn('font-mono', className)}>{value}</span>
+      <span className={`font-mono ${cls}`}>{value}</span>
       {text.slice(at + value.length)}
     </>
   );
 };
 
-const FieldLabel = ({
-  id,
-  htmlFor,
-  children,
-  isOptional = false,
-  trailing,
-}: {
+const withFallbackEmail = (text: string, mono?: string): ReactNode =>
+  text.split(cfg.FEEDBACK_FALLBACK_EMAIL).flatMap((part, index) => {
+    const seg = mono ? withMono(part, mono, 'text-2xs text-paper-dim') : part;
+    if (index === 0) return [seg];
+    return [
+      <a
+        key={index}
+        href={`mailto:${cfg.FEEDBACK_FALLBACK_EMAIL}`}
+        className="font-mono text-2xs text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
+      >
+        {cfg.FEEDBACK_FALLBACK_EMAIL}
+      </a>,
+      seg,
+    ];
+  });
+
+type FieldProps = {
   id?: string;
   htmlFor?: string;
-  children: string;
+  label: string;
   isOptional?: boolean;
   trailing?: ReactNode;
-}) => (
-  <div className="mb-2 flex items-baseline gap-2">
-    {htmlFor === undefined ? (
-      <span id={id} className="label-rule">
-        {children}
-      </span>
-    ) : (
-      <label id={id} htmlFor={htmlFor} className="label-rule">
-        {children}
-      </label>
-    )}
-    {isOptional && <span className="text-2xs text-paper-faint">Optional</span>}
-    {trailing}
+  children: ReactNode;
+};
+const Field = ({ id, htmlFor, label, isOptional, trailing, children }: FieldProps) => (
+  <div>
+    <div className="mb-2 flex items-baseline gap-2">
+      {htmlFor ? (
+        <label htmlFor={htmlFor} className="label-rule">
+          {label}
+        </label>
+      ) : (
+        <span id={id} className="label-rule">
+          {label}
+        </span>
+      )}
+      {isOptional && <span className="text-2xs text-paper-faint">Optional</span>}
+      {trailing}
+    </div>
+    {children}
   </div>
 );
 
-/** Read-only fields keep their shape and drop their lit edge, so nothing moves while a send runs. */
-const READ_ONLY_WELL =
-  'bg-ink read-only:border-rule-soft read-only:text-paper-dim read-only:hover:border-rule-soft';
+const GhostBtn = (p: { label: string; text: string; className?: string; onClick: () => void }) => (
+  <Button
+    variant="ghost"
+    size="sm"
+    className={cn(ROW_BTN, p.className)}
+    aria-label={p.label}
+    onClick={p.onClick}
+  >
+    {p.text}
+  </Button>
+);
+const FooterBtn = ({
+  label,
+  ...p
+}: Omit<ComponentProps<typeof Button>, 'children'> & { label: string }) => (
+  <Button {...p} className={FOOTER_BTN}>
+    {label}
+  </Button>
+);
 
-/**
- * Mounts the one feedback dialog where it is asked for. The composer has its own outlet, so the
- * dialog dims the composer that opened it; when the composer goes, the dialog carries on at the root.
- */
-export const FeedbackDialogOutlet = ({ host }: { host: FeedbackHost }) => {
-  const dialog = useFeedbackDialog();
-  const { rehostToRoot } = useFeedback();
-  useEffect(() => {
-    if (host !== 'compose') return;
-    return () => rehostToRoot();
-  }, [host, rehostToRoot]);
-  if (dialog === null) return null;
-  return <FeedbackDialog dialog={dialog} host={host} />;
+const announceMilestone = (
+  prev: readonly [number, number],
+  next: readonly [number, number],
+  speak: (s: string) => void,
+) => {
+  const after = copy.messageMilestone(next[0], next[1]);
+  if (after !== copy.messageMilestone(prev[0], prev[1])) {
+    speak(after === 'none' ? '' : copy.milestoneAnnouncement(next[0], next[1]));
+  }
 };
 
-const FeedbackDialog = ({ dialog, host }: { dialog: DialogValue; host: FeedbackHost }) => {
-  const { draft, close, setIsConfirmingClose } = dialog;
-  const isOpen = dialog.isOpen && dialog.host === host;
+const filesOf = (dt: DataTransfer | null): readonly File[] => {
+  if (!dt) return [];
+  const direct = Array.from(dt.files ?? []);
+  if (direct.length > 0) return direct;
+  return Array.from(dt.items ?? []).flatMap(item => {
+    const file = item.kind === 'file' ? item.getAsFile() : null;
+    return file ? [file] : [];
+  });
+};
+const hasFiles = (dt: DataTransfer | null) => dt?.types.includes('Files') ?? false;
+
+export const FeedbackDialogOutlet = ({ host }: { host: fp.FeedbackHost }) => {
+  const dialog = fp.useFeedbackDialog();
+  const { rehostToRoot } = fp.useFeedback();
+  useEffect(() => (host === 'compose' ? () => rehostToRoot() : undefined), [host, rehostToRoot]);
+  return dialog ? <FeedbackDialog dialog={dialog} host={host} /> : null;
+};
+
+const CLOSE_BTN = (
+  <Button variant="ghost" size="icon" className="size-11 sm:size-7" aria-label="Close">
+    <XIcon size={15} />
+  </Button>
+);
+
+const FeedbackDialog = ({ dialog, host }: DProp & { host: fp.FeedbackHost }) => {
+  const { state, close, patch, uploadedCount, isClean } = dialog;
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const isNested = host === 'compose';
-
-  const discardQuestion = discardQuestionOf({
-    phase: draft.phase,
-    hasMessage: draft.message.trim() !== '',
-    fileCount: draft.attachments.length,
-    uploadedCount: uploadedCountOf(draft.attachments),
-    isClean: isDraftClean(draft),
+  const discard = copy.discardQuestionOf({
+    phase: state.phase,
+    hasMessage: state.message.trim() !== '',
+    fileCount: state.attachments.length,
+    uploadedCount,
+    isClean,
   });
-
   return (
     <Dialog.Root
-      open={isOpen}
+      open={state.isOpen && state.host === host}
       onOpenChange={(open, { cancel }) => {
         if (open) return;
-        // Every way out comes here: Escape, the scrim, ✕. Only a draft with nothing to lose closes.
         cancel();
-        if (discardQuestion === undefined) {
+        if (discard === undefined) {
           close();
-          return;
+        } else {
+          patch({ isConfirmingClose: true });
         }
-        setIsConfirmingClose(true);
       }}
       onOpenChangeComplete={open => {
         if (!open) dialog.finishClosing();
       }}
     >
       <Dialog.Portal>
-        {/*
-          Over the composer, the dialog is a dialog over a dialog: 55 / 58 dims the composer (50)
-          and stays under a question (70 / 80). Base UI drops a nested backdrop unless forced.
-        */}
         <Dialog.Backdrop
           forceRender={isNested}
-          className={cn(
-            'fixed inset-0 bg-ink/75 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0',
-            isNested ? 'z-[55]' : 'z-40',
-          )}
+          className={`fixed inset-0 bg-ink/75 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 ${isNested ? 'z-[55]' : 'z-40'}`}
         />
         <Dialog.Viewport
-          className={cn(
-            'fixed inset-0 flex justify-center sm:items-center sm:p-6',
-            isNested ? 'z-[58]' : 'z-50',
-          )}
+          className={`fixed inset-0 flex justify-center sm:items-center sm:p-6 ${isNested ? 'z-[58]' : 'z-50'}`}
         >
           <Dialog.Popup
             initialFocus={messageRef}
-            finalFocus={dialog.returnFocusTo ?? true}
-            className={cn(
-              'relative flex h-dvh w-full flex-col bg-ink-raised outline-none',
-              'sm:h-auto sm:max-h-[min(46rem,calc(100dvh-3rem))] sm:w-[min(100%,34rem)] sm:border sm:border-rule',
-              'transition-[opacity,translate] duration-150 data-ending-style:translate-y-1 data-ending-style:opacity-0 data-starting-style:translate-y-1 data-starting-style:opacity-0',
-            )}
+            finalFocus={state.returnFocusTo ?? true}
+            className="relative flex h-dvh w-full flex-col bg-ink-raised outline-none sm:h-auto sm:max-h-[min(46rem,calc(100dvh-3rem))] sm:w-[min(100%,34rem)] sm:border sm:border-rule transition-[opacity,translate] duration-150 data-ending-style:translate-y-1 data-ending-style:opacity-0 data-starting-style:translate-y-1 data-starting-style:opacity-0"
           >
             <div className="flex h-11 shrink-0 items-center justify-between border-b border-rule-soft pr-1 pl-5 sm:pl-4">
               <Dialog.Title className="label-rule">Send feedback</Dialog.Title>
-              <Dialog.Close
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 sm:size-7"
-                    aria-label="Close"
-                  >
-                    <XIcon size={15} />
-                  </Button>
-                }
-              />
+              <Dialog.Close render={CLOSE_BTN} />
             </div>
-            {draft.phase === 'sent' && draft.sent !== undefined ? (
+            {state.phase === 'sent' && state.sent !== undefined ? (
               <Confirmation
                 dialog={dialog}
                 onSendAnother={() => {
@@ -240,11 +202,11 @@ const FeedbackDialog = ({ dialog, host }: { dialog: DialogValue; host: FeedbackH
             ) : (
               <FeedbackForm dialog={dialog} messageRef={messageRef} />
             )}
-            {discardQuestion !== undefined && (
+            {discard && (
               <ConfirmDialog
-                open={dialog.isConfirmingClose}
-                onOpenChange={setIsConfirmingClose}
-                {...discardQuestion}
+                open={state.isConfirmingClose}
+                onOpenChange={v => patch({ isConfirmingClose: v })}
+                {...discard}
                 onConfirm={async () => close()}
               />
             )}
@@ -255,90 +217,79 @@ const FeedbackDialog = ({ dialog, host }: { dialog: DialogValue; host: FeedbackH
   );
 };
 
-/** Only files: a pasted sentence is left to the field it was pasted into. */
-const filesOf = (transfer: DataTransfer | null): readonly File[] => {
-  if (transfer === null) return [];
-  const direct = Array.from(transfer.files ?? []);
-  if (direct.length > 0) return direct;
-  return Array.from(transfer.items ?? [])
-    .filter(item => item.kind === 'file')
-    .flatMap(item => {
-      const file = item.getAsFile();
-      return file === null ? [] : [file];
-    });
-};
-
-const hasFiles = (transfer: DataTransfer | null): boolean =>
-  transfer?.types.includes('Files') ?? false;
-
 const FeedbackForm = ({
   dialog,
   messageRef,
-}: {
-  dialog: DialogValue;
-  messageRef: RefObject<HTMLTextAreaElement | null>;
-}) => {
-  const { draft } = dialog;
-  const isEditable = draft.phase === 'editing';
+}: DProp & { messageRef: RefObject<HTMLTextAreaElement | null> }) => {
+  const { state, patch, isEditable, hasDiagnostic, maxLen } = dialog;
+  const { kind, message, isMessageMissing, email, isEmailInvalid, phase, attachments } = state;
   const emailRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [milestoneSpoken, setMilestoneSpoken] = useState('');
+  const [spoken, setSpoken] = useState('');
 
-  // A file dropped beside the plate would navigate the tab away from the draft.
   useEffect(() => {
-    const keep = (event: DragEvent) => {
-      if (hasFiles(event.dataTransfer)) event.preventDefault();
+    const keep = (e: DragEvent) => {
+      if (hasFiles(e.dataTransfer)) e.preventDefault();
     };
-    window.addEventListener('dragover', keep);
-    window.addEventListener('drop', keep);
+    const events = ['dragover', 'drop'] as const;
+    for (const ev of events) window.addEventListener(ev, keep);
     return () => {
-      window.removeEventListener('dragover', keep);
-      window.removeEventListener('drop', keep);
+      for (const ev of events) window.removeEventListener(ev, keep);
     };
   }, []);
 
-  const submit = () => {
-    if (draft.phase === 'frozen') {
-      dialog.retrySend();
-      return;
+  const len = copy.describeMessageLength(message.length, maxLen);
+  const msgStatus = (() => {
+    if (len.kind === 'over') return <p className="text-base text-danger">{len.text}</p>;
+    if (isMessageMissing) {
+      return (
+        <p className="text-base text-danger">{copy.messageEmpty(Boolean(state.diagnostic))}</p>
+      );
     }
-    const refused = dialog.send();
-    if (refused === 'message') messageRef.current?.focus();
-    if (refused === 'email') emailRef.current?.focus();
-  };
+    return len.kind === 'remaining' ? (
+      <p className="font-mono text-2xs text-paper-faint tabular-nums">{len.text}</p>
+    ) : null;
+  })();
+  const pos = attachments.findIndex(
+    ({ status }) => status.kind === 'uploading' || status.kind === 'queued',
+  );
+  const sendProgress =
+    phase === 'uploading'
+      ? { phase: 'uploading' as const, position: Math.max(0, pos) + 1, total: attachments.length }
+      : { phase };
 
   return (
     <form
       noValidate
       className="relative flex min-h-0 flex-1 flex-col"
-      onSubmit={event => {
-        event.preventDefault();
-        submit();
+      onSubmit={e => {
+        e.preventDefault();
+        if (phase === 'frozen') return dialog.retrySend();
+        const refused = dialog.send();
+        if (refused === 'message') messageRef.current?.focus();
+        if (refused === 'email') emailRef.current?.focus();
       }}
-      onPaste={event => {
-        if (!isEditable) return;
-        // Office apps place both plain text and a raster preview on the clipboard; keep the text.
-        if (event.clipboardData?.getData('text/plain') !== '') return;
-        const files = filesOf(event.clipboardData);
+      onPaste={e => {
+        if (!isEditable || e.clipboardData?.getData('text/plain') !== '') return;
+        const files = filesOf(e.clipboardData);
         if (files.length === 0) return;
-        event.preventDefault();
+        e.preventDefault();
         dialog.addFiles(files);
       }}
-      onDragEnter={event => {
-        if (isEditable && hasFiles(event.dataTransfer)) setIsDragging(true);
+      onDragEnter={e => {
+        if (isEditable && hasFiles(e.dataTransfer)) setIsDragging(true);
       }}
-      onDragOver={event => {
-        if (isEditable && hasFiles(event.dataTransfer)) event.preventDefault();
+      onDragOver={e => {
+        if (isEditable && hasFiles(e.dataTransfer)) e.preventDefault();
       }}
-      onDragLeave={event => {
-        const { relatedTarget } = event;
-        if (relatedTarget instanceof Node && event.currentTarget.contains(relatedTarget)) return;
+      onDragLeave={e => {
+        if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
         setIsDragging(false);
       }}
-      onDrop={event => {
-        event.preventDefault();
+      onDrop={e => {
+        e.preventDefault();
         setIsDragging(false);
-        if (isEditable) dialog.addFiles(filesOf(event.dataTransfer));
+        if (isEditable) dialog.addFiles(filesOf(e.dataTransfer));
       }}
     >
       {isDragging && (
@@ -346,237 +297,185 @@ const FeedbackForm = ({
           aria-hidden
           className="pointer-events-none absolute inset-0 z-10 grid place-items-center border border-paper-dim bg-ink-raised/90 text-base text-paper"
         >
-          {draft.attachments.length >= MAX_ATTACHMENTS_PER_SUBMISSION
-            ? DROP_AT_CAP
-            : DROP_TO_ATTACH}
+          {attachments.length >= fb.MAX_ATTACHMENTS_PER_SUBMISSION
+            ? copy.DROP_AT_CAP
+            : copy.DROP_TO_ATTACH}
         </div>
       )}
-
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-4 sm:px-4">
         <div className="flex flex-col gap-6">
-          <TopicField dialog={dialog} />
-          <MessageField dialog={dialog} messageRef={messageRef} onMilestone={setMilestoneSpoken} />
-          {draft.diagnostic !== undefined && (
-            <TechnicalDetailsField dialog={dialog} onMilestone={setMilestoneSpoken} />
-          )}
-          <AttachmentsField dialog={dialog} />
-          <ReplyEmailField dialog={dialog} emailRef={emailRef} />
-          {/* Never seen by a person, so only a bot fills it. */}
+          <Field id="feedback-topic-label" label="Topic" isOptional>
+            <ToggleGroup
+              aria-labelledby="feedback-topic-label"
+              value={kind ? [kind] : []}
+              onValueChange={([next]) => patch({ kind: fb.FEEDBACK_KINDS.find(o => o === next) })}
+              disabled={!isEditable}
+              className="flex divide-x divide-rule border border-rule sm:inline-flex"
+            >
+              {fb.FEEDBACK_KINDS.map(opt => (
+                <Toggle
+                  key={opt}
+                  value={opt}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 px-3.5 text-base text-paper-dim -outline-offset-2 transition-colors sm:h-7 sm:flex-none hover:bg-ink-hover/60 hover:text-paper data-[pressed]:bg-ink-hover data-[pressed]:font-medium data-[pressed]:text-paper data-[disabled]:pointer-events-none data-[disabled]:text-paper-faint data-[disabled]:data-[pressed]:text-paper"
+                >
+                  {kind === opt && <CheckIcon size={11} weight="bold" aria-hidden />}
+                  {KIND_LABEL[opt]}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          </Field>
+          <Field htmlFor="feedback-message" label="Message" isOptional={hasDiagnostic}>
+            <Textarea
+              ref={messageRef}
+              id="feedback-message"
+              value={message}
+              readOnly={!isEditable}
+              aria-invalid={isMessageMissing || len.kind === 'over'}
+              aria-describedby={msgStatus ? 'feedback-message-status' : undefined}
+              className={`block min-h-40 text-[16px] leading-[1.55] sm:min-h-36 sm:text-[15px] sm:leading-[1.6] lg:text-[15px] ${READ_ONLY}`}
+              onChange={e => {
+                announceMilestone(
+                  [message.length, maxLen],
+                  [e.target.value.length, maxLen],
+                  setSpoken,
+                );
+                patch({ message: e.target.value, isMessageMissing: false });
+              }}
+            />
+            <div id="feedback-message-status" className="mt-1.5 empty:hidden">
+              {msgStatus}
+            </div>
+          </Field>
+          {state.diagnostic && <TechnicalDetailsField dialog={dialog} onMilestone={setSpoken} />}
+          <AttachmentsSection dialog={dialog} />
+          <Field htmlFor="feedback-email" label="Reply email" isOptional>
+            <div className="relative">
+              <Input
+                ref={emailRef}
+                id="feedback-email"
+                type="email"
+                autoComplete="email"
+                spellCheck={false}
+                value={email}
+                readOnly={!isEditable}
+                aria-invalid={isEmailInvalid}
+                aria-describedby={isEditable ? 'feedback-email-help' : undefined}
+                onChange={e => patch({ email: e.target.value, isEmailInvalid: false })}
+                className={cn('font-mono sm:text-base', email && isEditable && 'pr-16', READ_ONLY)}
+              />
+              {email && isEditable && (
+                <GhostBtn
+                  label="Clear reply email"
+                  text="Clear"
+                  className="absolute inset-y-0 right-0 my-auto sm:right-1"
+                  onClick={() => {
+                    patch({ email: '', isEmailInvalid: false });
+                    emailRef.current?.focus();
+                  }}
+                />
+              )}
+            </div>
+            {isEmailInvalid && (
+              <p role="alert" className="mt-1.5 text-base text-danger">
+                {copy.EMAIL_INVALID}
+              </p>
+            )}
+            {isEditable && (
+              <p id="feedback-email-help" className={HELP}>
+                {copy.replyEmailHelp({ email, loginEmail: dialog.loginEmail })}
+              </p>
+            )}
+          </Field>
           <input
             name="website"
             tabIndex={-1}
             autoComplete="off"
-            aria-hidden="true"
+            aria-hidden
             className="sr-only"
-            value={draft.website}
-            onChange={event => dialog.setWebsite(event.target.value)}
+            value={state.website}
+            onChange={e => patch({ website: e.target.value })}
           />
           <WhatsSent dialog={dialog} />
         </div>
-        <p aria-live="polite" className="sr-only">
-          {milestoneSpoken}
-        </p>
-        <p aria-live="polite" className="sr-only">
-          {dialog.announcement}
-        </p>
+        {[spoken, state.announcement].map((text, index) => (
+          <p key={index} aria-live="polite" className="sr-only">
+            {text}
+          </p>
+        ))}
       </div>
-
-      <div className="flex shrink-0 flex-col gap-3 border-t border-rule-soft px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-3.5">
-        <FormAlert draft={draft} />
-        {draft.phase === 'editing' && draft.hadEarlierAmbiguousAttempt && (
-          <p role="status" className="max-w-[60ch] text-base text-paper-dim">
-            {EARLIER_ATTEMPT_NOTICE}
+      <div className={`${FOOTER_BAR} flex-col gap-3`}>
+        <FormAlert dialog={dialog} />
+        {isEditable && state.hadEarlierAmbiguousAttempt && (
+          <p role="status" className={BODY}>
+            {copy.EARLIER_ATTEMPT_NOTICE}
           </p>
         )}
         <div className="flex justify-end gap-2">
-          {draft.phase === 'frozen' && (
-            <Button
+          {phase === 'frozen' && (
+            <FooterBtn
               variant="secondary"
-              className="h-11 max-sm:flex-1 sm:h-8"
+              label="Edit note"
               onClick={() => {
                 flushSync(() => dialog.editNote());
                 messageRef.current?.focus();
               }}
-            >
-              Edit note
-            </Button>
+            />
           )}
-          <Button
+          <FooterBtn
             type="submit"
             variant="primary"
-            className="h-11 max-sm:flex-1 sm:h-8"
-            disabled={draft.phase === 'uploading' || draft.phase === 'sending'}
-          >
-            {sendButtonLabel(sendProgressOf(draft))}
-          </Button>
+            disabled={phase === 'uploading' || phase === 'sending'}
+            label={copy.sendButtonLabel(sendProgress)}
+          />
         </div>
       </div>
     </form>
   );
 };
 
-const sendProgressOf = (draft: FeedbackDraft): Parameters<typeof sendButtonLabel>[0] => {
-  if (draft.phase !== 'uploading') return { phase: draft.phase };
-  const index = draft.attachments.findIndex(
-    ({ status }) => status.kind === 'uploading' || status.kind === 'queued',
-  );
-  return { phase: 'uploading', position: Math.max(0, index) + 1, total: draft.attachments.length };
-};
-
-const TopicField = ({ dialog }: { dialog: DialogValue }) => {
-  const { kind } = dialog.draft;
-  return (
-    <div>
-      <FieldLabel id="feedback-topic-label" isOptional>
-        Topic
-      </FieldLabel>
-      {/* Single choice; pressing the chosen one again clears it. */}
-      <ToggleGroup
-        aria-labelledby="feedback-topic-label"
-        value={kind === undefined ? [] : [kind]}
-        onValueChange={([next]) => dialog.setKind(FEEDBACK_KINDS.find(option => option === next))}
-        disabled={dialog.draft.phase !== 'editing'}
-        className="flex divide-x divide-rule border border-rule sm:inline-flex"
-      >
-        {FEEDBACK_KINDS.map(option => (
-          <Toggle
-            key={option}
-            value={option}
-            className={cn(
-              'flex h-11 flex-1 items-center justify-center gap-1.5 px-3.5 text-base text-paper-dim -outline-offset-2 transition-colors sm:h-7 sm:flex-none',
-              'hover:bg-ink-hover/60 hover:text-paper data-[pressed]:bg-ink-hover data-[pressed]:font-medium data-[pressed]:text-paper',
-              'data-[disabled]:pointer-events-none data-[disabled]:text-paper-faint data-[disabled]:data-[pressed]:text-paper',
-            )}
-          >
-            {kind === option && <CheckIcon size={11} weight="bold" aria-hidden />}
-            {KIND_LABEL[option]}
-          </Toggle>
-        ))}
-      </ToggleGroup>
-    </div>
-  );
-};
-
-const MessageField = ({
-  dialog,
-  messageRef,
-  onMilestone,
-}: {
-  dialog: DialogValue;
-  messageRef: RefObject<HTMLTextAreaElement | null>;
-  onMilestone: (spoken: string) => void;
-}) => {
-  const { draft } = dialog;
-  const { message, isMessageMissing, phase } = draft;
-  const maxLength = maxUserMessageLength(draft);
-  const length = describeMessageLength(message.length, maxLength);
-  const status = (() => {
-    if (length.kind === 'over') return <p className="text-base text-danger">{length.text}</p>;
-    if (isMessageMissing) {
-      return (
-        <p className="text-base text-danger">{messageEmpty(draft.diagnostic !== undefined)}</p>
-      );
-    }
-    if (length.kind === 'remaining') {
-      return <p className="font-mono text-2xs text-paper-faint tabular-nums">{length.text}</p>;
-    }
-    return null;
-  })();
-
-  return (
-    <div>
-      <FieldLabel htmlFor="feedback-message" isOptional={hasIncludedDiagnostic(draft)}>
-        Message
-      </FieldLabel>
-      <Textarea
-        ref={messageRef}
-        id="feedback-message"
-        value={message}
-        readOnly={phase !== 'editing'}
-        aria-invalid={isMessageMissing || length.kind === 'over'}
-        aria-describedby={status !== null ? 'feedback-message-status' : undefined}
-        onChange={event => {
-          const next = event.target.value;
-          // Spoken only when the band changes, never on every keystroke.
-          const nextMilestone = messageMilestone(next.length, maxLength);
-          if (nextMilestone !== messageMilestone(message.length, maxLength)) {
-            onMilestone(
-              nextMilestone === 'none' ? '' : milestoneAnnouncement(next.length, maxLength),
-            );
-          }
-          dialog.setMessage(next);
-        }}
-        className={cn(
-          'block min-h-40 text-[16px] leading-[1.55] sm:min-h-36 sm:text-[15px] sm:leading-[1.6] lg:text-[15px]',
-          READ_ONLY_WELL,
-        )}
-      />
-      <div id="feedback-message-status" className="mt-1.5 empty:hidden">
-        {status}
-      </div>
-    </div>
-  );
-};
-
-/**
- * The opt-in for the mail failure the dialog was opened from: off until ticked, and readable before
- * it is, as the exact text the note would carry.
- */
 const TechnicalDetailsField = ({
   dialog,
   onMilestone,
-}: {
-  dialog: DialogValue;
-  onMilestone: (spoken: string) => void;
-}) => {
-  const { draft } = dialog;
-  const { diagnostic, isDiagnosticIncluded, phase, message } = draft;
+}: DProp & { onMilestone: (s: string) => void }) => {
+  const { state, patch, isEditable, maxLen } = dialog;
+  const { diagnostic, isDiagnosticIncluded, message } = state;
   const [isExpanded, setIsExpanded] = useState(false);
-  if (diagnostic === undefined) return null;
+  if (!diagnostic) return null;
   return (
     <div>
-      {/* Phones keep 44px targets; the negative margins keep the group as tight as on desktop. */}
       {/* biome-ignore lint/a11y/noLabelWithoutControl: Checkbox.Root renders the control inside the label. */}
       <label className="flex min-h-11 items-center gap-2.5 text-base text-paper max-sm:-my-2 sm:min-h-0">
         <Checkbox.Root
           checked={isDiagnosticIncluded}
-          onCheckedChange={isIncluded => {
-            // The details take room from the message, which can cross a band without a keystroke.
-            const before = messageMilestone(message.length, maxUserMessageLength(draft));
-            const afterMax = maxUserMessageLength({ diagnostic, isDiagnosticIncluded: isIncluded });
-            const after = messageMilestone(message.length, afterMax);
-            if (after !== before) {
-              onMilestone(after === 'none' ? '' : milestoneAnnouncement(message.length, afterMax));
-            }
-            dialog.setDiagnosticIncluded(isIncluded);
-          }}
-          disabled={phase !== 'editing'}
+          disabled={!isEditable}
           aria-describedby="feedback-technical-details-help"
-          className={cn(
-            'flex size-3.25 shrink-0 items-center justify-center border border-rule text-signal-ink outline-offset-2',
-            'data-[checked]:border-signal data-[checked]:bg-signal data-[disabled]:opacity-60',
-          )}
+          className="flex size-3.25 shrink-0 items-center justify-center border border-rule text-signal-ink outline-offset-2 data-[checked]:border-signal data-[checked]:bg-signal data-[disabled]:opacity-60"
+          onCheckedChange={isIncluded => {
+            const nextMax = fp.maxUserMessageLength(diagnostic, isIncluded);
+            announceMilestone([message.length, maxLen], [message.length, nextMax], onMilestone);
+            patch({ isDiagnosticIncluded: isIncluded, isMessageMissing: false });
+          }}
         >
           <Checkbox.Indicator>
             <CheckIcon size={9} weight="bold" aria-hidden />
           </Checkbox.Indicator>
         </Checkbox.Root>
-        {TECHNICAL_DETAILS_LABEL}
+        {copy.TECHNICAL_DETAILS_LABEL}
       </label>
       <p
         id="feedback-technical-details-help"
         className="mt-1.5 max-w-[60ch] text-2xs text-paper-faint"
       >
-        {TECHNICAL_DETAILS_HELP}
+        {copy.TECHNICAL_DETAILS_HELP}
       </p>
       <button
         type="button"
         aria-expanded={isExpanded}
         aria-controls="feedback-technical-details"
-        onClick={() => setIsExpanded(current => !current)}
+        onClick={() => setIsExpanded(v => !v)}
         className="mt-2 flex items-center gap-1.5 text-2xs text-paper-dim underline underline-offset-4 transition-colors hover:text-paper max-sm:-my-2 max-sm:min-h-11"
       >
-        {technicalDetailsToggleLabel(isExpanded)}
+        {copy.technicalDetailsToggleLabel(isExpanded)}
       </button>
       {isExpanded && (
         <pre
@@ -590,37 +489,31 @@ const TechnicalDetailsField = ({
   );
 };
 
-const AttachmentsField = ({ dialog }: { dialog: DialogValue }) => {
-  const { attachments, phase, selectionErrors } = dialog.draft;
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const isEditable = phase === 'editing';
-  const isAtCap = attachments.length >= MAX_ATTACHMENTS_PER_SUBMISSION;
-
+const AttachmentsSection = ({ dialog }: DProp) => {
+  const {
+    isEditable,
+    usedBytes,
+    state: { attachments, selectionErrors },
+  } = dialog;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const isAtCap = attachments.length >= fb.MAX_ATTACHMENTS_PER_SUBMISSION;
+  const quota = attachments.length > 0 && (
+    <span className="ml-auto font-mono text-2xs text-paper-faint tabular-nums">
+      {copy.quotaSummary({ fileCount: attachments.length, usedBytes })}
+    </span>
+  );
   return (
-    <div>
-      <FieldLabel
-        isOptional
-        trailing={
-          attachments.length > 0 && (
-            <span className="ml-auto font-mono text-2xs text-paper-faint tabular-nums">
-              {quotaSummary({
-                fileCount: attachments.length,
-                usedBytes: attachments.reduce((total, { file }) => total + file.size, 0),
-              })}
-            </span>
-          )
-        }
-      >
-        Attachments
-      </FieldLabel>
-      {isEditable && isAtCap && <p className="text-base text-paper-dim">{ATTACHMENTS_AT_CAP}</p>}
+    <Field label="Attachments" isOptional trailing={quota}>
+      {isEditable && isAtCap && (
+        <p className="text-base text-paper-dim">{copy.ATTACHMENTS_AT_CAP}</p>
+      )}
       {isEditable && !isAtCap && (
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="secondary"
-            className="h-11 sm:h-7"
+            className={ROW_BTN}
             aria-describedby={attachments.length === 0 ? 'feedback-attachments-hint' : undefined}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => inputRef.current?.click()}
           >
             <PlusIcon size={11} weight="bold" />
             Add files
@@ -629,31 +522,31 @@ const AttachmentsField = ({ dialog }: { dialog: DialogValue }) => {
             or drop files here, or paste a screenshot
           </span>
           <input
-            ref={fileInputRef}
+            ref={inputRef}
             type="file"
             multiple
-            accept={ATTACHMENT_ACCEPT_ATTRIBUTE}
+            accept={fb.ATTACHMENT_ACCEPT_ATTRIBUTE}
             tabIndex={-1}
             aria-hidden
             className="sr-only"
-            onChange={event => {
-              const files = [...(event.target.files ?? [])];
-              event.target.value = '';
+            onChange={e => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = '';
               dialog.addFiles(files);
             }}
           />
         </div>
       )}
       {attachments.length === 0 && (
-        <p id="feedback-attachments-hint" className="mt-2 max-w-[60ch] text-2xs text-paper-faint">
-          {ATTACHMENTS_HINT}
+        <p id="feedback-attachments-hint" className={HELP}>
+          {copy.ATTACHMENTS_HINT}
         </p>
       )}
       {selectionErrors.length > 0 && (
         <div role="alert" className="mt-2 max-w-[60ch] space-y-1">
-          {selectionErrors.map((error, index) => (
-            <p key={`${index}-${error}`} className="text-base text-danger">
-              {error}
+          {selectionErrors.map((err, i) => (
+            <p key={`${i}-${err}`} className="text-base text-danger">
+              {err}
             </p>
           ))}
         </div>
@@ -661,100 +554,68 @@ const AttachmentsField = ({ dialog }: { dialog: DialogValue }) => {
       {attachments.length > 0 && (
         <ul aria-label="Attached files" className="mt-3 border-t border-rule-soft">
           {attachments.map(attachment => (
-            <AttachmentRow
-              key={attachment.key}
-              attachment={attachment}
-              isEditable={isEditable}
-              onRetry={() => dialog.retryAttachment(attachment.key)}
-              onRemove={() => dialog.removeAttachment(attachment.key)}
-            />
+            <AttachmentRow key={attachment.key} attachment={attachment} dialog={dialog} />
           ))}
         </ul>
       )}
-    </div>
+    </Field>
   );
 };
 
 const AttachmentRow = ({
-  attachment: { file, previewUrl, status },
-  isEditable,
-  onRetry,
-  onRemove,
-}: {
-  attachment: FeedbackAttachment;
-  isEditable: boolean;
-  onRetry: () => void;
-  onRemove: () => void;
-}) => {
-  const name = displayFilename(file.name);
-  const tag = kindTagOf(file);
-  const statusLabel = attachmentStatusLabel(status);
-  const canRetry = isEditable && status.kind === 'failed' && isRetryableUpload(status.failure);
-
+  attachment: { key, file, previewUrl, status },
+  dialog,
+}: DProp & { attachment: fp.FeedbackAttachment }) => {
+  const name = copy.displayFilename(file.name);
+  const tag = copy.kindTagOf(file);
+  const canRetry =
+    dialog.isEditable && status.kind === 'failed' && copy.isRetryableUpload(status.failure);
   return (
     <li className="relative grid min-h-11 grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-rule-soft py-1.5">
-      {previewUrl === undefined ? (
+      {previewUrl ? (
+        <img src={previewUrl} alt="" className="size-8 border border-rule object-cover" />
+      ) : (
         <span
           aria-hidden
           className="grid size-8 place-items-center border border-rule font-mono text-2xs tracking-[0.04em] text-paper-faint"
         >
           {tag}
         </span>
-      ) : (
-        <img src={previewUrl} alt="" className="size-8 border border-rule object-cover" />
       )}
       <span className="flex min-w-0 items-baseline gap-1.5 font-mono text-2xs">
         <span className="shrink-0 text-paper-faint">{tag}</span>
-        <span aria-hidden className="shrink-0 text-paper-faint">
-          ·
-        </span>
+        {DOT}
         <span className="min-w-0 truncate text-paper">{name}</span>
-        <span aria-hidden className="shrink-0 text-paper-faint">
-          ·
-        </span>
+        {DOT}
         <span className="shrink-0 text-paper-faint">{formatBytes(file.size)}</span>
       </span>
       <span
-        className={cn(
-          'font-mono text-2xs whitespace-nowrap tabular-nums',
-          status.kind === 'failed' && 'text-danger',
-          status.kind === 'uploaded' && 'text-paper-dim',
-          status.kind !== 'failed' && status.kind !== 'uploaded' && 'text-paper-faint',
-        )}
+        className={`font-mono text-2xs whitespace-nowrap tabular-nums ${TONE[status.kind] ?? 'text-paper-faint'}`}
       >
-        {statusLabel ?? <span className="sr-only">not uploaded yet</span>}
+        {copy.attachmentStatusLabel(status) ?? <span className="sr-only">not uploaded yet</span>}
       </span>
       <span className="-mr-2.5 flex min-w-2 items-center">
         {canRetry && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-11 sm:h-7"
-            aria-label={`Retry ${name}`}
-            onClick={onRetry}
-          >
-            Retry
-          </Button>
+          <GhostBtn
+            label={`Retry ${name}`}
+            text="Retry"
+            onClick={() => dialog.retryAttachment(key)}
+          />
         )}
-        {isEditable && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-11 sm:h-7"
-            aria-label={`Remove ${name}`}
-            onClick={onRemove}
-          >
-            Remove
-          </Button>
+        {dialog.isEditable && (
+          <GhostBtn
+            label={`Remove ${name}`}
+            text="Remove"
+            onClick={() => dialog.removeAttachment(key)}
+          />
         )}
       </span>
       {status.kind === 'failed' && (
         <p className="col-start-2 col-end-[-1] mt-1 max-w-[60ch] text-base text-danger">
-          {uploadFailureLine({ name: file.name, size: file.size, failure: status.failure })}
+          {copy.uploadFailureLine({ name: file.name, size: file.size, failure: status.failure })}
         </p>
       )}
       {status.kind === 'uploading' && (
-        // A neutral hairline under the row: progress is not the surface's primary action.
         <span
           role="progressbar"
           aria-label={`Uploading ${name}`}
@@ -770,85 +631,22 @@ const AttachmentRow = ({
   );
 };
 
-const ReplyEmailField = ({
-  dialog,
-  emailRef,
-}: {
-  dialog: DialogValue;
-  emailRef: RefObject<HTMLInputElement | null>;
-}) => {
-  const { email, isEmailInvalid, phase } = dialog.draft;
-  const isEditable = phase === 'editing';
-  return (
-    <div>
-      <FieldLabel htmlFor="feedback-email" isOptional>
-        Reply email
-      </FieldLabel>
-      <div className="relative">
-        <Input
-          ref={emailRef}
-          id="feedback-email"
-          type="email"
-          autoComplete="email"
-          spellCheck={false}
-          value={email}
-          readOnly={!isEditable}
-          aria-invalid={isEmailInvalid}
-          aria-describedby={isEditable ? 'feedback-email-help' : undefined}
-          onChange={event => dialog.setEmail(event.target.value)}
-          className={cn(
-            'font-mono sm:text-base',
-            email !== '' && isEditable && 'pr-16',
-            READ_ONLY_WELL,
-          )}
-        />
-        {email !== '' && isEditable && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="absolute inset-y-0 right-0 my-auto h-11 sm:right-1 sm:h-7"
-            aria-label="Clear reply email"
-            onClick={() => {
-              dialog.setEmail('');
-              emailRef.current?.focus();
-            }}
-          >
-            Clear
-          </Button>
-        )}
-      </div>
-      {isEmailInvalid && (
-        <p role="alert" className="mt-1.5 text-base text-danger">
-          {EMAIL_INVALID}
-        </p>
-      )}
-      {isEditable && (
-        <p id="feedback-email-help" className="mt-2 max-w-[60ch] text-2xs text-paper-faint">
-          {replyEmailHelp({ email, loginEmail: dialog.loginEmail })}
-        </p>
-      )}
-    </div>
-  );
-};
-
-const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
-  const { draft } = dialog;
+const WhatsSent = ({ dialog }: DProp) => {
+  const { state, hasDiagnostic } = dialog;
   const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const hasDiagnostic = hasIncludedDiagnostic(draft);
-
+  const ref = useRef<HTMLDivElement>(null);
   return (
-    <div ref={containerRef} className="border-t border-rule-soft pt-4">
+    <div ref={ref} className="border-t border-rule-soft pt-4">
       <button
         type="button"
         aria-expanded={isOpen}
         aria-controls="feedback-whats-sent"
-        onClick={() => {
-          const isOpening = !isOpen;
-          flushSync(() => setIsOpen(isOpening));
-          if (isOpening) containerRef.current?.scrollIntoView({ block: 'start' });
-        }}
         className="group flex w-full items-center justify-between text-left text-paper-faint transition-colors hover:text-paper max-sm:-my-2.5 max-sm:min-h-11"
+        onClick={() => {
+          const opening = !isOpen;
+          flushSync(() => setIsOpen(opening));
+          if (opening) ref.current?.scrollIntoView({ block: 'start' });
+        }}
       >
         <span className="label-rule text-inherit">What's sent</span>
         <CaretDownIcon
@@ -863,34 +661,33 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
           aria-label="What's sent"
           className="mt-3 flex flex-col gap-3"
         >
-          <p className="max-w-[60ch] text-base text-paper-dim">
-            {whatsSentContext({
-              hasMessage: draft.message.trim() !== '',
+          <p className={BODY}>
+            {copy.whatsSentContext({
+              hasMessage: state.message.trim() !== '',
               hasDiagnostic,
-              hasFiles: draft.attachments.length > 0,
-              hasEmail: draft.email.trim() !== '',
+              hasFiles: state.attachments.length > 0,
+              hasEmail: state.email.trim() !== '',
             })}
           </p>
           <dl className="border-t border-rule-soft">
-            <Definition term="Service">{feedbackServiceHost(dialog.baseUrl)}</Definition>
-            <Definition term="App">{`YOZZ (${FEEDBACK_APP_SLUG})`}</Definition>
+            <Definition term="Service">{cfg.feedbackServiceHost(dialog.baseUrl)}</Definition>
+            <Definition term="App">{`YOZZ (${cfg.FEEDBACK_APP_SLUG})`}</Definition>
             <Definition term="Platform">web</Definition>
-            <Definition term="Environment">{feedbackEnvironment()}</Definition>
-            {draft.screen !== undefined && <Definition term="Screen">{draft.screen}</Definition>}
-            {draft.locale !== undefined && <Definition term="Locale">{draft.locale}</Definition>}
+            <Definition term="Environment">{cfg.feedbackEnvironment()}</Definition>
+            {state.screen !== undefined && <Definition term="Screen">{state.screen}</Definition>}
+            {state.locale !== undefined && <Definition term="Locale">{state.locale}</Definition>}
           </dl>
-          <p className="max-w-[60ch] text-base text-paper-dim">
-            {whatsSentExclusions(hasDiagnostic)}
+          <p className={BODY}>{copy.whatsSentExclusions(hasDiagnostic)}</p>
+          <p className={BODY}>
+            {withFallbackEmail(
+              copy.whatsSentStorage(hasDiagnostic),
+              'noreply@feedback.fishball.app',
+            )}
           </p>
-          <p className="max-w-[60ch] text-base text-paper-dim">
-            {withFallbackEmail(whatsSentStorage(hasDiagnostic), 'noreply@feedback.fishball.app')}
-          </p>
-          <p className="max-w-[60ch] text-base text-paper-dim">
-            {withFallbackEmail(WHATS_SENT_DELETION)}
-          </p>
+          <p className={BODY}>{withFallbackEmail(copy.WHATS_SENT_DELETION)}</p>
           <p>
             <a
-              href={PRIVACY_POLICY_URL}
+              href={cfg.PRIVACY_POLICY_URL}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-base text-paper-dim underline underline-offset-4 transition-colors hover:text-paper"
@@ -905,86 +702,69 @@ const WhatsSent = ({ dialog }: { dialog: DialogValue }) => {
   );
 };
 
-/** One-line copy for the current draft notice, shared by the editing and frozen alert views. */
-const noticeLineOf = (draft: FeedbackDraft): string | null => {
-  const { notice, attachments } = draft;
-  if (notice === undefined) return null;
-  const kept = {
-    fileCount: attachments.length,
-    isDiagnosticOnly: draft.message.trim() === '' && hasIncludedDiagnostic(draft),
-  };
-  switch (notice.kind) {
-    case 'upload_stopped': {
+const ALERT_FOR = {
+  conflict: copy.conflictAlert,
+  invalid: copy.invalidAlert,
+  not_found: copy.notFoundAlert,
+} as const;
+
+const FormAlert = ({ dialog }: DProp) => {
+  const { state, hasDiagnostic, uploadedCount } = dialog;
+  const { notice, attachments, phase, frozen } = state;
+  const line = (() => {
+    if (!notice) return null;
+    const kept = {
+      fileCount: attachments.length,
+      isDiagnosticOnly: state.message.trim() === '' && hasDiagnostic,
+    };
+    if (notice.kind === 'upload_stopped') {
       const stopped = attachments.find(({ key }) => key === notice.key);
-      if (stopped?.status.kind !== 'failed') return null;
-      return uploadStoppedSummary({
-        name: stopped.file.name,
-        failure: stopped.status.failure,
-        uploadedCount: uploadedCountOf(attachments),
-      });
+      return stopped?.status.kind === 'failed'
+        ? copy.uploadStoppedSummary({
+            name: stopped.file.name,
+            failure: stopped.status.failure,
+            uploadedCount,
+          })
+        : null;
     }
-    case 'conflict':
-      return conflictAlert(kept);
-    case 'rate_limited':
-      return rateLimitedAlert({ retryAfterSeconds: notice.retryAfterSeconds, kept });
-    case 'invalid':
-      return invalidAlert(kept);
-    case 'not_found':
-      return notFoundAlert(kept);
-  }
-};
-
-/** The one alert at the commit point: why the last press stopped, and what pressing again does. */
-const FormAlert = ({ draft }: { draft: FeedbackDraft }) => {
-  const alert = (() => {
-    const line = noticeLineOf(draft);
-    if (draft.phase === 'frozen' && draft.frozen !== undefined) {
-      return (
-        <>
-          <p className="text-danger">
-            {line === null ? AMBIGUOUS_REASON[draft.frozen.reason] : withFallbackEmail(line)}
-          </p>
-          <p className="text-paper-dim">{AMBIGUOUS_GUIDANCE}</p>
-          {line === null && <p className="text-paper-dim">{withFallbackEmail(STILL_STUCK)}</p>}
-        </>
-      );
+    if (notice.kind === 'rate_limited') {
+      return copy.rateLimitedAlert({ retryAfterSeconds: notice.retryAfterSeconds, kept });
     }
-    if (draft.phase !== 'editing' || line === null) return null;
-    return <p className="text-danger">{withFallbackEmail(line)}</p>;
+    return ALERT_FOR[notice.kind](kept);
   })();
-
-  if (alert === null) return null;
+  const isFrozen = phase === 'frozen' && frozen !== undefined;
+  if (!isFrozen && (phase !== 'editing' || line === null)) return null;
   return (
-    <div role="alert" className="flex max-w-[60ch] flex-col gap-1.5 text-base">
-      {alert}
+    <div role="alert" className={ALERT_BOX}>
+      <p className="text-danger">
+        {line === null && frozen
+          ? copy.AMBIGUOUS_REASON[frozen.reason]
+          : withFallbackEmail(line ?? '')}
+      </p>
+      {isFrozen && <p className="text-paper-dim">{copy.AMBIGUOUS_GUIDANCE}</p>}
+      {isFrozen && line === null && (
+        <p className="text-paper-dim">{withFallbackEmail(copy.STILL_STUCK)}</p>
+      )}
     </div>
   );
 };
 
-const Confirmation = ({
-  dialog,
-  onSendAnother,
-}: {
-  dialog: DialogValue;
-  onSendAnother: () => void;
-}) => {
-  const { sent } = dialog.draft;
+const Confirmation = ({ dialog, onSendAnother }: DProp & { onSendAnother: () => void }) => {
+  const { sent } = dialog.state;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [isCopied, setIsCopied] = useState(false);
 
   useEffect(() => {
     headingRef.current?.focus();
   }, []);
-
   useEffect(() => {
     if (!isCopied) return;
     const timer = setTimeout(() => setIsCopied(false), 2000);
     return () => clearTimeout(timer);
   }, [isCopied]);
 
-  if (sent === undefined) return null;
-  const { heading, body } = confirmationOf(sent);
-
+  if (!sent) return null;
+  const { heading, body } = copy.confirmationOf(sent);
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-6 pb-6 sm:px-4">
@@ -995,38 +775,27 @@ const Confirmation = ({
         >
           {heading}
         </h2>
-        <p className="mt-3 max-w-[60ch] text-base text-paper-dim">{withMono(body, sent.email)}</p>
+        <p className={`mt-3 ${BODY}`}>{withMono(body, sent.email)}</p>
         <div className="mt-5 grid grid-cols-[6rem_minmax(0,1fr)_auto] items-center gap-x-3 border-y border-rule-soft py-1.5">
           <span className="label-rule">Reference</span>
           <code className="font-mono text-base text-paper [overflow-wrap:anywhere]">{sent.id}</code>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-mr-2.5 h-11 sm:h-7"
-            aria-label="Copy reference ID"
+          <GhostBtn
+            label="Copy reference ID"
+            text={isCopied ? 'Copied' : 'Copy'}
+            className="-mr-2.5"
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(sent.id);
                 setIsCopied(true);
-              } catch {
-                // Clipboard unavailable or denied: leave Copy unchanged rather than failing silently.
-              }
+              } catch {}
             }}
-          >
-            {isCopied ? 'Copied' : 'Copy'}
-          </Button>
+          />
         </div>
-        <p className="mt-2 max-w-[60ch] text-2xs text-paper-faint">
-          {withFallbackEmail(REFERENCE_HELP)}
-        </p>
+        <p className={HELP}>{withFallbackEmail(copy.REFERENCE_HELP)}</p>
       </div>
-      <div className="flex shrink-0 justify-end gap-2 border-t border-rule-soft px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-3.5">
-        <Button variant="secondary" className="h-11 max-sm:flex-1 sm:h-8" onClick={onSendAnother}>
-          Send another note
-        </Button>
-        <Button variant="primary" className="h-11 max-sm:flex-1 sm:h-8" onClick={dialog.close}>
-          Done
-        </Button>
+      <div className={`${FOOTER_BAR} justify-end gap-2`}>
+        <FooterBtn variant="secondary" onClick={onSendAnother} label="Send another note" />
+        <FooterBtn variant="primary" onClick={dialog.close} label="Done" />
       </div>
     </>
   );

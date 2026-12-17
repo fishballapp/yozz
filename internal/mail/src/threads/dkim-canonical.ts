@@ -1,8 +1,8 @@
 /**
  * A raw message split the way DKIM reads it, and canonicalised exactly per RFC 6376 §3.4. The
- * header block is small and must survive byte for byte, so it is held as a byte string (one char
- * per byte, never decoded); the body can be megabytes, so it stays bytes and is walked once.
- * A bare LF ends a line as CRLF does, since a store that rewrote line ends did not change the mail.
+ * header block must survive byte for byte, so it is held as a byte string (one char per byte, never
+ * decoded); the body can be megabytes, so it stays bytes and is walked once. A bare LF ends a line
+ * as CRLF does, since a store that rewrote line ends did not change the mail.
  */
 
 export type Canonicalization = 'simple' | 'relaxed';
@@ -23,53 +23,59 @@ export type SplitMessage = {
 
 const CR = 0x0d;
 const LF = 0x0a;
-const SP = 0x20;
-const HTAB = 0x09;
+const SPACE = 0x20;
+const TAB = 0x09;
+
+/** Spread in chunks: a big header block in one call would overflow the argument limit. */
+const SPREAD_BYTES = 8192;
 
 export const byteString = (bytes: Uint8Array): string => {
+  if (bytes.length <= SPREAD_BYTES) return String.fromCharCode(...bytes);
   const chunks: string[] = [];
-  // Spread in chunks: one call per header block would overflow the argument limit on a big one.
-  for (let start = 0; start < bytes.length; start += 8192) {
-    chunks.push(String.fromCharCode(...bytes.subarray(start, start + 8192)));
+  for (let start = 0; start < bytes.length; start += SPREAD_BYTES) {
+    chunks.push(String.fromCharCode(...bytes.subarray(start, start + SPREAD_BYTES)));
   }
   return chunks.join('');
 };
 
-export const bytesOf = (byteString: string): Uint8Array<ArrayBuffer> =>
-  Uint8Array.from(byteString, char => char.charCodeAt(0));
+export const bytesOf = (text: string): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array(text.length);
+  for (let index = 0; index < text.length; index += 1) bytes[index] = text.charCodeAt(index);
+  return bytes;
+};
 
-/** An RFC 5322 field name, then the optional WSP of obsolete syntax (§3.4.5's example has it), then the colon. */
+/** An RFC 5322 field name, then the optional whitespace of obsolete syntax (§3.4.5's example has it), then the colon. */
 const FIELD_NAME = /^([\x21-\x39\x3b-\x7e]+)[ \t]*:/;
 
+/** Just past the first empty line, or the end of a message that has none. */
+const bodyStartOf = (raw: Uint8Array): number => {
+  let lineStart = 0;
+  while (lineStart < raw.length) {
+    const lineFeed = raw.indexOf(LF, lineStart);
+    if (lineFeed === -1) break;
+    const isEmptyLine =
+      lineFeed === lineStart || (lineFeed === lineStart + 1 && raw[lineStart] === CR);
+    if (isEmptyLine) return lineFeed + 1;
+    lineStart = lineFeed + 1;
+  }
+  return raw.length;
+};
+
 /**
- * The header fields and the body, or null when the header block is not clean: a CR outside CRLF,
- * or a line that is neither a field nor a fold. Another parser (postal-mime, the IMAP server) may
- * read such a block as other headers, or end it elsewhere, so what it shows would not be what
- * was verified. A CR CR LF line ends postal-mime's headers, for one.
+ * Null when the header block is not clean: a CR outside CRLF, or a line that is neither a field nor
+ * a fold. Another parser (postal-mime, the IMAP server) may read such a block as other headers, so
+ * what it shows would not be what was verified. A CR CR LF line ends postal-mime's headers, for one.
  */
 export const splitMessage = (raw: Uint8Array): SplitMessage | null => {
-  const bodyStart = (() => {
-    let lineStart = 0;
-    while (lineStart < raw.length) {
-      const lf = raw.indexOf(LF, lineStart);
-      if (lf === -1) return raw.length;
-      const isEmptyLine = lf === lineStart || (lf === lineStart + 1 && raw[lineStart] === CR);
-      if (isEmptyLine) return lf + 1;
-      lineStart = lf + 1;
-    }
-    return raw.length;
-  })();
-  const block = byteString(raw.subarray(0, bodyStart));
-  if (/\r(?!\n)/.test(block)) return null;
-  // The empty line and the final line end split off as empty strings; nothing else can be empty.
-  const fields = block
-    .replace(/\r?\n/g, '\r\n')
-    .split(/\r\n(?![ \t])/)
-    .filter(field => field !== '');
+  const bodyStart = bodyStartOf(raw);
+  const headerBlock = byteString(raw.subarray(0, bodyStart));
+  if (/\r(?!\n)/.test(headerBlock)) return null;
   const headers: HeaderField[] = [];
-  for (const field of fields) {
+  for (const field of headerBlock.replace(/\r?\n/g, '\r\n').split(/\r\n(?![ \t])/)) {
+    // The empty line and the final line end split off as empty strings; nothing else can be empty.
+    if (!field) continue;
     const name = FIELD_NAME.exec(field)?.[1];
-    if (name === undefined) return null;
+    if (!name) return null;
     headers.push({ name: name.toLowerCase(), raw: field });
   }
   return { headers, body: raw.subarray(bodyStart) };
@@ -87,69 +93,80 @@ export const canonicalHeader = (field: HeaderField, canonicalization: Canonicali
   return `${field.name}:${value}\r\n`;
 };
 
+type LineWriter = (
+  body: Uint8Array,
+  line: { readonly start: number; readonly end: number },
+  output: Uint8Array,
+  at: number,
+) => number;
+
+/** Each writes one line's content at `at` and returns where it stopped. */
+const WRITE_LINE: Readonly<Record<Canonicalization, LineWriter>> = {
+  simple: (body, { start, end }, output, at) => {
+    output.set(body.subarray(start, end), at);
+    return at + end - start;
+  },
+  /** Each run of whitespace becomes one space, at a line's start too; only the run at its end goes. */
+  relaxed: (body, { start, end }, output, at) => {
+    let cursor = at;
+    let isAfterWhitespace = false;
+    for (let index = start; index < end; index += 1) {
+      const byte = body[index] ?? 0;
+      if (byte === SPACE || byte === TAB) {
+        isAfterWhitespace = true;
+        continue;
+      }
+      if (isAfterWhitespace) output[cursor++] = SPACE;
+      isAfterWhitespace = false;
+      output[cursor++] = byte;
+    }
+    return cursor;
+  },
+};
+
+const countLineFeeds = (bytes: Uint8Array): number => {
+  let count = 0;
+  for (let at = bytes.indexOf(LF); at !== -1; at = bytes.indexOf(LF, at + 1)) count += 1;
+  return count;
+};
+
+const lineEndOf = (body: Uint8Array, lineStart: number, lineFeed: number): number => {
+  if (lineFeed === -1) return body.length;
+  return lineFeed > lineStart && body[lineFeed - 1] === CR ? lineFeed - 1 : lineFeed;
+};
+
 /** The canonical body, each line CRLF-terminated, trailing empty lines removed. */
 export const canonicalBody = (
   body: Uint8Array,
   canonicalization: Canonicalization,
 ): Uint8Array<ArrayBuffer> => {
-  const lineCount = (() => {
-    let count = 0;
-    for (let lf = body.indexOf(LF); lf !== -1; lf = body.indexOf(LF, lf + 1)) count++;
-    return count;
-  })();
+  const writeLine = WRITE_LINE[canonicalization];
   // Room for a CR before every bare LF and a CRLF after an unterminated last line.
-  const out = new Uint8Array(body.length + lineCount + 2);
-  // `length` ends after the last non-empty line; empty lines are written only once one follows them.
+  const output = new Uint8Array(body.length + countLineFeeds(body) + 2);
+  const writeLineEnd = (at: number) => {
+    output[at] = CR;
+    output[at + 1] = LF;
+  };
+  // `length` ends after the last non-empty line; empty ones are written once another line follows.
   let length = 0;
   let pendingEmptyLines = 0;
-  let lineStart = 0;
-  while (lineStart < body.length) {
-    const lf = body.indexOf(LF, lineStart);
-    const lineEnd = (() => {
-      if (lf === -1) return body.length;
-      return lf > lineStart && body[lf - 1] === CR ? lf - 1 : lf;
-    })();
+  for (let lineStart = 0; lineStart < body.length; ) {
+    const lineFeed = body.indexOf(LF, lineStart);
+    const line = { start: lineStart, end: lineEndOf(body, lineStart, lineFeed) };
     const contentStart = length + pendingEmptyLines * 2;
-    const contentEnd =
-      canonicalization === 'simple'
-        ? copyLine(body, lineStart, lineEnd, out, contentStart)
-        : relaxLine(body, lineStart, lineEnd, out, contentStart);
-    lineStart = lf === -1 ? body.length : lf + 1;
+    const contentEnd = writeLine(body, line, output, contentStart);
+    lineStart = lineFeed === -1 ? body.length : lineFeed + 1;
     if (contentEnd === contentStart) {
-      pendingEmptyLines++;
+      pendingEmptyLines += 1;
       continue;
     }
-    for (let at = length; at < contentStart; at += 2) out.set([CR, LF], at);
-    out.set([CR, LF], contentEnd);
+    for (let at = length; at < contentStart; at += 2) writeLineEnd(at);
+    writeLineEnd(contentEnd);
     length = contentEnd + 2;
     pendingEmptyLines = 0;
   }
   // Simple keeps one CRLF for an empty body; relaxed leaves it empty (RFC 6376 §3.4.3, §3.4.4).
-  if (canonicalization === 'simple' && length === 0) return new Uint8Array([CR, LF]);
-  return out.subarray(0, length);
-};
-
-/** Writes `body[start, end)` at `at`, returning where it stopped. */
-const copyLine = (body: Uint8Array, start: number, end: number, out: Uint8Array, at: number) => {
-  out.set(body.subarray(start, end), at);
-  return at + end - start;
-};
-
-/** Writes the line with each run of WSP made one SP, the run at its end dropped, returning where it stopped. */
-const relaxLine = (body: Uint8Array, start: number, end: number, out: Uint8Array, at: number) => {
-  let cursor = at;
-  let isAfterWhitespace = false;
-  for (let index = start; index < end; index++) {
-    const byte = body[index];
-    if (byte === undefined) break;
-    if (byte === SP || byte === HTAB) {
-      isAfterWhitespace = true;
-      continue;
-    }
-    // A run at the START of a line survives as one SP; only the run at its end goes.
-    if (isAfterWhitespace) out[cursor++] = SP;
-    isAfterWhitespace = false;
-    out[cursor++] = byte;
-  }
-  return cursor;
+  return canonicalization === 'simple' && length === 0
+    ? Uint8Array.of(CR, LF)
+    : output.subarray(0, length);
 };

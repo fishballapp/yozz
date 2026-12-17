@@ -1,76 +1,37 @@
 import { DRAFT_TOMBSTONE_MS, parseDraftId } from '@yozz.app/mail/compose/draft-record';
 import { deleteDraft } from '@yozz.app/mail/compose/draft-vault';
 import * as Clock from 'effect/Clock';
-import * as Argument from 'effect/cli/Argument';
-import * as Command from 'effect/cli/Command';
 import * as Effect from 'effect/Effect';
-import { DraftSending, NetworkError, NotFound, reportFailure, UsageError } from '../errors.ts';
+import { draftSending, networkError, notFound, reportFailure } from '../errors.ts';
+import { isoOf } from '../mail/rows.ts';
 import { printJson } from '../output.ts';
 import { Vault } from '../vault/vault.ts';
-import { conflictOf } from './drafts.ts';
+import { conflictOf, notADraftId } from './drafts.ts';
 
-/** What `discard` prints: the tombstone's id, and when it is erased. */
-const discardedJson = (draftId: string, discardedAt: number) => ({
-  discarded: true,
-  draftId,
-  restorableUntil: Temporal.Instant.fromEpochMilliseconds(
-    discardedAt + DRAFT_TOMBSTONE_MS,
-  ).toString({
-    fractionalSecondDigits: 3,
-  }),
-});
-
-export const discardCommand = Command.make(
-  'discard',
-  {
-    draftId: Argument.String('draftId').pipe(
-      Argument.withDescription('The versioned draftId the last `yozz draft` printed'),
-    ),
-  },
-  Effect.fn('compose.discard')(function* ({ draftId }) {
-    const parsed = parseDraftId(draftId);
-    if (parsed === null) {
-      return yield* new UsageError({
-        message: `${draftId} is not a draftId: it is <key>@<version>, as yozz draft prints it`,
-      });
-    }
+export const runDiscard = Effect.fn('compose.discard')(
+  function* ({ draftId }: Readonly<{ draftId: string }>) {
+    if (parseDraftId(draftId) === null) return yield* notADraftId(draftId);
     const now = yield* Clock.currentTimeMillis;
-    const outcome = yield* (yield* Vault).use(store => deleteDraft(store, draftId, now));
-    switch (outcome.outcome) {
+    const discarded = yield* (yield* Vault).use(records => deleteDraft(records, draftId, now));
+    switch (discarded.outcome) {
       case 'absent':
-        return yield* new NotFound({ message: `There is no draft ${draftId} to discard` });
+        return yield* notFound(`There is no draft ${draftId} to discard`);
       case 'sending':
-        return yield* new DraftSending({
-          message: `The draft ${draftId} is being sent, or waits for you to settle a send in mail.yozz.app, so it can't be discarded`,
-        });
+        return yield* draftSending(
+          `The draft ${draftId} is being sent, or waits for you to settle a send in mail.yozz.app, so it can't be discarded`,
+        );
       case 'conflict':
-        return yield* conflictOf(draftId, outcome.currentDraftId);
+        return yield* conflictOf(draftId, discarded.currentDraftId);
       case 'offline':
-        return yield* new NetworkError({
-          message: 'The draft could not be discarded: YOZZ could not be reached',
-        });
+        return yield* networkError('The draft could not be discarded: YOZZ could not be reached');
       case 'deleted':
-        return yield* printJson(discardedJson(outcome.draftId, now));
+        return yield* printJson({
+          discarded: true,
+          draftId: discarded.draftId,
+          restorableUntil: isoOf(now + DRAFT_TOMBSTONE_MS),
+        });
     }
-  }, reportFailure),
-).pipe(
-  Command.withShortDescription('Throw a draft away'),
-  Command.withDescription(`Throw a draft away, as the composer's Discard does: it leaves every list at once, and is kept for 30 days (restorableUntil) before it is erased, its files with it.
-
-A draft changed since that draftId is a Conflict naming its newest version (currentDraftId); one
-whose send is in flight, or waits for you to settle it in mail.yozz.app, is DraftSending.
-
-Output:
-  {
-    "discarded": true,
-    "draftId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d@3",
-    "restorableUntil": "2026-11-29T09:41:07.000Z"
-  }`),
-  Command.withExamples([
-    {
-      command: "yozz discard '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d@2'",
-      description: 'Discard it',
-    },
-  ]),
-  Command.provide(Vault.layer),
+  },
+  Effect.provide(Vault.layer),
+  reportFailure,
 );

@@ -1,127 +1,75 @@
 import {
   CliKeyIdSchema,
-  CliKeyWrapResponseSchema,
+  type CliKeySummary,
+  type CliKeyWrapResponse,
   CreateCliKeyRequestSchema,
-  CreateCliKeyResponseSchema,
-  ListCliKeysResponseSchema,
-} from '@yozz.app/vault-contract';
-import * as Clock from 'effect/Clock';
-import * as Effect from 'effect/Effect';
+} from '@yozz.app/vault-contract/cli-keys';
 import * as HttpRouter from 'effect/http/HttpRouter';
-import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { mintCliToken } from '../cli-token.ts';
-import { createCliKey, deleteCliKey, listCliKeys, useCliKey } from '../db/cli-keys.ts';
-import { sessionExists } from '../db/unlock.ts';
+import { createCliKey } from '../db/cli-keys.ts';
+import { parseOrReject, readJsonBody, rejectRequest } from '../http.ts';
 import {
-  ApiHttpError,
-  dieOnReject,
-  readJsonBody,
-  requireCaller,
-  requireCliKey,
-  requireFreshCaller,
+  callerEndpoint,
+  cliKeyEndpoint,
+  freshSessionEndpoint,
   requireFreshSession,
-  requireNamedSession,
-  WorkerEnv,
-} from '../http.ts';
+  requireSessionStillExists,
+  sessionEndpoint,
+} from '../http-auth.ts';
 
-/** Each route states who may call it: the bearer reaches its own wrap and its own removal, nothing else here. */
-export const CliKeysRoutes = HttpRouter.addAll([
+/** A CLI key reaches its own wrap and its own removal, nothing else here. */
+export const CliKeyRoutes = HttpRouter.addAll([
   /** Approving a CLI: the DEK wrapped to its key. A fresh session, as adding a passkey needs. */
-  HttpRouter.route(
+  freshSessionEndpoint(
     'POST',
     '/api/v1/vault/cli-keys',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireNamedSession;
-      yield* requireFreshSession(session);
-      const body = yield* readJsonBody(CreateCliKeyRequestSchema, 'CLI key');
-
-      const env = yield* WorkerEnv;
-      const { keyId, token, tokenHash } = yield* dieOnReject(() => mintCliToken());
-      const now = yield* Clock.currentTimeMillis;
-      const isCreated = yield* dieOnReject(() =>
-        createCliKey(env.DB, user.id, { ...body, keyId, tokenHash, sessionId: session.id, now }),
-      );
-      if (isCreated) {
-        return HttpServerResponse.jsonUnsafe(CreateCliKeyResponseSchema.parse({ keyId, token }));
-      }
-
-      if (!(yield* dieOnReject(() => sessionExists(env.DB, session.id, user.id)))) {
-        return yield* new ApiHttpError({
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'This session ended while the change was being made',
-        });
-      }
-      return yield* new ApiHttpError({
-        status: 409,
-        code: 'CONFLICT',
-        message: 'This account has no vault to open',
+    async ({ request, database, now }, { user, session }) => {
+      const cliKey = await readJsonBody(request, CreateCliKeyRequestSchema, 'CLI key');
+      const { keyId, token, tokenHash } = await mintCliToken();
+      const isCreated = await createCliKey(database, {
+        ...cliKey,
+        userId: user.id,
+        sessionId: session.id,
+        keyId,
+        tokenHash,
+        now,
       });
-    }),
+      if (isCreated) return { keyId, token };
+      await requireSessionStillExists(database, { sessionId: session.id, userId: user.id });
+      rejectRequest(409, 'This account has no vault to open');
+    },
   ),
-  HttpRouter.route(
-    'GET',
-    '/api/v1/vault/cli-keys',
-    Effect.gen(function* () {
-      const { user } = yield* requireNamedSession;
-      const env = yield* WorkerEnv;
-      const keys = yield* dieOnReject(() => listCliKeys(env.DB, user.id));
-      return HttpServerResponse.jsonUnsafe(ListCliKeysResponseSchema.parse({ keys }));
-    }),
-  ),
-  /** Revoking from Settings (a fresh session), or `yozz logout` with the key's own bearer. */
-  HttpRouter.route(
-    'DELETE',
-    '/api/v1/vault/cli-keys/:keyId',
-    Effect.gen(function* () {
-      const caller = yield* requireCaller;
-      yield* requireFreshCaller(caller);
-      const keyId = CliKeyIdSchema.safeParse((yield* HttpRouter.params).keyId);
-      if (!keyId.success) {
-        return yield* new ApiHttpError({
-          status: 404,
-          code: 'NOT_FOUND',
-          message: 'CLI key not found',
-        });
-      }
-      if (caller.kind === 'cli-key' && caller.keyId !== keyId.data) {
-        return yield* new ApiHttpError({
-          status: 403,
-          code: 'FORBIDDEN',
-          message: 'A CLI key can remove only itself',
-        });
-      }
 
-      // Not theirs and not there look the same.
-      const env = yield* WorkerEnv;
-      if (!(yield* dieOnReject(() => deleteCliKey(env.DB, caller.userId, keyId.data)))) {
-        return yield* new ApiHttpError({
-          status: 404,
-          code: 'NOT_FOUND',
-          message: 'CLI key not found',
-        });
-      }
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
-  ),
-  /** What the CLI opens the vault with, on every run. */
-  HttpRouter.route(
-    'GET',
-    '/api/v1/vault/cli-key',
-    Effect.gen(function* () {
-      const { userId, keyId } = yield* requireCliKey;
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      const wrap = yield* dieOnReject(() => useCliKey(env.DB, userId, { keyId, now }));
-      // Revoked between the bearer check and here.
-      if (wrap === null) {
-        return yield* new ApiHttpError({
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'Authentication required',
-        });
-      }
-      return HttpServerResponse.jsonUnsafe(CliKeyWrapResponseSchema.parse(wrap));
-    }),
-  ),
+  sessionEndpoint('GET', '/api/v1/vault/cli-keys', async ({ database }, { user }) => {
+    const keys = await database.all<CliKeySummary>`
+      SELECT id AS keyId, name, public_key AS publicKey, created_at AS createdAt,
+        last_used_at AS lastUsedAt
+      FROM vault_cli_key WHERE user_id = ${user.id} ORDER BY created_at ASC, id ASC`;
+    return { keys };
+  }),
+
+  /** Revoking from Settings (a fresh session), or `yozz logout` with the key's own bearer. */
+  callerEndpoint('DELETE', '/api/v1/vault/cli-keys/:keyId', async (context, caller) => {
+    if (caller.kind === 'session') requireFreshSession(context, caller.session);
+    const { params, database } = context;
+    const keyId = parseOrReject(CliKeyIdSchema, params.keyId, 'CLI key not found', 404);
+    if (caller.kind === 'cli-key' && caller.keyId !== keyId) {
+      rejectRequest(403, 'A CLI key can remove only itself');
+    }
+    const deletedCount = await database.run`
+      DELETE FROM vault_cli_key WHERE id = ${keyId} AND user_id = ${caller.userId}`;
+    // Not theirs and not there look the same.
+    if (deletedCount !== 1) rejectRequest(404, 'CLI key not found');
+  }),
+
+  /** What the CLI opens the vault with, on every run; reading it stamps the key used. */
+  cliKeyEndpoint('GET', '/api/v1/vault/cli-key', async ({ database, now }, { userId, keyId }) => {
+    const wrap = await database.one<CliKeyWrapResponse>`
+      UPDATE vault_cli_key SET last_used_at = ${now}
+      WHERE id = ${keyId} AND user_id = ${userId}
+      RETURNING id AS keyId, ephemeral_public_key AS ephemeralPublicKey, wrapped_dek AS wrappedDek`;
+    // Revoked between the bearer check and here.
+    if (!wrap) rejectRequest(401, 'Authentication required');
+    return wrap;
+  }),
 ]);

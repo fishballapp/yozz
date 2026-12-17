@@ -1,168 +1,105 @@
 import {
-  FileIdSchema,
-  ListFilesQuerySchema,
   MAX_FILE_CIPHERTEXT_BYTES,
   MAX_STORED_BYTES_PER_USER,
-} from '@yozz.app/vault-contract';
-import * as Clock from 'effect/Clock';
-import * as Effect from 'effect/Effect';
-import * as HttpRouter from 'effect/http/HttpRouter';
-import * as HttpServerRequest from 'effect/http/HttpServerRequest';
-import * as HttpServerResponse from 'effect/http/HttpServerResponse';
-import { fileObjectKey, listFiles, removeFile, reserveFile, storeFileObject } from '../db/files.ts';
+} from '@yozz.app/vault-contract/constants';
 import {
-  ApiHttpError,
-  dieOnReject,
-  queryRecord,
-  requireCaller,
-  runKeptAlive,
-  WorkerEnv,
-} from '../http.ts';
+  FileIdSchema,
+  ListFilesQuerySchema,
+  type VaultFileSummary,
+} from '@yozz.app/vault-contract/records';
+import * as HttpRouter from 'effect/http/HttpRouter';
+import * as HttpServerResponse from 'effect/http/HttpServerResponse';
+import { fileObjectKey, removeFile, reserveFile, storeFileObject } from '../db/files.ts';
+import { sql } from '../db/sql.ts';
+import { logError, parseOrReject, parseQuery, type RouteContext, rejectRequest } from '../http.ts';
+import { callerEndpoint } from '../http-auth.ts';
+import { toPage } from '../pagination.ts';
 
-const readFileId = Effect.gen(function* () {
-  const parsed = FileIdSchema.safeParse((yield* HttpRouter.params).fileId);
-  if (!parsed.success) {
-    return yield* new ApiHttpError({
-      status: 400,
-      code: 'BAD_REQUEST',
-      message: 'Invalid file id',
-    });
+const PAGE_SIZE = 100;
+const POSITIVE_DECIMAL = /^[1-9][0-9]*$/;
+
+const parseFileId = ({ fileId }: RouteContext['params']) =>
+  parseOrReject(FileIdSchema, fileId, 'Invalid file id');
+
+/** Streams the body to R2 under a reservation already made, releasing it if the upload fails. */
+const storeOrRelease = async (
+  { env, database }: RouteContext,
+  file: { userId: string; fileId: string; size: number; body: ReadableStream },
+): Promise<'stored' | 'released'> => {
+  try {
+    await storeFileObject(env.FILES, database, file);
+    return 'stored';
+  } catch {
+    await removeFile(env.FILES, database, file).catch(error =>
+      logError('releasing a failed file reservation failed', error),
+    );
+    return 'released';
   }
-  return parsed.data;
-});
-
-const DECIMAL = /^[1-9][0-9]*$/;
+};
 
 /** A browser session or a CLI key, like the records: both clients send and read files. */
-export const FilesRoutes = HttpRouter.addAll([
-  HttpRouter.route(
-    'GET',
-    '/api/v1/vault/files',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const query = ListFilesQuerySchema.safeParse(yield* queryRecord);
-      if (!query.success) {
-        return yield* new ApiHttpError({
-          status: 400,
-          code: 'BAD_REQUEST',
-          message: 'Invalid query parameters',
-        });
-      }
+export const FileRoutes = HttpRouter.addAll([
+  callerEndpoint('GET', '/api/v1/vault/files', async ({ request, database }, { userId }) => {
+    const { after } = parseQuery(request, ListFilesQuerySchema);
+    const [fileRows, usage] = await database.batch<VaultFileSummary & { usedBytes: number }>([
+      sql`
+        SELECT file_id AS id, size, created_at AS createdAt FROM vault_file
+        WHERE user_id = ${userId} AND file_id > ${after ?? ''}
+        ORDER BY file_id ASC LIMIT ${PAGE_SIZE + 1}`,
+      sql`SELECT COALESCE(SUM(size), 0) AS usedBytes FROM vault_file WHERE user_id = ${userId}`,
+    ]);
+    const { items: files, nextCursor } = toPage(fileRows?.results ?? [], PAGE_SIZE);
+    return {
+      files,
+      nextCursor,
+      usedBytes: usage?.results[0]?.usedBytes ?? 0,
+      capBytes: MAX_STORED_BYTES_PER_USER,
+    };
+  }),
 
-      const env = yield* WorkerEnv;
-      const page = yield* dieOnReject(() => listFiles(env.DB, userId, query.data.after));
-      return HttpServerResponse.jsonUnsafe({ ...page, capBytes: MAX_STORED_BYTES_PER_USER });
-    }),
-  ),
-  HttpRouter.route(
-    'GET',
-    '/api/v1/vault/files/:fileId',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const fileId = yield* readFileId;
+  callerEndpoint('GET', '/api/v1/vault/files/:fileId', async ({ params, env }, { userId }) => {
+    const object = await env.FILES.get(fileObjectKey(userId, parseFileId(params)));
+    if (!object) rejectRequest(404, 'File not found');
+    return HttpServerResponse.raw(object.body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(object.size),
+        'Cache-Control': 'no-store',
+      },
+    });
+  }),
 
-      const env = yield* WorkerEnv;
-      const object = yield* dieOnReject(() => env.FILES.get(fileObjectKey(userId, fileId)));
-      if (object === null) {
-        return yield* new ApiHttpError({
-          status: 404,
-          code: 'NOT_FOUND',
-          message: 'File not found',
-        });
-      }
+  callerEndpoint('PUT', '/api/v1/vault/files/:fileId', async (context, { userId }) => {
+    const { request, params, database, executionContext, now } = context;
+    const fileId = parseFileId(params);
+    const contentLength = request.headers['content-length'] ?? '';
+    const body = request.source instanceof Request ? request.source.body : null;
+    if (!POSITIVE_DECIMAL.test(contentLength) || !body) {
+      rejectRequest(411, 'A file is uploaded with its Content-Length', 'BAD_REQUEST');
+    }
+    const size = Number(contentLength);
+    if (size > MAX_FILE_CIPHERTEXT_BYTES) {
+      rejectRequest(413, 'This file is larger than one file may be', 'FILE_TOO_LARGE');
+    }
 
-      return HttpServerResponse.raw(object.body, {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(object.size),
-          'Cache-Control': 'no-store',
-        },
-      });
-    }),
-  ),
-  HttpRouter.route(
-    'PUT',
-    '/api/v1/vault/files/:fileId',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const fileId = yield* readFileId;
+    const reservation = await reserveFile(database, { userId, fileId, size, now });
+    if (reservation === 'exists') {
+      rejectRequest(409, 'A file is never replaced; upload it under a new id');
+    }
+    if (reservation === 'full') rejectRequest(413, 'File storage is full', 'STORAGE_FULL');
 
-      const { headers, source } = yield* HttpServerRequest.HttpServerRequest;
-      const contentLength = headers['content-length'] ?? '';
-      const body = source instanceof Request ? source.body : null;
-      if (!DECIMAL.test(contentLength) || body === null) {
-        return yield* new ApiHttpError({
-          status: 411,
-          code: 'BAD_REQUEST',
-          message: 'A file is uploaded with its Content-Length',
-        });
-      }
-      const size = Number(contentLength);
-      if (size > MAX_FILE_CIPHERTEXT_BYTES) {
-        return yield* new ApiHttpError({
-          status: 413,
-          code: 'FILE_TOO_LARGE',
-          message: 'This file is larger than one file may be',
-        });
-      }
+    const upload = storeOrRelease(context, { userId, fileId, size, body });
+    // A dropped connection cancels the request's work, and the reservation must still be released.
+    executionContext.waitUntil(upload);
+    if ((await upload) === 'released') rejectRequest(500, 'The file was not stored');
+  }),
 
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      const reservation = yield* dieOnReject(() =>
-        reserveFile(env.DB, { userId, fileId, size, now }),
-      );
-      if (reservation === 'exists') {
-        return yield* new ApiHttpError({
-          status: 409,
-          code: 'CONFLICT',
-          message: 'A file is never replaced; upload it under a new id',
-        });
-      }
-      if (reservation === 'full') {
-        return yield* new ApiHttpError({
-          status: 413,
-          code: 'STORAGE_FULL',
-          message: 'File storage is full',
-        });
-      }
-
-      // A dropped connection cancels the request's work, and the reservation must still be released.
-      const isStored = yield* runKeptAlive(
-        Effect.tryPromise(() =>
-          storeFileObject(env.FILES, env.DB, { userId, fileId, body, size }),
-        ).pipe(
-          Effect.as(true),
-          Effect.catchTag('UnknownError', () =>
-            dieOnReject(() => removeFile(env.FILES, env.DB, userId, fileId)).pipe(
-              Effect.tapCause(cause =>
-                Effect.logError('releasing a failed file reservation failed', cause),
-              ),
-              Effect.as(false),
-            ),
-          ),
-        ),
-      );
-      if (!isStored) {
-        return yield* new ApiHttpError({
-          status: 500,
-          code: 'INTERNAL_ERROR',
-          message: 'The file was not stored',
-        });
-      }
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
-  ),
-  HttpRouter.route(
+  callerEndpoint(
     'DELETE',
     '/api/v1/vault/files/:fileId',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const fileId = yield* readFileId;
-
-      const env = yield* WorkerEnv;
-      yield* dieOnReject(() => removeFile(env.FILES, env.DB, userId, fileId));
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
+    async ({ params, env, database }, { userId }) => {
+      await removeFile(env.FILES, database, { userId, fileId: parseFileId(params) });
+    },
   ),
 ]);

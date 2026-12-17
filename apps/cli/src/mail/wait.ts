@@ -1,6 +1,6 @@
-import type { ImapFailure, ImapMessageSummary } from '@yozz.app/imap';
+import type { ImapMessageSummary } from '@yozz.app/imap';
 import type { InboundAddress } from '@yozz.app/mail/addresses/record';
-import type { MailConnectionFailure, MailTask, Result } from '@yozz.app/mail/connection';
+import { imapFail, type MailTask } from '@yozz.app/mail/connection';
 import { messageMatches } from '@yozz.app/mail/threads/match';
 import { parseQuery, type SearchQuery } from '@yozz.app/mail/threads/query';
 import type { MailboxSummaries } from '@yozz.app/mail/threads/summaries';
@@ -8,37 +8,28 @@ import type { Location, Message, ThreadState } from '@yozz.app/mail/threads/thre
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
-import { Cache } from '../cache/cache.ts';
 import { type MailServerError, type UsageError, WaitTimedOut } from '../errors.ts';
-import { Mail } from './mail.ts';
-import { rememberFound } from './search.ts';
+import { Mailbox, perMailbox, USER_READ } from './mailbox.ts';
 
-/** The shortest round of waiting, so a server that keeps saying "changed" is not asked in a loop. */
+/** A round never comes back sooner than this, whatever a server says: the wait cannot spin. */
 const MIN_ROUND_MS = 1_000;
 
-/** Where an inbox stands: its UIDVALIDITY, and the last uid it has given out. */
-type InboxMark = { readonly uidValidity: number; readonly lastUid: number };
-
-const READ = { priority: 'user', effect: 'read', retry: true } as const;
-
-const imapFailure = (reason: ImapFailure): Result<never, MailConnectionFailure> => ({
-  ok: false,
-  error: { kind: 'imap', reason },
-});
+/** An inbox's numbering, and the newest uid it held. */
+type InboxMark = Readonly<{ uidValidity: number; lastUid: number }>;
 
 /** INBOX selected afresh, so the mark is the server's now and not a cache's. */
 const lookTask: MailTask<InboxMark> = {
-  ...READ,
+  ...USER_READ,
   run: async client => {
     const inbox = await client.select('INBOX');
-    if (!inbox.ok) return imapFailure(inbox.reason);
+    if (!inbox.ok) return imapFail(inbox.reason);
     const { uidNext, exists } = inbox.value;
     const uidValidity = inbox.value.uidValidity ?? 0;
     if (uidNext !== null) return { ok: true, value: { uidValidity, lastUid: uidNext - 1 } };
     // A server that omits UIDNEXT: its newest message's uid stands in.
     if (exists === 0) return { ok: true, value: { uidValidity, lastUid: 0 } };
     const newest = await client.fetchFlags('*');
-    if (!newest.ok) return imapFailure(newest.reason);
+    if (!newest.ok) return imapFail(newest.reason);
     return {
       ok: true,
       value: { uidValidity, lastUid: Math.max(0, ...newest.value.map(({ uid }) => uid)) },
@@ -48,12 +39,12 @@ const lookTask: MailTask<InboxMark> = {
 
 /** What INBOX holds past `lastUid`, read for this answer and never stored. */
 const arrivalsTask = (lastUid: number): MailTask<readonly ImapMessageSummary[]> => ({
-  ...READ,
+  ...USER_READ,
   run: async client => {
     const inbox = await client.ensureSelected('INBOX');
-    if (!inbox.ok) return imapFailure(inbox.reason);
+    if (!inbox.ok) return imapFail(inbox.reason);
     const fetched = await client.fetchSummaries(`${lastUid + 1}:*`);
-    if (!fetched.ok) return imapFailure(fetched.reason);
+    if (!fetched.ok) return imapFail(fetched.reason);
     // `n:*` past the newest uid answers the newest again.
     return { ok: true, value: fetched.value.filter(({ uid }) => uid > lastUid) };
   },
@@ -63,17 +54,17 @@ const arrivalsTask = (lastUid: number): MailTask<readonly ImapMessageSummary[]> 
 const bodySearchTask = (
   words: readonly string[],
 ): MailTask<ReadonlyMap<string, ReadonlySet<number>>> => ({
-  ...READ,
+  ...USER_READ,
   run: async client => {
     const inbox = await client.ensureSelected('INBOX');
-    if (!inbox.ok) return imapFailure(inbox.reason);
-    const holding = new Map<string, ReadonlySet<number>>();
+    if (!inbox.ok) return imapFail(inbox.reason);
+    const uidsByWord = new Map<string, ReadonlySet<number>>();
     for (const word of words) {
-      const found = await client.uidSearch({ key: 'TEXT', value: word });
-      if (!found.ok) return imapFailure(found.reason);
-      holding.set(word, new Set(found.value));
+      const matches = await client.uidSearch({ key: 'TEXT', value: word });
+      if (!matches.ok) return imapFail(matches.reason);
+      uidsByWord.set(word, new Set(matches.value));
     }
-    return { ok: true, value: holding };
+    return { ok: true, value: uidsByWord };
   },
 });
 
@@ -106,8 +97,8 @@ const wordsLeft = (
  * subject, a flag or a date here, and the server is asked only for the words a body may hold. New
  * is what an inbox gained after the wait first selected it; at `deadline`, whatever is running is
  * dropped and it fails `WaitTimedOut`. A mailbox whose server fails is answered among `failed` and
- * the rest are watched; when every one fails, so does the wait. What arrived is remembered where it is, and its
- * mailbox syncs on its next read.
+ * the rest are watched; when every one fails, so does the wait. What arrived is remembered where it
+ * is, and its mailbox syncs on its next read.
  *
  * ponytail: mail that lands before the first SELECT counts as already there. Un-park if a wait is
  * ever seen to miss a message that arrived as it began.
@@ -116,43 +107,31 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
   mailboxes,
   deadline,
   query,
-}: {
-  readonly mailboxes: readonly InboundAddress[];
-  readonly deadline: number;
-  readonly query: SearchQuery;
-}) {
-  const cache = yield* Cache;
-  const mail = yield* Mail;
+}: Readonly<{ mailboxes: readonly InboundAddress[]; deadline: number; query: SearchQuery }>) {
+  const mail = yield* Mailbox;
   const failed = new Map<string, MailServerError>();
   const watching = () => mailboxes.filter(({ address }) => !failed.has(address));
   /** Each inbox's mark when the wait first looked, and how far it has been read since. */
   const starts = new Map<string, InboxMark>();
   const reached = new Map<string, number>();
-  const arrived = new Map<string, ImapMessageSummary[]>();
+  const arrived = new Map<string, readonly ImapMessageSummary[]>();
   /** Mailboxes whose IDLE connection dropped in the round before. */
   const dropped = new Set<string>();
 
-  /** `asking` of each of `asked`, a failure noted and that mailbox no longer watched. */
-  const eachOf = <A>(
+  /** The answers of `asked`; a failure is noted, and that mailbox no longer watched. */
+  const askWatched = <Answer>(
     asked: readonly InboundAddress[],
-    asking: (mailbox: InboundAddress) => Effect.Effect<A, MailServerError | UsageError>,
+    ask: (mailbox: InboundAddress) => Effect.Effect<Answer, MailServerError | UsageError>,
   ) =>
-    Effect.forEach(
-      asked,
-      mailbox =>
-        asking(mailbox).pipe(
-          Effect.map(answer => [{ mailbox, answer }]),
-          Effect.catchTag('MailServerError', error =>
-            Effect.sync(() => {
-              failed.set(error.address, error);
-              return [];
-            }),
-          ),
-        ),
-      { concurrency: 'unbounded' },
-    ).pipe(Effect.map(answers => answers.flat()));
+    Effect.map(perMailbox(asked, ask), results =>
+      results.flatMap(({ mailbox, answer, failure }) => {
+        if (failure === null) return [{ mailbox, answer }];
+        failed.set(failure.address, failure);
+        return [];
+      }),
+    );
 
-  const extraOf = (): MailboxSummaries =>
+  const arrivedSummaries = (): MailboxSummaries =>
     Object.fromEntries(
       [...arrived].flatMap(([address, summaries]) => {
         const start = starts.get(address);
@@ -168,16 +147,16 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
    * elsewhere (unarchived, or a late copy in another mailbox) is old mail, however new its uid.
    */
   const matching = Effect.fnUntraced(function* (fresh: ReadonlyMap<string, ReadonlySet<number>>) {
-    const arrivedAt = new Map(
+    const summariesByCopy = new Map(
       [...arrived].flatMap(([address, summaries]) =>
         summaries.map(summary => [`${address}/${summary.uid}`, summary] as const),
       ),
     );
     const summaryOf = ({ mailbox, folder, uidValidity, uid }: Location) =>
       folder === 'inbox' && uidValidity === starts.get(mailbox)?.uidValidity
-        ? arrivedAt.get(`${mailbox}/${uid}`)
+        ? summariesByCopy.get(`${mailbox}/${uid}`)
         : undefined;
-    const candidates = (yield* cache.threads(extraOf())).flatMap(thread =>
+    const candidates = (yield* mail.threads(arrivedSummaries())).flatMap(thread =>
       thread.messages.flatMap(message => {
         const locations = message.locations ?? [];
         const copy = locations.find(({ mailbox, uid }) => fresh.get(mailbox)?.has(uid) === true);
@@ -185,76 +164,60 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
         const isNew = locations.every(location => summaryOf(location) !== undefined);
         if (copy === undefined || summary === undefined || !isNew) return [];
         // Its own subject: a reply may have changed the one its conversation goes by.
-        const left = wordsLeft(query, message, summary.envelope?.subject ?? '');
-        return left === null ? [] : [{ thread, copy, left }];
+        const words = wordsLeft(query, message, summary.envelope?.subject ?? '');
+        return words === null ? [] : [{ thread, copy, words }];
       }),
     );
-    const wordsIn = (mailbox: InboundAddress) => [
-      ...new Set(
-        candidates.flatMap(({ copy, left }) => (copy.mailbox === mailbox.address ? left : [])),
-      ),
+    const wordsToFindIn = ({ address }: InboundAddress) => [
+      ...new Set(candidates.flatMap(({ copy, words }) => (copy.mailbox === address ? words : []))),
     ];
-    const searched = yield* eachOf(
-      watching().filter(mailbox => wordsIn(mailbox).length > 0),
-      mailbox => mail.use(mailbox, 'imap.search', run => run(bodySearchTask(wordsIn(mailbox)))),
+    const searched = yield* askWatched(
+      watching().filter(mailbox => wordsToFindIn(mailbox).length > 0),
+      mailbox =>
+        mail.use(mailbox, 'imap.search', run => run(bodySearchTask(wordsToFindIn(mailbox)))),
     );
-    const bodies = new Map(searched.map(({ mailbox, answer }) => [mailbox.address, answer]));
-    const found = candidates.filter(({ copy, left }) =>
-      left.every(word => bodies.get(copy.mailbox)?.get(word)?.has(copy.uid) === true),
+    const uidsByWordOf = new Map(searched.map(({ mailbox, answer }) => [mailbox.address, answer]));
+    const matches = candidates.filter(({ copy, words }) =>
+      words.every(word => uidsByWordOf.get(copy.mailbox)?.get(word)?.has(copy.uid) === true),
     );
-    return [...new Map(found.map(({ thread }) => [thread.id, thread])).values()];
+    return [...new Map(matches.map(({ thread }) => [thread.id, thread])).values()];
   });
 
-  const round = Effect.gen(function* () {
-    const looks = yield* eachOf(watching(), mailbox =>
-      mail.use(mailbox, 'imap.sync', run => run(lookTask)),
+  /** What arrived in the inboxes that grew, and the conversations it gives a match to. */
+  const readArrivals = Effect.fnUntraced(function* (
+    grown: readonly Readonly<{ mailbox: InboundAddress; answer: InboxMark }>[],
+  ) {
+    const fresh = yield* askWatched(
+      grown.map(({ mailbox }) => mailbox),
+      mailbox => {
+        const lastUid = reached.get(mailbox.address) ?? 0;
+        return mail.use(mailbox, 'imap.fetch', run => run(arrivalsTask(lastUid)));
+      },
     );
-    if (watching().length === 0) {
-      const [first] = failed.values();
-      if (first !== undefined) return yield* first;
+    for (const { mailbox, answer: summaries } of fresh) {
+      const { address } = mailbox;
+      const look = grown.find(candidate => candidate.mailbox.address === address);
+      reached.set(address, Math.max(look?.answer.lastUid ?? 0, ...summaries.map(({ uid }) => uid)));
+      arrived.set(address, [...(arrived.get(address) ?? []), ...summaries]);
     }
-    const grown = looks.filter(({ mailbox: { address }, answer }) => {
-      const start = starts.get(address);
-      // The first look marks where new starts; a renumbered inbox starts again from where it is.
-      if (start === undefined || start.uidValidity !== answer.uidValidity) {
-        starts.set(address, answer);
-        reached.set(address, answer.lastUid);
-        arrived.delete(address);
-        return false;
-      }
-      return answer.lastUid > (reached.get(address) ?? answer.lastUid);
-    });
-    if (grown.length > 0) {
-      const fresh = yield* eachOf(
-        grown.map(({ mailbox }) => mailbox),
-        mailbox => {
-          const lastUid = reached.get(mailbox.address) ?? 0;
-          return mail.use(mailbox, 'imap.fetch', run => run(arrivalsTask(lastUid)));
-        },
-      );
-      for (const { mailbox, answer } of fresh) {
-        const look = grown.find(({ mailbox: { address } }) => address === mailbox.address);
-        const uids = answer.map(({ uid }) => uid);
-        reached.set(mailbox.address, Math.max(look?.answer.lastUid ?? 0, ...uids));
-        arrived.set(mailbox.address, [...(arrived.get(mailbox.address) ?? []), ...answer]);
-      }
-      const found = yield* matching(
-        new Map(
-          fresh.map(({ mailbox, answer }) => [
-            mailbox.address,
-            new Set(answer.map(({ uid }) => uid)),
-          ]),
-        ),
-      );
-      if (found.length > 0) return Option.some(found);
-    }
-    // More may have landed while that was read: the next round looks again before it idles.
-    if (grown.length > 0) return Option.none<readonly ThreadState[]>();
-    const idleFrom = yield* Clock.currentTimeMillis;
-    // The first inbox to change ends the round, and so does one whose connection dropped, which
-    // the next look opens again; one that drops twice running is given up as failed.
+    return yield* matching(
+      new Map(
+        fresh.map(({ mailbox, answer: summaries }) => [
+          mailbox.address,
+          new Set(summaries.map(({ uid }) => uid)),
+        ]),
+      ),
+    );
+  });
+
+  /**
+   * Idles until the first inbox changes, or one whose connection dropped, which the next look opens
+   * again; one that drops twice running is given up as failed.
+   */
+  const idleUntilChange = Effect.fnUntraced(function* (idling: readonly InboundAddress[]) {
+    const startedAt = yield* Clock.currentTimeMillis;
     yield* Effect.raceAll(
-      looks.map(({ mailbox }) =>
+      idling.map(mailbox =>
         mail.idleInbox(mailbox).pipe(
           Effect.tap(() => Effect.sync(() => dropped.delete(mailbox.address))),
           Effect.catchTag('MailServerError', error =>
@@ -266,13 +229,40 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
         ),
       ),
     );
-    // A round never comes back sooner than this, whatever a server says: the wait cannot spin.
-    const spent = (yield* Clock.currentTimeMillis) - idleFrom;
-    if (spent < MIN_ROUND_MS) yield* Effect.sleep(MIN_ROUND_MS - spent);
+    const elapsedMs = (yield* Clock.currentTimeMillis) - startedAt;
+    if (elapsedMs < MIN_ROUND_MS) yield* Effect.sleep(MIN_ROUND_MS - elapsedMs);
+  });
+
+  const round = Effect.gen(function* () {
+    const looks = yield* askWatched(watching(), mailbox =>
+      mail.use(mailbox, 'imap.sync', run => run(lookTask)),
+    );
+    if (watching().length === 0) {
+      const [firstFailure] = failed.values();
+      if (firstFailure !== undefined) return yield* firstFailure;
+    }
+    const grown = looks.filter(({ mailbox: { address }, answer: mark }) => {
+      const start = starts.get(address);
+      // The first look marks where new starts; a renumbered inbox starts again from where it is.
+      if (start === undefined || start.uidValidity !== mark.uidValidity) {
+        starts.set(address, mark);
+        reached.set(address, mark.lastUid);
+        arrived.delete(address);
+        return false;
+      }
+      return mark.lastUid > (reached.get(address) ?? mark.lastUid);
+    });
+    if (grown.length > 0) {
+      const matches = yield* readArrivals(grown);
+      // More may have landed while that was read: the next round looks again before it idles.
+      return matches.length > 0 ? Option.some(matches) : Option.none<readonly ThreadState[]>();
+    }
+    yield* idleUntilChange(looks.map(({ mailbox }) => mailbox));
     return Option.none<readonly ThreadState[]>();
   });
+
   // The deadline bounds every command, not only the IDLE: a body search can outlast it by minutes.
-  const found = yield* round.pipe(
+  const matches = yield* round.pipe(
     Effect.repeat({ until: Option.isSome }),
     // Ended early (the deadline, Ctrl-C), an inbox may be idling on a connection that went silent,
     // whose DONE and LOGOUT would wait out a minute's quiet limit: every one is ended unasked.
@@ -284,17 +274,16 @@ export const waitForMail = Effect.fn('mail.waitForMail')(function* ({
     }),
   );
 
-  const syncedAt = yield* cache.syncedAt(mailboxes);
-  const extra = extraOf();
-  yield* rememberFound(extra);
+  const syncedAt = yield* mail.syncedAt(mailboxes);
+  yield* mail.rememberFound(arrivedSummaries());
   // The cache does not hold what arrived: the next read syncs where it landed.
   yield* Effect.forEach(
     mailboxes.filter(({ address }) => (arrived.get(address) ?? []).length > 0),
-    mailbox => cache.markStale(mailbox),
+    mail.markStale,
     { discard: true },
   );
   return {
-    arrived: Option.getOrElse(found, (): readonly ThreadState[] => []),
+    arrived: Option.getOrElse(matches, (): readonly ThreadState[] => []),
     failed: [...failed.values()],
     syncedAt,
   };

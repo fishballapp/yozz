@@ -7,7 +7,7 @@ import {
   type RevisionMarks,
   VaultError,
 } from '@yozz.app/vault';
-import type { PutPrecondition, VaultRecordEnvelope } from '@yozz.app/vault-contract';
+import type { PutPrecondition, VaultRecordEnvelope } from '@yozz.app/vault-contract/records';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SEND_LEASE_RECORD_TYPE, SEND_LEASE_RENEW_MS } from '../compose/draft-record.ts';
 import {
@@ -274,7 +274,13 @@ describe('a send lease on the real store', () => {
     const api = new InMemoryVaultApi();
     const marks = inMemoryRevisionMarks();
     // A reload: a new store over the same device's marks.
-    const reload = () => createRecordStore({ vault, api, marks });
+    const reload = () =>
+      createRecordStore({
+        vault,
+        api,
+        marks,
+        unversionedTypes: new Set([SEND_LEASE_RECORD_TYPE]),
+      });
     return { api, marks, reload, vault };
   };
 
@@ -419,7 +425,13 @@ describe('a write that fails, on the real store', () => {
     const { vault } = await createVault(sharedAccountKeys);
     const api = new InMemoryVaultApi();
     const marks = inMemoryRevisionMarks();
-    const open = () => createRecordStore({ vault, api, marks });
+    const open = () =>
+      createRecordStore({
+        vault,
+        api,
+        marks,
+        unversionedTypes: new Set([SEND_LEASE_RECORD_TYPE]),
+      });
     return { api, marks, open, vault };
   };
 
@@ -618,7 +630,12 @@ describe('a write that fails, on the real store', () => {
     await marks.raiseTo(id, 2);
     await expect(open().list('draft')).rejects.toMatchObject(STALE);
 
-    const elsewhere = createRecordStore({ vault, api, marks: inMemoryRevisionMarks() });
+    const elsewhere = createRecordStore({
+      vault,
+      api,
+      marks: inMemoryRevisionMarks(),
+      unversionedTypes: new Set([SEND_LEASE_RECORD_TYPE]),
+    });
     await elsewhere.get('draft', 'k');
     await elsewhere.put({
       type: 'draft',

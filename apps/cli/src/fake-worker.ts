@@ -4,12 +4,9 @@ import {
   addressRecordSchema,
 } from '@yozz.app/mail/addresses/record';
 import { createVault, deriveApprovalKeys, generateCliKeyPair, rewrapDek } from '@yozz.app/vault';
-import {
-  formatCliToken,
-  MAX_STORED_BYTES_PER_USER,
-  PutRecordRequestSchema,
-  type VaultRecordEnvelope,
-} from '@yozz.app/vault-contract';
+import { formatCliToken } from '@yozz.app/vault-contract/cli-keys';
+import { MAX_STORED_BYTES_PER_USER } from '@yozz.app/vault-contract/constants';
+import { PutRecordRequestSchema, type VaultRecordEnvelope } from '@yozz.app/vault-contract/records';
 import * as Effect from 'effect/Effect';
 
 // A fake Worker that holds a real vault: the CLI key's wrap, its bearer, address records sealed as

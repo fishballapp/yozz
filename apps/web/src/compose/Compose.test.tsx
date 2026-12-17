@@ -46,6 +46,8 @@ const mail = vi.hoisted(() => ({
   attach: vi.fn(),
   retryUpload: vi.fn(),
   detach: vi.fn(),
+  /** The URL's intent; with none, the composer stays mounted and holds no draft. */
+  compose: 'new' as string | undefined,
   draft: null as ComposeDraft | null,
   draftConflict: null as unknown,
   openSendState: null as Composer['openSendState'],
@@ -61,7 +63,7 @@ const navigate = vi.hoisted(() => vi.fn());
 const reading = vi.hoisted(() => ({ files: null as PromiseWithResolvers<Attachment[]> | null }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useSearch: () => ({ compose: 'new' }),
+  useSearch: () => ({ compose: mail.compose }),
   useNavigate: () => navigate,
   useLocation: () => '/m/unified',
 }));
@@ -72,8 +74,8 @@ vi.mock('./draft', async importOriginal => ({
 }));
 vi.mock('../store/MailProvider', () => ({
   useComposer: () => ({
-    draft: mail.draft ?? DRAFT,
-    seedDraft: () => mail.draft ?? DRAFT,
+    draft: mail.compose === undefined ? null : (mail.draft ?? DRAFT),
+    seedDraft: () => (mail.compose === undefined ? null : (mail.draft ?? DRAFT)),
     updateDraft: vi.fn(),
     send: mail.send,
     attach: mail.attach,
@@ -123,6 +125,7 @@ const alerts = () => [...document.querySelectorAll('[role="alert"]')].map(node =
 
 beforeEach(async () => {
   mail.generation = 0;
+  mail.compose = 'new';
   mail.identities = [ME, RELAY];
   // jsdom has no matchMedia; a phone-width window, where the composer is never docked.
   vi.stubGlobal('matchMedia', () => ({
@@ -146,6 +149,32 @@ afterEach(async () => {
   mail.backToEditing.mockReset();
   navigate.mockReset();
   reading.files = null;
+});
+
+describe('a composer mounted with the app', () => {
+  it.each([
+    { intent: 'new', title: 'New message' },
+    { intent: 'reply:m1', title: 'Reply' },
+  ])('opens on $intent and closes again without remounting', async ({ intent, title }) => {
+    const consoleError = vi.spyOn(console, 'error');
+    const show = async (compose: string | undefined) => {
+      mail.compose = compose;
+      await act(async () => root.render(<Compose />));
+    };
+    const dialog = () => document.querySelector('[role="dialog"]:not([data-closed])');
+    // A new root, so its first render is the closed one.
+    await act(async () => root.render(null));
+
+    await show(undefined);
+    expect(dialog()).toBeNull();
+    await show(intent);
+    expect(dialog()?.textContent).toContain(title);
+    await show(undefined);
+    expect(dialog()).toBeNull();
+    await act(async () => root.render(null));
+    // React reports a changed hook order here before it throws.
+    expect(consoleError).not.toHaveBeenCalled();
+  });
 });
 
 describe('a send on the open draft', () => {

@@ -1,4 +1,4 @@
-import { passkeyRpIdOf } from '@yozz.app/vault-contract';
+import { passkeyRpIdOf } from '@yozz.app/vault-contract/constants';
 
 export type RuntimeEnv = Env & {
   BETTER_AUTH_SECRET: string;

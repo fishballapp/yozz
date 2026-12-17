@@ -187,7 +187,7 @@ const render = async (store: RecordStore, files: FileStore = fakeFileStore().sto
     }),
     currentMailbox: address => (address === MAILBOX.address ? MAILBOX : undefined),
     sync: async () => {},
-    threadsRef: { current: [] },
+    getThreads: () => [],
     baseByMailbox: {},
     activity,
     demo: false,
@@ -1585,6 +1585,37 @@ describe('an autosave refused as a conflict', () => {
     });
     expect(opened.hook().shared.drafts.map(draft => draft.record.body)).toEqual(['Theirs']);
     expect(opened.hook().composer.draftConflict).toBeNull();
+  });
+
+  it('resolves only the draft it is about, never the one opened since', async () => {
+    const opened = await openInComposer();
+    const { vault, created, hook } = opened;
+    await replaceDraft(vault.store, created.draftId, content({ body: 'Theirs' }), 0);
+    await act(async () => hook().composer.updateDraft({ body: 'Mine' }));
+    await act(async () => vi.advanceTimersByTime(2_000));
+    await act(() => vi.waitFor(() => expect(hook().composer.draftConflict).not.toBeNull()));
+
+    await act(async () => {
+      hook().composer.seedDraft(undefined, {});
+    });
+    await act(async () => {
+      hook().composer.seedDraft('new', {
+        identityId: MAILBOX.address,
+        to: 'them@x.test',
+        subject: 'Lunch',
+        body: 'Noon?',
+      });
+    });
+    await act(async () => hook().composer.resolveDraftConflict('mine'));
+    expect(hook().composer.draftConflict).toBeNull();
+
+    // Its Send owns a record of its own, so the other draft is still there to open.
+    await act(async () => {
+      const claimed = await hook().composer.send();
+      if (!claimed.ok) throw new Error('the send was refused at the claim');
+      await claimed.value.settled;
+    });
+    expect((await listDrafts(vault.store)).map(draft => draft.record.body)).toEqual(['Theirs']);
   });
 });
 

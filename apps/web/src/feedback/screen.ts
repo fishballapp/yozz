@@ -1,25 +1,19 @@
 import { SCREEN_PATTERN } from '@internal/feedback';
 
-/** A route file's segment as a reader names it: a pathless layout is no segment at all. */
-const toScreenSegment = (segment: string): string | undefined => {
-  if (segment.startsWith('_')) return undefined;
-  if (segment === '$') return '[splat]';
-  if (segment.startsWith('$')) return `[${segment.slice(1)}]`;
-  // `account_` un-nests a route from its parent's layout; the URL has no underscore.
-  return segment.endsWith('_') ? segment.slice(0, -1) : segment;
+const toSeg = (seg: string) => {
+  if (seg.startsWith('_')) return undefined;
+  if (seg === '$') return '[splat]';
+  if (seg.startsWith('$')) return `[${seg.slice(1)}]`;
+  return seg.endsWith('_') ? seg.slice(0, -1) : seg;
 };
 
-/**
- * The route pattern a person was on (`/m/[view]/t/[splat]`), never the URL itself: a pathname
- * carries email addresses and thread ids, which must not leave the device with a note.
- */
+/** Route pattern (`/m/[view]/t/[splat]`), never raw pathnames carrying addresses or thread ids. */
 export const toFeedbackScreen = (routeId: string | undefined): string | undefined => {
-  if (routeId === undefined || !routeId.startsWith('/')) return undefined;
-  const segments = routeId
+  if (!routeId?.startsWith('/')) return undefined;
+  const screen = `/${routeId
     .split('/')
-    .filter(segment => segment !== '')
-    .map(toScreenSegment)
-    .filter(segment => segment !== undefined);
-  const screen = `/${segments.join('/')}`;
+    .flatMap(s => (s ? [toSeg(s)] : []))
+    .filter(Boolean)
+    .join('/')}`;
   return SCREEN_PATTERN.test(screen) ? screen : undefined;
 };

@@ -2,156 +2,116 @@ import {
   BlindRecordIdSchema,
   DeleteRecordQuerySchema,
   ListRecordsQuerySchema,
+  type PutPrecondition as PutPreconditionRequest,
   PutRecordRequestSchema,
   RecordTypeSchema,
-} from '@yozz.app/vault-contract';
-import * as Clock from 'effect/Clock';
-import * as Effect from 'effect/Effect';
+  type VaultRecordEnvelope,
+} from '@yozz.app/vault-contract/records';
 import * as HttpRouter from 'effect/http/HttpRouter';
-import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { z } from 'zod';
 import {
-  deleteRecord,
-  getRecord,
-  listRecords,
   type PutPrecondition,
   putRecord,
   RecordConflictError,
   RecordStaleError,
 } from '../db/records.ts';
+import { raw, sql } from '../db/sql.ts';
 import {
-  ApiHttpError,
-  dieOnReject,
-  queryRecord,
+  parseOrReject,
+  parseQuery,
+  type RouteContext,
   readJsonBody,
-  requireCaller,
-  WorkerEnv,
+  rejectRequest,
 } from '../http.ts';
+import { callerEndpoint } from '../http-auth.ts';
+import { toPage } from '../pagination.ts';
+
+const PAGE_SIZE = 50;
+const STALE_REVISION_MESSAGE = 'Record revision is stale';
+const RECORD_COLUMNS = raw('id, type, ciphertext, updated_at AS updatedAt, revision');
 
 const RecordKeySchema = z.object({ type: RecordTypeSchema, id: BlindRecordIdSchema });
+const parseRecordKey = (params: RouteContext['params']) =>
+  parseOrReject(RecordKeySchema, params, 'Invalid type or id format');
 
-const readRecordKey = Effect.gen(function* () {
-  const parsed = RecordKeySchema.safeParse(yield* HttpRouter.params);
-  if (!parsed.success) {
-    return yield* new ApiHttpError({
-      status: 400,
-      code: 'BAD_REQUEST',
-      message: 'Invalid type or id format',
-    });
-  }
-  return parsed.data;
-});
-
-const invalidQuery = new ApiHttpError({
-  status: 400,
-  code: 'BAD_REQUEST',
-  message: 'Invalid query parameters',
-});
-
-/** A revision that moved on since the client read it. */
-const staleRevision = new ApiHttpError({
-  status: 409,
-  code: 'CONFLICT',
-  message: 'Record revision is stale',
-});
+const toPutPrecondition = (
+  precondition: PutPreconditionRequest | undefined,
+): PutPrecondition | undefined => {
+  if (precondition === undefined) return undefined;
+  return precondition.expect === 'absent' ? 'create' : { ifRevision: precondition.revision };
+};
 
 /** A browser session or a CLI key: the records are what a CLI key exists to reach. */
-export const RecordsRoutes = HttpRouter.addAll([
-  HttpRouter.route(
+export const RecordRoutes = HttpRouter.addAll([
+  callerEndpoint(
     'GET',
     '/api/v1/vault/records/:type/:id',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const { type, id } = yield* readRecordKey;
-
-      const env = yield* WorkerEnv;
-      const record = yield* dieOnReject(() => getRecord(env.DB, userId, type, id));
-      if (!record) {
-        return yield* new ApiHttpError({
-          status: 404,
-          code: 'NOT_FOUND',
-          message: 'Record not found',
-        });
-      }
-      return HttpServerResponse.jsonUnsafe(record);
-    }),
+    async ({ params, database }, { userId }) => {
+      const { type, id } = parseRecordKey(params);
+      const record = await database.one<VaultRecordEnvelope>`
+        SELECT ${RECORD_COLUMNS} FROM vault_record
+        WHERE user_id = ${userId} AND type = ${type} AND id = ${id}`;
+      if (!record) rejectRequest(404, 'Record not found');
+      return record;
+    },
   ),
-  HttpRouter.route(
+
+  callerEndpoint(
     'GET',
     '/api/v1/vault/records/:type',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const type = RecordTypeSchema.safeParse((yield* HttpRouter.params).type);
-      if (!type.success) {
-        return yield* new ApiHttpError({
-          status: 400,
-          code: 'BAD_REQUEST',
-          message: 'Invalid record type',
-        });
-      }
-      const query = ListRecordsQuerySchema.safeParse(yield* queryRecord);
-      if (!query.success) return yield* invalidQuery;
-
-      const env = yield* WorkerEnv;
-      const page = yield* dieOnReject(() =>
-        listRecords(env.DB, userId, type.data, query.data.after),
-      );
-      return HttpServerResponse.jsonUnsafe(page);
-    }),
+    async ({ request, params, database }, { userId }) => {
+      const type = parseOrReject(RecordTypeSchema, params.type, 'Invalid record type');
+      const { after } = parseQuery(request, ListRecordsQuerySchema);
+      const rows = await database.all<VaultRecordEnvelope>`
+        SELECT ${RECORD_COLUMNS} FROM vault_record
+        WHERE user_id = ${userId} AND type = ${type} ${after ? sql`AND id > ${after}` : raw('')}
+        ORDER BY id ASC LIMIT ${PAGE_SIZE + 1}`;
+      const { items: records, nextCursor } = toPage(rows, PAGE_SIZE);
+      return { records, nextCursor };
+    },
   ),
-  HttpRouter.route(
+
+  callerEndpoint(
     'PUT',
     '/api/v1/vault/records/:type/:id',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const { type, id } = yield* readRecordKey;
-      const {
-        ciphertext,
-        revision,
-        precondition: stated,
-      } = yield* readJsonBody(PutRecordRequestSchema, 'record payload');
-
-      const precondition = ((): PutPrecondition | undefined => {
-        if (stated === undefined) return undefined;
-        if (stated.expect === 'absent') return 'create';
-        return { ifRevision: stated.revision };
-      })();
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      yield* Effect.tryPromise(() =>
-        putRecord(env.DB, userId, type, id, ciphertext, revision, now, precondition),
-      ).pipe(
-        Effect.catchTag('UnknownError', ({ cause }) => {
-          if (cause instanceof RecordStaleError) return Effect.fail(staleRevision);
-          if (cause instanceof RecordConflictError) {
-            return Effect.fail(
-              new ApiHttpError({ status: 409, code: 'CONFLICT', message: cause.message }),
-            );
-          }
-          return Effect.die(cause);
-        }),
+    async ({ request, params, database, now }, { userId }) => {
+      const { type, id } = parseRecordKey(params);
+      const { ciphertext, revision, precondition } = await readJsonBody(
+        request,
+        PutRecordRequestSchema,
+        'record payload',
       );
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
+      try {
+        await putRecord(database, {
+          userId,
+          type,
+          id,
+          ciphertext,
+          revision,
+          now,
+          precondition: toPutPrecondition(precondition),
+        });
+      } catch (error) {
+        if (error instanceof RecordStaleError) rejectRequest(409, STALE_REVISION_MESSAGE);
+        if (error instanceof RecordConflictError) rejectRequest(409, error.message);
+        throw error;
+      }
+    },
   ),
-  HttpRouter.route(
+
+  callerEndpoint(
     'DELETE',
     '/api/v1/vault/records/:type/:id',
-    Effect.gen(function* () {
-      const { userId } = yield* requireCaller;
-      const { type, id } = yield* readRecordKey;
-      const query = DeleteRecordQuerySchema.safeParse(yield* queryRecord);
-      if (!query.success) return yield* invalidQuery;
-
-      const env = yield* WorkerEnv;
-      yield* Effect.tryPromise(() =>
-        deleteRecord(env.DB, userId, type, id, query.data.ifRevision),
-      ).pipe(
-        Effect.catchTag('UnknownError', ({ cause }) =>
-          cause instanceof RecordStaleError ? Effect.fail(staleRevision) : Effect.die(cause),
-        ),
-      );
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
+    async ({ request, params, database }, { userId }) => {
+      const { type, id } = parseRecordKey(params);
+      const { ifRevision } = parseQuery(request, DeleteRecordQuerySchema);
+      const revisionGuard = ifRevision === undefined ? raw('') : sql`AND revision IS ${ifRevision}`;
+      const deletedCount = await database.run`
+        DELETE FROM vault_record
+        WHERE user_id = ${userId} AND type = ${type} AND id = ${id} ${revisionGuard}`;
+      if (ifRevision !== undefined && deletedCount === 0) {
+        rejectRequest(409, STALE_REVISION_MESSAGE);
+      }
+    },
   ),
 ]);

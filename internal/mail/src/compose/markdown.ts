@@ -6,7 +6,8 @@ const URL_BOUNDARY = /(?<=[\p{L}\p{N}\p{M}_/@<\\])/uy;
 const CJK_BEFORE_URL =
   /(?<=[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}])/uy;
 const ANGLE_URL_STOP = /[\s\p{Cc}\p{Cf}<>"'`\\]/uy;
-// CJK text has no spaces around links, so bare URLs stop at CJK scripts, fullwidth marks, smart quotes and emoji (avoiding IDN host-hijack like `https://example.com查看`).
+// CJK text has no spaces around links, so a bare URL stops at CJK scripts, fullwidth marks, smart
+// quotes and emoji: `https://example.com查看` must not become another host.
 const BARE_URL_STOP =
   /[\s\p{Cc}\p{Cf}<>"'`\\\u2018-\u201f\u3000-\u303f\uff00-\uffef\p{Extended_Pictographic}\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]/uy;
 const TRAILING_PUNCT = /[.,!?;:\u2026]/;
@@ -33,9 +34,9 @@ const autolinks: MarkdownExtension = {
         stop.lastIndex = end;
         if (stop.test(source)) break;
         if (!isAngle) {
-          const char = source[end] ?? '';
-          const open = '([{'.indexOf(char);
-          const close = ')]}'.indexOf(char);
+          const character = source[end] ?? '';
+          const open = '([{'.indexOf(character);
+          const close = ')]}'.indexOf(character);
           if (open !== -1) depth[open] = (depth[open] ?? 0) + 1;
           if (close !== -1) {
             const current = depth[close] ?? 0;
@@ -51,20 +52,8 @@ const autolinks: MarkdownExtension = {
       const url = source.slice(start, end);
       const isClosed = !isAngle || source[end] === '>';
       const length = end + (isAngle && isClosed ? 1 : 0) - index;
-      const isValid =
-        isClosed &&
-        (() => {
-          try {
-            new URL(url);
-            return true;
-          } catch {
-            return false;
-          }
-        })();
-      const href = (() => {
-        if (!isValid) return null;
-        return options.urlTransform ? options.urlTransform(url, 'link', url) : url;
-      })();
+      const isValid = isClosed && URL.canParse(url);
+      const href = isValid ? (options.urlTransform?.(url, 'link', url) ?? url) : null;
       const label: InlineNode = {
         type: 'text',
         value: isValid ? url : source.slice(index, index + length),
@@ -213,12 +202,13 @@ const HTML_ESCAPE: Readonly<Record<string, string>> = {
   "'": '&#39;',
 };
 
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, ch => HTML_ESCAPE[ch] ?? ch);
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, character => HTML_ESCAPE[character] ?? character);
 
 const withoutCodeTitles = (blocks: BlockNode[]): BlockNode[] =>
   blocks.map(block => {
     if (block.type === 'code') {
-      const { title: _title, ...plain } = block;
+      const { title: _, ...plain } = block;
       return plain;
     }
     if (block.type === 'blockquote') {

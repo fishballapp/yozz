@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:test';
-import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { createQueryDb } from '../src/db/sql.ts';
 import {
   changePasswordUnlock,
   finalizePasswordUnlock,
@@ -311,7 +312,7 @@ describe('Worker unlock and finalisation routes', () => {
       const account = await passwordAccount('change-race@example.com');
       const before = await stored(account.userId);
 
-      const isChanged = await changePasswordUnlock(env.DB, account.userId, {
+      const isChanged = await changePasswordUnlock(createQueryDb(env.DB), account.userId, {
         currentHash: 'a hash this account no longer holds',
         newHash: 'new-hash',
         wrappedDek: 'dek-2',
@@ -425,7 +426,7 @@ describe('Worker unlock and finalisation routes', () => {
       wrappedDek: string,
       passwordHash: string,
     ) =>
-      finalizePasswordUnlock(env.DB, userId, {
+      finalizePasswordUnlock(createQueryDb(env.DB), userId, {
         isNewVault: false,
         wrappedDek,
         passwordHash,
@@ -468,7 +469,7 @@ describe('Worker unlock and finalisation routes', () => {
       await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
 
       expect(
-        await finalizePasswordUnlock(env.DB, userId, {
+        await finalizePasswordUnlock(createQueryDb(env.DB), userId, {
           isNewVault: true,
           wrappedDek: 'dek-late',
           passwordHash: 'hash-late',
@@ -487,7 +488,7 @@ describe('Worker unlock and finalisation routes', () => {
       await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
       const before = await vaultOf(account.userId);
 
-      const isChanged = await changePasswordUnlock(env.DB, account.userId, {
+      const isChanged = await changePasswordUnlock(createQueryDb(env.DB), account.userId, {
         currentHash: hash,
         newHash: 'new-hash',
         wrappedDek: 'dek-late',
@@ -987,7 +988,7 @@ describe('Worker unlock and finalisation routes', () => {
       await env.DB.prepare('DELETE FROM session WHERE id = ?').bind(sessionId).run();
       const before = await storedPasskeys(account.userId);
 
-      const unlockVersion = await removePasskeyUnlock(env.DB, account.userId, {
+      const unlockVersion = await removePasskeyUnlock(createQueryDb(env.DB), account.userId, {
         credentialId: 'cred-one',
         sessionId,
       });

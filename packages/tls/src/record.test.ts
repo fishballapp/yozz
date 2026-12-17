@@ -11,12 +11,11 @@ import {
   openAead,
   openPlain,
   openTls12Aead,
-  RecordReader,
   sealAead,
   sealPlain,
   sealTls12Aead,
-  setAeadObserver,
 } from './record.ts';
+import { RecordReader } from './record-reader.ts';
 import type { ContentType } from './wire.ts';
 
 type RecordStepInfo = {
@@ -191,7 +190,7 @@ describe('Stage 2: Record layer against RFC 8448', () => {
       if (item.isEncrypted) {
         expect(item.key).toBeDefined();
         expect(item.iv).toBeDefined();
-        sealed = await sealAead(item.key!, item.iv!, item.seq, item.type, item.payload, 0);
+        sealed = await sealAead(item.key!, item.iv!, item.seq, item.type, item.payload);
       } else {
         sealed = sealPlain(item.type, item.payload, item.legacyVersion);
       }
@@ -211,7 +210,7 @@ describe('Stage 2: Record layer against RFC 8448', () => {
       const payload = new Uint8Array(50);
       payload.fill(0xaa);
 
-      const sealed = await sealAead(keys.key, keys.iv, 0n, 'application_data', payload, 0);
+      const sealed = await sealAead(keys.key, keys.iv, 0n, 'application_data', payload);
       expect(sealed.length).toBe(5 + 50 + 1 + 16);
 
       const opened = await openAead(keys.key, keys.iv, 0n, sealed);
@@ -230,7 +229,9 @@ describe('Stage 2: Record layer against RFC 8448', () => {
       const payload = new TextEncoder().encode('Hello, world!');
 
       for (const padding of [0, 1, 15]) {
-        const sealed = await sealAead(key, iv, 1n, 'application_data', payload, padding);
+        const sealed = await sealAead(key, iv, 1n, 'application_data', payload, {
+          paddingLength: padding,
+        });
         expect(sealed.length).toBe(5 + payload.length + 1 + padding + 16);
 
         const opened = await openAead(key, iv, 1n, sealed);
@@ -644,13 +645,10 @@ describe('TLS 1.2 AES-GCM records', () => {
 
   it('reports each seal and open to the AEAD observer with the 12-octet nonce', async () => {
     const events: AeadRecordEvent[] = [];
-    setAeadObserver(event => events.push(event));
-    try {
-      const sealed = await seal(5n, Uint8Array.of(1));
-      await open(sealed, 5n);
-    } finally {
-      setAeadObserver(null);
-    }
+    const options = { onAeadRecord: (event: AeadRecordEvent) => events.push(event) };
+    const payload = Uint8Array.of(1);
+    const sealed = await sealTls12Aead(key, implicitIv, 5n, 'handshake', payload, options);
+    await openTls12Aead(key, implicitIv, 5n, sealed, options);
     const nonce = concat(implicitIv, Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 5));
     expect(events).toEqual([
       { direction: 'seal', key, nonce, seq: 5n, type: 'handshake' },

@@ -72,13 +72,13 @@ export type DkimVerdict =
   | { readonly status: 'unverified'; readonly reason: UnverifiedReason };
 
 /** Each signature costs a DNS lookup and a verify, and the message is the sender's to write. */
-const MAX_SIGNATURES = 5;
+const MAX_CHECKED_SIGNATURES = 5;
 
-const MIN_RSA_BITS = 1024;
+const MIN_RSA_MODULUS_BITS = 1024;
 
-const WHITESPACE = /[ \t\r\n]+/g;
+const FOLDING_WHITESPACE = /[ \t\r\n]+/g;
 
-type Algorithm = {
+type SignatureAlgorithm = {
   /** The key record's `k=`. */
   readonly keyType: string;
   /** The `p=` bytes as a key, or why they cannot be one. */
@@ -90,12 +90,16 @@ type Algorithm = {
   ) => Promise<boolean>;
 };
 
+const DER_INTEGER = 0x02;
+const DER_BIT_STRING = 0x03;
+const DER_SEQUENCE = 0x30;
+
 const RSA = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } as const;
 
 /** rsaEncryption with NULL parameters: the AlgorithmIdentifier an SPKI wraps an RSA key in. */
 const RSA_ALGORITHM_IDENTIFIER = Uint8Array.fromHex('300d06092a864886f70d0101010500');
 
-const der = (tag: number, content: Uint8Array): Uint8Array<ArrayBuffer> => {
+const encodeDer = (tag: number, content: Uint8Array): Uint8Array<ArrayBuffer> => {
   const length = (() => {
     if (content.length < 0x80) return [content.length];
     const bytes: number[] = [];
@@ -115,14 +119,17 @@ const der = (tag: number, content: Uint8Array): Uint8Array<ArrayBuffer> => {
 const asSpki = (key: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
   const lengthByte = key[1] ?? 0;
   const contentStart = lengthByte < 0x80 ? 2 : 2 + (lengthByte & 0x7f);
-  if (key[0] !== 0x30 || key[contentStart] !== 0x02) return key;
-  return der(
-    0x30,
-    new Uint8Array([...RSA_ALGORITHM_IDENTIFIER, ...der(0x03, new Uint8Array([0, ...key]))]),
+  if (key[0] !== DER_SEQUENCE || key[contentStart] !== DER_INTEGER) return key;
+  return encodeDer(
+    DER_SEQUENCE,
+    new Uint8Array([
+      ...RSA_ALGORITHM_IDENTIFIER,
+      ...encodeDer(DER_BIT_STRING, new Uint8Array([0, ...key])),
+    ]),
   );
 };
 
-const ALGORITHMS: Readonly<Record<string, Algorithm>> = {
+const SIGNATURE_ALGORITHMS: Readonly<Record<string, SignatureAlgorithm>> = {
   'rsa-sha256': {
     keyType: 'rsa',
     importKey: async key => {
@@ -134,7 +141,7 @@ const ALGORITHMS: Readonly<Record<string, Algorithm>> = {
       const isLongEnough =
         'modulusLength' in algorithm &&
         typeof algorithm.modulusLength === 'number' &&
-        algorithm.modulusLength >= MIN_RSA_BITS;
+        algorithm.modulusLength >= MIN_RSA_MODULUS_BITS;
       return isLongEnough ? imported : 'weak-key';
     },
     verify: (key, signature, signed) =>
@@ -157,15 +164,15 @@ const ALGORITHMS: Readonly<Record<string, Algorithm>> = {
   },
 };
 
-const isFws = (char: string | undefined) =>
+const isFoldingWhitespace = (char: string | undefined) =>
   char === ' ' || char === '\t' || char === '\r' || char === '\n';
 
-/** Without leading and trailing FWS. By hand: an end-anchored regex is quadratic on a long run. */
-const trimFws = (text: string) => {
+/** Without leading and trailing folding whitespace. By hand: an end-anchored regex is quadratic on a long run. */
+const trimFoldingWhitespace = (text: string) => {
   let start = 0;
   let end = text.length;
-  while (start < end && isFws(text[start])) start++;
-  while (end > start && isFws(text[end - 1])) end--;
+  while (start < end && isFoldingWhitespace(text[start])) start += 1;
+  while (end > start && isFoldingWhitespace(text[end - 1])) end -= 1;
   return text.slice(start, end);
 };
 
@@ -173,24 +180,24 @@ const trimFws = (text: string) => {
 const parseTagList = (text: string): ReadonlyMap<string, string> | null => {
   const tags = new Map<string, string>();
   for (const spec of text.split(';')) {
-    if (spec.replace(WHITESPACE, '') === '') continue;
+    if (spec.replace(FOLDING_WHITESPACE, '') === '') continue;
     const match = /^[ \t\r\n]*([A-Za-z][A-Za-z0-9_]*)[ \t\r\n]*=(.*)$/s.exec(spec);
     if (match === null) return null;
     const [, name = '', value = ''] = match;
     if (tags.has(name)) return null;
-    tags.set(name, trimFws(value));
+    tags.set(name, trimFoldingWhitespace(value));
   }
   return tags;
 };
 
 /** A colon-separated list (`h=from:to`, a key's `s=email:*`), each item trimmed. */
 const listOf = (value: string): string[] =>
-  value.split(':').map(item => item.replace(WHITESPACE, ''));
+  value.split(':').map(item => item.replace(FOLDING_WHITESPACE, ''));
 
 /** Null for anything `fromBase64` refuses; folding whitespace inside the value is fine. */
 const decodeBase64 = (value: string): Uint8Array<ArrayBuffer> | null => {
   try {
-    return Uint8Array.fromBase64(value.replace(WHITESPACE, ''));
+    return Uint8Array.fromBase64(value.replace(FOLDING_WHITESPACE, ''));
   } catch {
     return null;
   }
@@ -198,59 +205,64 @@ const decodeBase64 = (value: string): Uint8Array<ArrayBuffer> | null => {
 
 const DOMAIN = /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 
-type Signature = {
+type DkimSignature = {
   readonly field: HeaderField;
-  readonly algorithm: Algorithm;
-  readonly header: Canonicalization;
-  readonly body: Canonicalization;
+  readonly algorithm: SignatureAlgorithm;
+  readonly headerCanonicalization: Canonicalization;
+  readonly bodyCanonicalization: Canonicalization;
   readonly domain: string;
   readonly selector: string;
   /** Lowercased, in `h=` order. */
-  readonly signedHeaders: readonly string[];
+  readonly signedHeaderNames: readonly string[];
   readonly bodyHash: Uint8Array;
-  readonly signature: Uint8Array<ArrayBuffer>;
+  readonly signatureBytes: Uint8Array<ArrayBuffer>;
+  /** `l=`, when the signature carries one. */
   readonly bodyLength: number | null;
 };
 
 const isCanonicalization = (value: string): value is Canonicalization =>
   value === 'simple' || value === 'relaxed';
 
-const parseSignature = (field: HeaderField): Signature | UnverifiedReason => {
+const parseSignature = (field: HeaderField): DkimSignature | UnverifiedReason => {
   const tags = parseTagList(field.raw.slice(field.raw.indexOf(':') + 1));
   if (tags === null || tags.get('v') !== '1') return 'malformed';
   // A missing tag reads as empty, which every check below refuses.
-  const tag = (name: string) => tags.get(name) ?? '';
-  const algorithmName = tag('a');
+  const tagValue = (name: string) => tags.get(name) ?? '';
+  const algorithmName = tagValue('a');
   if (algorithmName === 'rsa-sha1') return 'weak-algorithm';
-  const algorithm = Object.hasOwn(ALGORITHMS, algorithmName)
-    ? ALGORITHMS[algorithmName]
+  const algorithm = Object.hasOwn(SIGNATURE_ALGORITHMS, algorithmName)
+    ? SIGNATURE_ALGORITHMS[algorithmName]
     : undefined;
   if (algorithm === undefined) return 'unsupported';
   // `c=relaxed` alone is relaxed headers over a simple body.
-  const [header = '', body = 'simple'] = (tags.get('c') ?? 'simple').split('/');
-  if (!isCanonicalization(header) || !isCanonicalization(body)) return 'unsupported';
-  const domain = tag('d').toLowerCase();
-  const selector = tag('s').toLowerCase();
+  const [headerCanonicalization = '', bodyCanonicalization = 'simple'] = (
+    tags.get('c') ?? 'simple'
+  ).split('/');
+  if (!isCanonicalization(headerCanonicalization) || !isCanonicalization(bodyCanonicalization)) {
+    return 'unsupported';
+  }
+  const domain = tagValue('d').toLowerCase();
+  const selector = tagValue('s').toLowerCase();
   if (!DOMAIN.test(domain) || !DOMAIN.test(selector)) return 'malformed';
-  const bodyHash = decodeBase64(tag('bh'));
-  const signature = decodeBase64(tag('b'));
-  if (bodyHash === null || signature === null || signature.length === 0) return 'malformed';
+  const bodyHash = decodeBase64(tagValue('bh'));
+  const signatureBytes = decodeBase64(tagValue('b'));
+  if (!bodyHash || !signatureBytes?.length) return 'malformed';
   const length = tags.get('l');
   if (length !== undefined && !/^\d+$/.test(length)) return 'malformed';
   // ponytail: `i=`, `q=`, `t=` and `x=` are not read. None bears on who signed, and an expired
   // `x=` must not fail mail read long after delivery (docs/knowledge/dkim.md).
-  const signedHeaders = listOf(tag('h')).map(name => name.toLowerCase());
-  if (!signedHeaders.includes('from')) return 'from-not-signed';
+  const signedHeaderNames = listOf(tagValue('h')).map(name => name.toLowerCase());
+  if (!signedHeaderNames.includes('from')) return 'from-not-signed';
   return {
     field,
     algorithm,
-    header,
-    body,
+    headerCanonicalization,
+    bodyCanonicalization,
     domain,
     selector,
-    signedHeaders,
+    signedHeaderNames,
     bodyHash,
-    signature,
+    signatureBytes,
     bodyLength: length === undefined ? null : Number(length),
   };
 };
@@ -288,7 +300,7 @@ const isAligned = (signingDomain: string, fromDomain: string) => {
  */
 // ponytail: a lone unsigned Content-Type can be swapped outright, but only to reinterpret the
 // sender's own signed bytes. Un-park if a reinterpretation that shows attacker content is seen.
-const UNSIGNED_ALLOWED = new Map([
+const MAX_UNSIGNED_OCCURRENCES = new Map([
   ['subject', 0],
   ['reply-to', 0],
   ['content-type', 1],
@@ -311,13 +323,17 @@ const digestBody = async (
 const isEqual = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-type Key = { readonly key: CryptoKey; readonly isStrict: boolean };
+type PublicKey = {
+  readonly key: CryptoKey;
+  /** `t=s`: the key vouches for its own domain only, not its subdomains. */
+  readonly isExactDomainRequired: boolean;
+};
 
 /** The signer's key from `<s>._domainkey.<d>`, held to the record's own rules for its use. */
-const keyFor = async (
-  signature: Signature,
+const fetchPublicKey = async (
+  signature: DkimSignature,
   lookupTxt: TxtLookup,
-): Promise<Key | UnverifiedReason> => {
+): Promise<PublicKey | UnverifiedReason> => {
   const records = await Promise.try(() =>
     lookupTxt(`${signature.selector}._domainkey.${signature.domain}`),
   ).catch(() => null);
@@ -335,13 +351,13 @@ const keyFor = async (
   if (hashes !== undefined && !listOf(hashes).includes('sha256')) return 'key-invalid';
   const services = listOf(tags.get('s') ?? '*');
   if (!services.includes('*') && !services.includes('email')) return 'key-invalid';
-  if (publicKey.replace(WHITESPACE, '') === '') return 'key-revoked';
+  if (publicKey.replace(FOLDING_WHITESPACE, '') === '') return 'key-revoked';
   const keyBytes = decodeBase64(publicKey);
   if (keyBytes === null) return 'key-invalid';
   const key = await signature.algorithm.importKey(keyBytes);
   if (typeof key === 'string') return key;
   // `t=y` (testing) is ignored, as DMARC ignores it: the signature is still the domain's.
-  return { key, isStrict: listOf(tags.get('t') ?? '').includes('s') };
+  return { key, isExactDomainRequired: listOf(tags.get('t') ?? '').includes('s') };
 };
 
 /**
@@ -351,13 +367,15 @@ const keyFor = async (
  */
 const signedBytes = (
   headers: readonly HeaderField[],
-  signature: Signature,
+  signature: DkimSignature,
 ): Uint8Array<ArrayBuffer> => {
   const unpicked = Map.groupBy(
     headers.filter(header => header !== signature.field),
     header => header.name,
   );
-  const picked = signature.signedHeaders.flatMap(name => unpicked.get(name)?.splice(-1, 1) ?? []);
+  const picked = signature.signedHeaderNames.flatMap(
+    name => unpicked.get(name)?.splice(-1, 1) ?? [],
+  );
   const { raw } = signature.field;
   const colon = raw.indexOf(':') + 1;
   const unsigned = {
@@ -365,42 +383,50 @@ const signedBytes = (
     raw:
       raw.slice(0, colon) + raw.slice(colon).replace(/(^|;)([ \t\r\n]*b[ \t\r\n]*=)[^;]*/, '$1$2'),
   };
-  const own = canonicalHeader(unsigned, signature.header).slice(0, -2);
-  return bytesOf(picked.map(header => canonicalHeader(header, signature.header)).join('') + own);
+  const own = canonicalHeader(unsigned, signature.headerCanonicalization).slice(0, -2);
+  return bytesOf(
+    picked.map(header => canonicalHeader(header, signature.headerCanonicalization)).join('') + own,
+  );
+};
+
+const unverified = (reason: UnverifiedReason): DkimVerdict => ({ status: 'unverified', reason });
+
+type SignatureCheck = {
+  readonly message: SplitMessage;
+  readonly from: string;
+  readonly lookupTxt: TxtLookup;
+  readonly bodyDigest: (canonicalization: Canonicalization) => Promise<BodyDigest>;
 };
 
 const verifySignature = async (
-  message: SplitMessage,
   field: HeaderField,
-  from: string,
-  lookupTxt: TxtLookup,
-  bodyDigest: (canonicalization: Canonicalization) => Promise<BodyDigest>,
+  { message, from, lookupTxt, bodyDigest }: SignatureCheck,
 ): Promise<DkimVerdict> => {
-  const unverified = (reason: UnverifiedReason) => ({ status: 'unverified', reason }) as const;
   const signature = parseSignature(field);
   if (typeof signature === 'string') return unverified(signature);
   const fromDomain = from.slice(from.lastIndexOf('@') + 1).toLowerCase();
   // Before the network: an unaligned signature cannot vouch for this From however valid it is.
   if (!isAligned(signature.domain, fromDomain)) return unverified('not-aligned');
-  const isAnyUnsigned = [...UNSIGNED_ALLOWED].some(
+  const hasUnsignedHeader = [...MAX_UNSIGNED_OCCURRENCES].some(
     ([name, allowed]) =>
       message.headers.filter(header => header.name === name).length >
-      Math.max(allowed, signature.signedHeaders.filter(signed => signed === name).length),
+      Math.max(allowed, signature.signedHeaderNames.filter(signed => signed === name).length),
   );
-  if (isAnyUnsigned) return unverified('unsigned-header');
-  const body = await bodyDigest(signature.body);
+  if (hasUnsignedHeader) return unverified('unsigned-header');
+  const body = await bodyDigest(signature.bodyCanonicalization);
   // Shorter, and anything could follow it; longer, and the body hash fails anyway.
   if (signature.bodyLength !== null && signature.bodyLength !== body.length) {
     return unverified('partial-body');
   }
   if (!isEqual(body.hash, signature.bodyHash)) return unverified('body-changed');
-  const key = await keyFor(signature, lookupTxt);
-  if (typeof key === 'string') return unverified(key);
-  // A `t=s` key vouches for its own domain only, not its subdomains.
-  if (key.isStrict && fromDomain !== signature.domain) return unverified('not-aligned');
+  const publicKey = await fetchPublicKey(signature, lookupTxt);
+  if (typeof publicKey === 'string') return unverified(publicKey);
+  if (publicKey.isExactDomainRequired && fromDomain !== signature.domain) {
+    return unverified('not-aligned');
+  }
   const isValid = await signature.algorithm.verify(
-    key.key,
-    signature.signature,
+    publicKey.key,
+    signature.signatureBytes,
     signedBytes(message.headers, signature),
   );
   return isValid
@@ -412,7 +438,7 @@ const isLookupFailed = (verdict: DkimVerdict) =>
   verdict.status === 'unverified' && verdict.reason === 'lookup-failed';
 
 /**
- * Verified when one of the first `MAX_SIGNATURES` DKIM signatures, top first, is valid and aligned
+ * Verified when one of the first `MAX_CHECKED_SIGNATURES` DKIM signatures, top first, is valid and aligned
  * with the single From. Total: malformed input is `unverified`, never a throw. The signatures are
  * checked at once, since each may wait on DNS, and the verdict is still the topmost one that
  * verifies: it does not depend on which lookup answers first.
@@ -422,12 +448,12 @@ export const verifySender = async (raw: Uint8Array, lookupTxt: TxtLookup): Promi
   // postal-mime 4 keeps whitespace before `:` in the header key, so it ignores e.g. `Content-Type :`
   // while RFC 6376 relaxed canonicalisation would strip the space and treat it as signed.
   if (message === null || message.headers.some(header => header.raw[header.name.length] !== ':')) {
-    return { status: 'unverified', reason: 'malformed-headers' };
+    return unverified('malformed-headers');
   }
   const fields = message.headers.filter(header => header.name === 'dkim-signature');
-  if (fields.length === 0) return { status: 'unverified', reason: 'no-signature' };
+  if (fields.length === 0) return unverified('no-signature');
   const from = singleFrom(message.headers);
-  if (from === null) return { status: 'unverified', reason: 'from-not-single' };
+  if (from === null) return unverified('from-not-single');
   const digests = new Map<Canonicalization, Promise<BodyDigest>>();
   const bodyDigest = (canonicalization: Canonicalization) => {
     const known = digests.get(canonicalization);
@@ -437,8 +463,8 @@ export const verifySender = async (raw: Uint8Array, lookupTxt: TxtLookup): Promi
     return digest;
   };
   const checks = fields
-    .slice(0, MAX_SIGNATURES)
-    .map(field => verifySignature(message, field, from, lookupTxt, bodyDigest));
+    .slice(0, MAX_CHECKED_SIGNATURES)
+    .map(field => verifySignature(field, { message, from, lookupTxt, bodyDigest }));
   const verdicts: DkimVerdict[] = [];
   for (const check of checks) {
     const verdict = await check;
@@ -447,7 +473,5 @@ export const verifySender = async (raw: Uint8Array, lookupTxt: TxtLookup): Promi
   }
   // A lookup that failed first, since a later check may verify that signature; else the top
   // signature's reason, usually the newest hop's, such as a mailing list's.
-  return (
-    verdicts.find(isLookupFailed) ?? verdicts[0] ?? { status: 'unverified', reason: 'no-signature' }
-  );
+  return verdicts.find(isLookupFailed) ?? verdicts[0] ?? unverified('no-signature');
 };

@@ -1,10 +1,9 @@
 import { ImageIcon } from '@phosphor-icons/react';
 import { buildMailFrame } from '@yozz.app/mail/threads/html';
 import type { SenderCheck } from '@yozz.app/mail/threads/thread';
-import { cn } from 'cn';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import * as React from 'react';
 import { z } from 'zod';
-import { Button } from '../ui/Button';
+import { ActionBtn } from '../ui/ActionButtons';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { useChromePref } from '../ui/chrome';
 import { reportProblem } from '../ui/Toast';
@@ -13,90 +12,51 @@ import { cachedFrameOf } from './frame-cache';
 import { isLoadedByTrust } from './remote-images';
 import { useRemoteImages } from './remote-images-context';
 
-/** What the script inside the frame posts. Anything else on the channel is ignored. */
 const FrameMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('yozz:mail-height'), height: z.number().finite().nonnegative() }),
-  // A click on a withheld image; the same per-message consent as the button above the frame.
   z.object({ type: z.literal('yozz:load-remote-images') }),
 ]);
+const FAINT_NOTE = 'text-2xs text-paper-faint';
 
-/** A button whose action is a vault write: it says so while it runs, and a refusal is a toast. */
-const VaultActionButton = ({
-  label,
-  busyLabel,
-  failure,
-  onClick,
-  variant = 'ghost',
-  className,
-}: {
-  label: ReactNode;
-  busyLabel: string;
-  failure: string;
+type VaultBtnProps = {
+  label: string;
+  busy: string;
+  fail: string;
   onClick: () => Promise<void>;
-  /** `secondary` where it follows a line of text, which a bare label would read as part of. */
   variant?: 'ghost' | 'secondary';
-  className?: string;
-}) => {
-  const [isBusy, setIsBusy] = useState(false);
+};
+const VaultBtn = ({ label, busy, fail, onClick, variant = 'ghost' }: VaultBtnProps) => {
+  const [isBusy, setIsBusy] = React.useState(false);
   return (
-    <Button
+    <ActionBtn
       variant={variant}
-      size="sm"
       disabled={isBusy}
+      className="max-w-full"
       onClick={async () => {
         setIsBusy(true);
         try {
           await onClick();
         } catch (error) {
-          reportProblem(failure, vaultErrorMessage(error));
+          reportProblem(fail, vaultErrorMessage(error));
         } finally {
           setIsBusy(false);
         }
       }}
-      className={cn('h-11 max-w-full lg:h-7', className)}
     >
-      {isBusy ? busyLabel : label}
-    </Button>
+      {isBusy ? busy : label}
+    </ActionBtn>
   );
 };
 
-/**
- * "Always for this sender": one click, offered only on a verified message. The trust covers that
- * address's verified mail and nothing else.
- */
-const AlwaysFromButton = ({
-  address,
-  variant,
-  onTrusted,
-}: {
-  address: string;
-  variant?: 'ghost' | 'secondary';
-  onTrusted: () => void;
-}) => {
-  const remoteImages = useRemoteImages();
-  return (
-    <VaultActionButton
-      label="Always for this sender"
-      busyLabel="Saving…"
-      failure="Sender not saved"
-      variant={variant}
-      onClick={async () => {
-        await remoteImages.trust(address);
-        onTrusted();
-      }}
-    />
-  );
+type HtmlBodyProps = {
+  html: string;
+  messageId: string;
+  fromName: string;
+  fromAddress: string;
+  senderCheck: SenderCheck | undefined;
+  inlineImagesTruncated: boolean;
+  fallback: React.ReactNode;
 };
-
-/**
- * The frame cannot be measured from outside, so a nonce'd script posts its own height; only
- * messages from this frame's window are trusted, and the height is capped. Containment is
- * documented on `threads/html.ts`.
- *
- * Remote images load when this message was consented to before, on any device (the pixel has
- * fired and the address has leaked, so asking again buys nothing), or when its shown From is
- * trusted and `senderCheck` says this message is verified.
- */
 export const HtmlBody = ({
   html,
   messageId,
@@ -105,44 +65,30 @@ export const HtmlBody = ({
   senderCheck,
   inlineImagesTruncated,
   fallback,
-}: {
-  html: string;
-  messageId: string;
-  fromName: string;
-  fromAddress: string;
-  /** "Always for this sender" is offered only when this is `verified`; undefined means not known yet, `checking` that it is on its way. */
-  senderCheck: SenderCheck | undefined;
-  inlineImagesTruncated: boolean;
-  fallback: ReactNode;
-}) => {
+}: HtmlBodyProps) => {
   const remoteImages = useRemoteImages();
-  // From props alone, so a component React reuses for the next message holds nothing of this one.
   const consent = { messageId, sender: fromAddress };
   const isVerified = senderCheck?.status === 'verified';
-  const isTrustedSender = isLoadedByTrust(remoteImages.trustOf(fromAddress), senderCheck);
+  const trustedRecord = remoteImages.trustOf(fromAddress);
+  const isTrustedSender = isLoadedByTrust(trustedRecord, senderCheck);
   const isRemoteAllowed = remoteImages.isConsented(consent) || isTrustedSender;
-  // A trusted sender's message may be about to load by itself, so nothing is offered until the check says.
-  const isAwaitingTrust =
-    senderCheck?.status === 'checking' && remoteImages.trustOf(fromAddress) !== undefined;
-  const allowRemoteImages = () => remoteImages.consent(consent);
-  // A withheld picture looks like a picture, so the first click on one explains what loading costs.
-  const [asksBeforeImageClick, setAsksBeforeImageClick] = useChromePref(
+  const isAwaitingTrust = senderCheck?.status === 'checking' && trustedRecord !== undefined;
+  const allowRemote = () => remoteImages.consent(consent);
+
+  const [asksOnClick, setAsksOnClick] = useChromePref(
     'yozz:ask-before-remote-images',
     true,
     raw => raw !== 'false',
   );
-  const [askingFor, setAskingFor] = useState<string | null>(null);
-  const isAsking = askingFor === messageId;
-  const [skipNextTime, setSkipNextTime] = useState(false);
-  const [measurement, setMeasurement] = useState({ html, height: 160 });
-  const height = measurement.html === html ? measurement.height : 160;
-  const frameRef = useRef<HTMLIFrameElement>(null);
-  // Read by the frame's listener, which is not re-attached for every change of the consent lists.
-  const allowRemoteImagesRef = useRef(allowRemoteImages);
-  allowRemoteImagesRef.current = allowRemoteImages;
-  const frame = useMemo(() => {
+  const [askingFor, setAskingFor] = React.useState<string | null>(null);
+  const [skipNext, setSkipNext] = React.useState(false);
+  const [measured, setMeasured] = React.useState({ html, height: 160 });
+  const frameRef = React.useRef<HTMLIFrameElement>(null);
+  const allowRef = React.useRef(allowRemote);
+  allowRef.current = allowRemote;
+
+  const frame = React.useMemo(() => {
     try {
-      // The cache is keyed by bytes alone, so it holds only the withheld frame.
       return isRemoteAllowed
         ? buildMailFrame(html, { allowRemoteImages: true, isReadOnly: false })
         : cachedFrameOf(html, () =>
@@ -152,88 +98,77 @@ export const HtmlBody = ({
       return null;
     }
   }, [html, isRemoteAllowed]);
-  const hasRemoteImages = frame?.hasRemoteImages ?? false;
-  const remoteImagesTruncated = frame?.remoteImagesTruncated ?? false;
-  const srcdoc = frame?.srcdoc;
 
-  useEffect(() => {
+  React.useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return;
-      const message = FrameMessageSchema.safeParse(event.data);
-      if (!message.success) return;
-      if (message.data.type === 'yozz:load-remote-images') {
-        if (asksBeforeImageClick) {
-          setAskingFor(messageId);
-        } else {
-          allowRemoteImagesRef.current();
-        }
-        return;
+      const parsed = FrameMessageSchema.safeParse(event.data);
+      if (!parsed.success) return;
+      if (parsed.data.type === 'yozz:load-remote-images') {
+        return asksOnClick ? setAskingFor(messageId) : allowRef.current();
       }
-      const next = Math.min(Math.max(Math.ceil(message.data.height), 40), 20000);
-      setMeasurement(current =>
-        current.html === html && current.height === next ? current : { html, height: next },
-      );
+      const next = Math.min(Math.max(Math.ceil(parsed.data.height), 40), 20000);
+      setMeasured(cur => (cur.html === html && cur.height === next ? cur : { html, height: next }));
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [html, messageId, asksBeforeImageClick]);
+  }, [html, messageId, asksOnClick]);
 
-  if (srcdoc === undefined) return fallback;
+  if (frame === null) return fallback;
+  const { hasRemoteImages, remoteImagesTruncated, srcdoc } = frame;
+  const height = measured.html === html ? measured.height : 160;
+  const alwaysBtn = (variant?: 'ghost' | 'secondary') => (
+    <VaultBtn
+      label="Always for this sender"
+      busy="Saving…"
+      fail="Sender not saved"
+      variant={variant}
+      onClick={async () => {
+        await remoteImages.trust(fromAddress);
+        allowRemote();
+      }}
+    />
+  );
 
   return (
     <div className="space-y-2">
-      {/* Nothing is offered until the remembered answers are read and a trusted sender's check is in,
-          or the bar flashes on a message about to load by itself. */}
       {remoteImages.isReady && !isAwaitingTrust && hasRemoteImages && !isRemoteAllowed && (
-        // One ruled row: what loading costs first, then the two ways to say yes. The buttons'
-        // padding pulls them out as a pair, so whichever starts a line lines up with the sentence.
         <div className="flex flex-wrap items-center gap-x-3 border border-rule-soft px-3 py-1">
           <p className="py-2 text-base text-paper-dim">
             The sender may learn you opened this message.
           </p>
           <div className="-ml-2.5 flex min-w-0 flex-wrap items-center">
-            <Button variant="ghost" size="sm" onClick={allowRemoteImages} className="h-11 lg:h-7">
-              <ImageIcon size={13} />
+            <ActionBtn icon={ImageIcon} onClick={allowRemote}>
               Load remote images
-            </Button>
-            {isVerified && <AlwaysFromButton address={fromAddress} onTrusted={allowRemoteImages} />}
+            </ActionBtn>
+            {isVerified && alwaysBtn()}
           </div>
         </div>
       )}
-      {/* Loaded by hand, so "always" is still on offer, from where the bar was. */}
       {remoteImages.isReady &&
         hasRemoteImages &&
         isRemoteAllowed &&
         !isTrustedSender &&
         isVerified && (
-          // The bar's order, the offer before the note, so a phone wraps the note and not the offer.
           <div className="flex min-h-11 flex-wrap items-center gap-x-3 lg:min-h-7">
-            <AlwaysFromButton
-              address={fromAddress}
-              variant="secondary"
-              onTrusted={allowRemoteImages}
-            />
-            <span className="text-2xs text-paper-faint">Just this message.</span>
+            {alwaysBtn('secondary')}
+            <span className={FAINT_NOTE}>Just this message.</span>
           </div>
         )}
       {hasRemoteImages && isTrustedSender && (
-        // One line, so Stop never sits on a line of its own.
         <div className="flex min-h-11 items-center gap-x-3 lg:min-h-7">
-          {/* Only the address shortens: the rule after it is the point of the line. */}
-          <span className="flex min-w-0 font-mono text-2xs whitespace-pre text-paper-faint">
+          <span className={`flex min-w-0 font-mono whitespace-pre ${FAINT_NOTE}`}>
             <span className="shrink-0">Images from </span>
             <span className="truncate">{fromAddress}</span>
             <span className="shrink-0"> always load.</span>
           </span>
-          <VaultActionButton
+          <VaultBtn
             label="Stop"
-            busyLabel="Stopping…"
+            busy="Stopping…"
             variant="secondary"
-            failure="Sender not removed"
+            fail="Sender not removed"
             onClick={async () => {
               await remoteImages.forget(fromAddress);
-              // This message too, so its images block in place; others keep their own consent.
-              // The sender is gone by now, so a refusal here is reported as what it is.
               try {
                 await remoteImages.unconsent(consent);
               } catch (error) {
@@ -247,30 +182,27 @@ export const HtmlBody = ({
         </div>
       )}
       {remoteImagesTruncated && isRemoteAllowed && (
-        <p className="text-2xs text-paper-faint">Some remote images were blocked.</p>
+        <p className={FAINT_NOTE}>Some remote images were blocked.</p>
       )}
-      {inlineImagesTruncated && (
-        <p className="text-2xs text-paper-faint">Some inline images were blocked.</p>
-      )}
+      {inlineImagesTruncated && <p className={FAINT_NOTE}>Some inline images were blocked.</p>}
       <ConfirmDialog
-        open={isAsking}
+        open={askingFor === messageId}
         onOpenChange={open => setAskingFor(open ? messageId : null)}
         title="Show remote images?"
         description="Images load from the sender's servers, so they may see you opened this. Just this message."
         confirmLabel="Show images"
-        // Not a deletion: this one wants a decision.
         confirmVariant="primary"
         busyLabel="Showing…"
         onConfirm={async () => {
-          if (skipNextTime) setAsksBeforeImageClick(false);
-          allowRemoteImages();
+          if (skipNext) setAsksOnClick(false);
+          allowRemote();
         }}
       >
         <label className="mt-4 flex items-center gap-2 text-base text-paper">
           <input
             type="checkbox"
-            checked={skipNextTime}
-            onChange={event => setSkipNextTime(event.target.checked)}
+            checked={skipNext}
+            onChange={e => setSkipNext(e.target.checked)}
             className="size-4 accent-signal"
           />
           Don't ask again when I click an image

@@ -1,7 +1,7 @@
 import * as NodeServices from '@effect/platform-node/NodeServices';
 import { assert, describe, expect, layer } from '@effect/vitest';
 import { deriveApprovalKeys, pairingCode, sealCliLogin } from '@yozz.app/vault';
-import { formatCliToken } from '@yozz.app/vault-contract';
+import { formatCliToken } from '@yozz.app/vault-contract/cli-keys';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';

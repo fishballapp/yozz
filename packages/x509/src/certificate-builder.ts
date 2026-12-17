@@ -1,207 +1,256 @@
-/** Real, signed certificates for tests. Nothing in the validation path imports it. */
 import { decodeCertificate } from './certificate.ts';
 
-const encodeLength = (length: number): number[] => {
+const utf8Encoder = new TextEncoder();
+
+/** DER identifier octets, the constructed bit included. */
+const TAG = {
+  boolean: 0x01,
+  integer: 0x02,
+  bitString: 0x03,
+  octetString: 0x04,
+  oid: 0x06,
+  printableString: 0x13,
+  utcTime: 0x17,
+  sequence: 0x30,
+  set: 0x31,
+} as const;
+const contextPrimitive = (tagNumber: number): number => 0x80 | tagNumber;
+const contextConstructed = (tagNumber: number): number => 0xa0 | tagNumber;
+const DNS_NAME_TAG = contextPrimitive(2);
+const KEY_IDENTIFIER_TAG = contextPrimitive(0);
+
+const encodeLength = (length: number): readonly number[] => {
   if (length < 0x80) return [length];
-  const octets: number[] = [];
-  for (let remaining = length; remaining > 0; remaining = Math.floor(remaining / 256)) {
-    octets.unshift(remaining % 256);
+  const lengthOctets: number[] = [];
+  for (let remaining = length; remaining > 0; remaining >>= 8) {
+    lengthOctets.unshift(remaining & 0xff);
   }
-  return [0x80 | octets.length, ...octets];
+  return [0x80 | lengthOctets.length, ...lengthOctets];
+};
+const encodeTlv = (
+  identifier: number,
+  ...contentParts: readonly Uint8Array[]
+): Uint8Array<ArrayBuffer> => {
+  const contentLength = contentParts.reduce((total, part) => total + part.length, 0);
+  const header = [identifier, ...encodeLength(contentLength)];
+  const encoded = new Uint8Array(header.length + contentLength);
+  encoded.set(header);
+  let position = header.length;
+  for (const part of contentParts) {
+    encoded.set(part, position);
+    position += part.length;
+  }
+  return encoded;
+};
+const encodeSequence = (...elements: readonly Uint8Array[]) => encodeTlv(TAG.sequence, ...elements);
+const encodeExplicit = (tagNumber: number, ...elements: readonly Uint8Array[]) =>
+  encodeTlv(contextConstructed(tagNumber), ...elements);
+const encodeText = (identifier: number, text: string) =>
+  encodeTlv(identifier, utf8Encoder.encode(text));
+const encodeOctetString = (content: Uint8Array) => encodeTlv(TAG.octetString, content);
+/** A BIT STRING's content opens with how many of its last bits are unused. */
+const encodeBitString = (unusedBits: number, bits: Uint8Array) =>
+  encodeTlv(TAG.bitString, Uint8Array.of(unusedBits), bits);
+const DER_TRUE = encodeTlv(TAG.boolean, Uint8Array.of(0xff));
+
+/** Base 128, high bit set on every octet but the last. */
+const encodeOidArc = (arc: number): readonly number[] => {
+  const octets = [arc & 0x7f];
+  for (let remaining = Math.floor(arc / 128); remaining > 0; ) {
+    octets.unshift((remaining & 0x7f) | 0x80);
+    remaining = Math.floor(remaining / 128);
+  }
+  return octets;
+};
+const encodeOid = (dotted: string) => {
+  const [firstArc = 0, secondArc = 0, ...laterArcs] = dotted.split('.').map(Number);
+  return encodeTlv(
+    TAG.oid,
+    Uint8Array.from([firstArc * 40 + secondArc, ...laterArcs.flatMap(encodeOidArc)]),
+  );
 };
 
-const tlv = (tag: number, ...content: readonly Uint8Array[]): Uint8Array => {
-  const body = content.flatMap(part => [...part]);
-  return Uint8Array.from([tag, ...encodeLength(body.length), ...body]);
+/** Big-endian magnitude to a minimal INTEGER: no needless zeros, one kept where the sign needs it. */
+const encodeUnsignedInteger = (magnitude: Uint8Array) => {
+  const firstSignificant = magnitude.findIndex(octet => octet !== 0);
+  const significant =
+    firstSignificant === -1 ? Uint8Array.of(0) : magnitude.subarray(firstSignificant);
+  const isSignBitSet = ((significant[0] ?? 0) & 0x80) !== 0;
+  return isSignBitSet
+    ? encodeTlv(TAG.integer, Uint8Array.of(0), significant)
+    : encodeTlv(TAG.integer, significant);
 };
 
-const sequence = (...content: readonly Uint8Array[]): Uint8Array => tlv(0x30, ...content);
-const set = (...content: readonly Uint8Array[]): Uint8Array => tlv(0x31, ...content);
-const explicit = (tagNumber: number, ...content: readonly Uint8Array[]): Uint8Array =>
-  tlv(0xa0 | tagNumber, ...content);
-const ascii = (tag: number, text: string): Uint8Array =>
-  tlv(tag, Uint8Array.from([...text].map(character => character.charCodeAt(0))));
-const octetString = (bytes: Uint8Array): Uint8Array => tlv(0x04, bytes);
-const bitString = (bytes: Uint8Array): Uint8Array => tlv(0x03, Uint8Array.from([0, ...bytes]));
-const asBoolean = (value: boolean): Uint8Array => tlv(0x01, Uint8Array.of(value ? 0xff : 0x00));
-
-const oid = (dotted: string): Uint8Array => {
-  const [first = 0, second = 0, ...rest] = dotted.split('.').map(Number);
-  const base128 = (value: number): number[] => {
-    const digits = [value % 128];
-    for (let n = Math.floor(value / 128); n > 0; n = Math.floor(n / 128)) {
-      digits.unshift((n % 128) | 0x80);
-    }
-    return digits;
-  };
-  return tlv(0x06, Uint8Array.from([first * 40 + second, ...rest.flatMap(base128)]));
+const encodeUtcTime = (instant: Temporal.Instant) => {
+  const { year, month, day, hour, minute, second } = instant.toZonedDateTimeISO('UTC');
+  const digits = [year % 100, month, day, hour, minute, second]
+    .map(field => String(field).padStart(2, '0'))
+    .join('');
+  return encodeText(TAG.utcTime, `${digits}Z`);
 };
 
-/** Minimal two's complement. */
-const integer = (bytes: Uint8Array): Uint8Array => {
-  const firstMeaningful = bytes.findIndex(byte => byte !== 0);
-  const trimmed = firstMeaningful === -1 ? Uint8Array.of(0) : bytes.subarray(firstMeaningful);
-  const isNegativeLooking = ((trimmed[0] ?? 0) & 0x80) !== 0;
-  return tlv(0x02, isNegativeLooking ? Uint8Array.from([0, ...trimmed]) : trimmed);
-};
+const encodeExtension = (oid: string, value: Uint8Array, isCritical = false) =>
+  encodeSequence(encodeOid(oid), ...(isCritical ? [DER_TRUE] : []), encodeOctetString(value));
 
-const ECDSA_WITH_SHA256 = sequence(oid('1.2.840.10045.4.3.2'));
-const COMMON_NAME = '2.5.4.3';
+const ECDSA_SHA256 = encodeSequence(encodeOid('1.2.840.10045.4.3.2'));
+const SUBJECT_KEY_IDENTIFIER = '2.5.29.14';
+const KEY_USAGE = '2.5.29.15';
+const SUBJECT_ALT_NAME = '2.5.29.17';
+const BASIC_CONSTRAINTS = '2.5.29.19';
+const NAME_CONSTRAINTS = '2.5.29.30';
+const AUTHORITY_KEY_IDENTIFIER = '2.5.29.35';
+const EXTENDED_KEY_USAGE = '2.5.29.37';
+/** KeyUsage bit 5, `keyCertSign`. */
+const KEY_CERT_SIGN = Uint8Array.of(0x04);
+/** Version counts from zero. */
+const X509_V3 = Uint8Array.of(2);
+
 export const SERVER_AUTH = '1.3.6.1.5.5.7.3.1';
-
-const distinguishedName = (commonName: string): Uint8Array =>
-  sequence(set(sequence(oid(COMMON_NAME), ascii(0x13, commonName))));
-
-/** RFC 5280 UTCTime. */
-const utcTime = (when: Temporal.Instant): Uint8Array => {
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  const utc = when.toZonedDateTimeISO('UTC');
-  const text =
-    pad(utc.year % 100) +
-    pad(utc.month) +
-    pad(utc.day) +
-    pad(utc.hour) +
-    pad(utc.minute) +
-    pad(utc.second) +
-    'Z';
-  return ascii(0x17, text);
-};
-
-const extension = (extnOid: string, value: Uint8Array, isCritical = false): Uint8Array =>
-  sequence(oid(extnOid), ...(isCritical ? [asBoolean(true)] : []), octetString(value));
-
-/** WebCrypto's fixed-width `r || s` to the DER `SEQUENCE { r, s }` a certificate carries. */
-const derFromP1363 = (signature: Uint8Array): Uint8Array => {
-  const half = signature.length / 2;
-  return sequence(integer(signature.subarray(0, half)), integer(signature.subarray(half)));
-};
-
-const nonShared = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
-
-const keyIdentifierOf = async (spki: Uint8Array): Promise<Uint8Array> =>
-  new Uint8Array(await crypto.subtle.digest('SHA-256', nonShared(spki))).subarray(0, 20);
+const ONE_YEAR: Temporal.DurationLike = { hours: 365 * 24 };
 
 export type IssuedCertificate = {
   readonly der: Uint8Array;
-  /** Both halves, so a caller can reissue over the same key. */
   readonly keyPair: CryptoKeyPair;
   readonly subjectKeyIdentifier: Uint8Array;
   readonly subjectDer: Uint8Array;
 };
-
 export type IssueOptions = {
   readonly commonName: string;
-  /** Omitted means self-signed. */
   readonly issuer?: IssuedCertificate;
   readonly isCa?: boolean;
   readonly pathLength?: number;
   readonly notBefore?: Temporal.Instant;
   readonly notAfter?: Temporal.Instant;
   readonly dnsNames?: readonly string[];
-  /** OIDs. */
   readonly extendedKeyUsages?: readonly string[];
   readonly permittedDnsNames?: readonly string[];
   readonly excludedDnsNames?: readonly string[];
-  /** For a bad signature. */
   readonly signWith?: CryptoKey;
-  /** A reissue over an existing key, which is what a renewal is and what an SPKI pin must stay silent through. */
   readonly keyPair?: CryptoKeyPair;
 };
-
-const YEAR: Temporal.DurationLike = { hours: 365 * 24 };
-
-// The defaults read `Date.now()`, not `Temporal.Now`: a Worker's `Temporal.Now` reads the epoch inside a Durable Object.
 
 export const issueCertificate = async ({
   commonName,
   issuer,
   isCa = false,
   pathLength,
-  notBefore = Temporal.Instant.fromEpochMilliseconds(Date.now()).subtract(YEAR),
-  notAfter = Temporal.Instant.fromEpochMilliseconds(Date.now()).add(YEAR),
+  notBefore = Temporal.Instant.fromEpochMilliseconds(Date.now()).subtract(ONE_YEAR),
+  notAfter = Temporal.Instant.fromEpochMilliseconds(Date.now()).add(ONE_YEAR),
   dnsNames = [],
   extendedKeyUsages = [],
   permittedDnsNames,
   excludedDnsNames,
   signWith,
-  keyPair,
+  keyPair: existingKeyPair,
 }: IssueOptions): Promise<IssuedCertificate> => {
-  const pair =
-    keyPair ??
+  const keyPair =
+    existingKeyPair ??
     (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
       'sign',
       'verify',
     ]));
-  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
-  const subjectKeyIdentifier = await keyIdentifierOf(spki);
-  const subjectDer = distinguishedName(commonName);
-  const issuerDer = issuer === undefined ? subjectDer : issuer.subjectDer;
+  const subjectPublicKeyInfoDer = new Uint8Array(
+    await crypto.subtle.exportKey('spki', keyPair.publicKey),
+  );
+  const subjectKeyIdentifier = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', subjectPublicKeyInfoDer),
+  ).subarray(0, 20);
+  const subjectDer = encodeSequence(
+    encodeTlv(
+      TAG.set,
+      encodeSequence(encodeOid('2.5.4.3'), encodeText(TAG.printableString, commonName)),
+    ),
+  );
 
-  const generalNames = (names: readonly string[]): Uint8Array =>
-    sequence(...names.map(name => ascii(0x82, name)));
-  const subtrees = (tagNumber: number, names: readonly string[]): Uint8Array =>
-    explicit(tagNumber, ...names.map(name => sequence(ascii(0x82, name))));
-
+  const encodeDnsSubtrees = (tagNumber: number, dnsConstraints: readonly string[]) =>
+    encodeExplicit(
+      tagNumber,
+      ...dnsConstraints.map(constraint => encodeSequence(encodeText(DNS_NAME_TAG, constraint))),
+    );
   const extensions = [
     ...(isCa
       ? [
-          extension(
-            '2.5.29.19',
-            sequence(
-              asBoolean(true),
-              ...(pathLength === undefined ? [] : [integer(Uint8Array.of(pathLength))]),
+          encodeExtension(
+            BASIC_CONSTRAINTS,
+            encodeSequence(
+              DER_TRUE,
+              ...(pathLength === undefined
+                ? []
+                : [encodeUnsignedInteger(Uint8Array.of(pathLength))]),
             ),
             true,
           ),
-          // keyCertSign is bit 5.
-          extension('2.5.29.15', tlv(0x03, Uint8Array.of(1, 0x04)), true),
+          encodeExtension(KEY_USAGE, encodeBitString(1, KEY_CERT_SIGN), true),
         ]
       : []),
-    extension('2.5.29.14', octetString(subjectKeyIdentifier)),
-    ...(issuer === undefined
-      ? []
-      : [extension('2.5.29.35', sequence(tlv(0x80, issuer.subjectKeyIdentifier)))]),
-    ...(dnsNames.length === 0 ? [] : [extension('2.5.29.17', generalNames(dnsNames))]),
-    ...(extendedKeyUsages.length === 0
-      ? []
-      : [extension('2.5.29.37', sequence(...extendedKeyUsages.map(oid)))]),
-    ...(permittedDnsNames === undefined && excludedDnsNames === undefined
-      ? []
-      : [
-          extension(
-            '2.5.29.30',
-            sequence(
-              ...(permittedDnsNames === undefined ? [] : [subtrees(0, permittedDnsNames)]),
-              ...(excludedDnsNames === undefined ? [] : [subtrees(1, excludedDnsNames)]),
+    encodeExtension(SUBJECT_KEY_IDENTIFIER, encodeOctetString(subjectKeyIdentifier)),
+    ...(issuer
+      ? [
+          encodeExtension(
+            AUTHORITY_KEY_IDENTIFIER,
+            encodeSequence(encodeTlv(KEY_IDENTIFIER_TAG, issuer.subjectKeyIdentifier)),
+          ),
+        ]
+      : []),
+    ...(dnsNames.length > 0
+      ? [
+          encodeExtension(
+            SUBJECT_ALT_NAME,
+            encodeSequence(...dnsNames.map(dnsName => encodeText(DNS_NAME_TAG, dnsName))),
+          ),
+        ]
+      : []),
+    ...(extendedKeyUsages.length > 0
+      ? [
+          encodeExtension(
+            EXTENDED_KEY_USAGE,
+            encodeSequence(...extendedKeyUsages.map(purpose => encodeOid(purpose))),
+          ),
+        ]
+      : []),
+    ...(permittedDnsNames !== undefined || excludedDnsNames !== undefined
+      ? [
+          encodeExtension(
+            NAME_CONSTRAINTS,
+            encodeSequence(
+              ...(permittedDnsNames !== undefined ? [encodeDnsSubtrees(0, permittedDnsNames)] : []),
+              ...(excludedDnsNames !== undefined ? [encodeDnsSubtrees(1, excludedDnsNames)] : []),
             ),
             true,
           ),
-        ]),
+        ]
+      : []),
   ];
 
-  const serial = crypto.getRandomValues(new Uint8Array(16));
-  serial[0] = (serial[0] ?? 1) & 0x7f || 1;
-  const tbsCertificate = sequence(
-    explicit(0, tlv(0x02, Uint8Array.of(2))),
-    integer(serial),
-    ECDSA_WITH_SHA256,
-    issuerDer,
-    sequence(utcTime(notBefore), utcTime(notAfter)),
+  const serialNumber = crypto.getRandomValues(new Uint8Array(16));
+  // Positive, and never opening with a zero octet.
+  serialNumber[0] = (serialNumber[0] ?? 1) & 0x7f || 1;
+  const tbsCertificateDer = encodeSequence(
+    encodeExplicit(0, encodeUnsignedInteger(X509_V3)),
+    encodeUnsignedInteger(serialNumber),
+    ECDSA_SHA256,
+    issuer?.subjectDer ?? subjectDer,
+    encodeSequence(encodeUtcTime(notBefore), encodeUtcTime(notAfter)),
     subjectDer,
-    spki,
-    explicit(3, sequence(...extensions)),
+    subjectPublicKeyInfoDer,
+    encodeExplicit(3, encodeSequence(...extensions)),
   );
 
-  const signingKey = signWith ?? issuer?.keyPair.privateKey ?? pair.privateKey;
+  // WebCrypto signs to a fixed-width `r || s`; a certificate carries the two as DER.
   const signature = new Uint8Array(
     await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
-      signingKey,
-      nonShared(tbsCertificate),
+      signWith ?? issuer?.keyPair.privateKey ?? keyPair.privateKey,
+      tbsCertificateDer,
     ),
   );
-  const der = sequence(tbsCertificate, ECDSA_WITH_SHA256, bitString(derFromP1363(signature)));
-
+  const scalarLength = signature.length / 2;
+  const signatureDer = encodeSequence(
+    encodeUnsignedInteger(signature.subarray(0, scalarLength)),
+    encodeUnsignedInteger(signature.subarray(scalarLength)),
+  );
+  const der = encodeSequence(tbsCertificateDer, ECDSA_SHA256, encodeBitString(0, signatureDer));
+  // A certificate the decoder refuses is a bug here, so it fails where it was made.
   decodeCertificate(der);
-  return { der, keyPair: pair, subjectKeyIdentifier, subjectDer };
+  return { der, keyPair, subjectKeyIdentifier, subjectDer };
 };

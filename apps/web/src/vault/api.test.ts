@@ -1,4 +1,4 @@
-import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { describe, expect, it, vi } from 'vitest';
 import { createPairingApiClient, createVaultApiClient } from './api';
 

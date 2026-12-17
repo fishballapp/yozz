@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { ACCOUNT_HEADER, WEBAUTHN_TIMEOUT_MS } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER, WEBAUTHN_TIMEOUT_MS } from '@yozz.app/vault-contract/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { applyMigrations } from './apply-migrations.ts';

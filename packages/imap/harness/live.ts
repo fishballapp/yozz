@@ -2,8 +2,11 @@ import { connect, type Socket } from 'node:net';
 import { type ByteDuplex, startTls, type TlsConnection, type TlsFailure } from '@yozz.app/tls';
 import { endGracefully, HOSTS, IMAP_PORT, socketTransport } from '@yozz.app/tls/harness';
 import { compileAnchors, ROOT_BUNDLE, YOZZ_VALIDATOR } from '@yozz.app/x509';
-import { createImapClient, type ImapMessageSummary } from '../src/client.ts';
-import type { UidSearchCriterion } from '../src/commands.ts';
+import {
+  createImapClient,
+  type ImapMessageSummary,
+  type UidSearchCriterion,
+} from '../src/index.ts';
 
 const describeFailure = (failure: TlsFailure): string => {
   switch (failure.kind) {

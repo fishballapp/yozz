@@ -1,6 +1,7 @@
 /** Test-only: injects RFC 8448's published ClientHellos and private keys. Not exported from index.ts. */
 
 import { type HandshakeResult, runHandshake, type StartTlsOptions } from './handshake.ts';
+import type { AeadObserver } from './record.ts';
 
 export type ReplayHooks = {
   /** Published ClientHello message bytes, 1 or 2 long (CH2 after HRR). */
@@ -9,6 +10,11 @@ export type ReplayHooks = {
   readonly clientEphemeralPrivateKeys: readonly Uint8Array[];
 };
 
-export const startTlsForReplay = (
-  options: StartTlsOptions & { readonly replay: ReplayHooks },
-): Promise<HandshakeResult> => runHandshake(options, options.replay);
+export const startTlsForReplay = ({
+  replay,
+  onAeadRecord,
+  ...options
+}: StartTlsOptions & {
+  readonly replay: ReplayHooks;
+  readonly onAeadRecord?: AeadObserver;
+}): Promise<HandshakeResult> => runHandshake(options, { replay, onAeadRecord });

@@ -1,338 +1,347 @@
+import { PAIRING_REDEEM_TTL_MS, PAIRING_TTL_MS } from '@yozz.app/vault-contract/constants';
 import {
   ApprovePairingRequestSchema,
-  ApproverPairingStatusResponseSchema,
+  type ApproverPairingStatusResponse,
   ClaimPairingRequestSchema,
-  ClaimPairingResponseSchema,
   CreateFromNewDevicePairingRequestSchema,
-  CreateFromNewDevicePairingResponseSchema,
-  CreateFromUnlockedPairingResponseSchema,
-  PAIRING_REDEEM_TTL_MS,
-  PAIRING_TTL_MS,
+  type PairingDirection,
   PairingIdBodySchema,
   PollPairingRequestSchema,
-  PollPairingResponseSchema,
-} from '@yozz.app/vault-contract';
-import * as Clock from 'effect/Clock';
-import * as Effect from 'effect/Effect';
+} from '@yozz.app/vault-contract/pairing';
 import * as HttpRouter from 'effect/http/HttpRouter';
-import * as HttpServerRequest from 'effect/http/HttpServerRequest';
-import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { hashToken, isTokenOf, randomToken256 } from '../cli-token.ts';
 import {
   activeSessionExists,
-  approvePairing,
-  cancelPairing,
-  claimFromUnlockedPairing,
-  createFromNewDevicePairing,
-  createFromUnlockedPairing,
-  findPairingForPoll,
-  getPairingForApprover,
-  rejectPairing,
+  hasActiveSession,
+  PAIRING_GONE_MESSAGE,
 } from '../db/device-pairing.ts';
+import { isoUtc, sql } from '../db/sql.ts';
 import {
-  ApiHttpError,
-  dieOnReject,
+  endpoint,
+  type HandlerResult,
+  type RouteContext,
   readJsonBody,
+  rejectRequest,
+  webHeaders,
+} from '../http.ts';
+import {
+  type AuthSession,
+  requireFreshSession,
   requireNamedSession,
   requireOrigin,
-  requirePairingApproveFreshSession,
-  requirePairingCreateFreshSession,
+  SESSION_ENDED_MESSAGE,
   sessionCreatedAtMs,
-  WorkerEnv,
-} from '../http.ts';
-import { clientIpKey } from '../rate-limit.ts';
+} from '../http-auth.ts';
+import { clientIpKey, requireRateLimit } from '../rate-limit.ts';
 
-const isoUtc = (epochMs: number): string =>
-  Temporal.Instant.fromEpochMilliseconds(epochMs).toString({ fractionalSecondDigits: 3 });
+/*
+ * Two directions link a new device: `from-unlocked`, where the unlocked browser shows the code and
+ * the new device claims it, and `from-new-device`, where the new device shows it. Every route is a
+ * POST with the pairing id in the body, so it stays out of URLs.
+ */
 
-const pairingGone = new ApiHttpError({
-  status: 404,
-  code: 'NOT_FOUND',
-  message: 'Pairing not found or expired',
+/** On approve: 5 minutes left for the new device to save a passkey, which needs a fresh session. */
+const APPROVE_FRESH_FOR_SECONDS = 300;
+/** On create: the 3-minute slot and the 1-minute redeem as well, so it cannot age out mid-flow. */
+const CREATE_FRESH_FOR_SECONDS =
+  (PAIRING_TTL_MS + PAIRING_REDEEM_TTL_MS) / 1000 + APPROVE_FRESH_FOR_SECONDS;
+
+type PairingStatus = 'awaiting_peer' | 'claimed' | 'approved' | 'rejected';
+type ApproverPairingRow = {
+  direction: PairingDirection;
+  status: PairingStatus;
+  userId: string | null;
+  approverSessionId: string | null;
+  devicePublicKey: string | null;
+  expiresAt: number;
+  redeemExpiresAt: number | null;
+};
+type PolledPairingRow = {
+  status: PairingStatus;
+  pollTokenHash: string | null;
+  expiresAt: number;
+  redeemExpiresAt: number | null;
+};
+
+/** The device's own clock may be wrong, so it counts down from `expiresInMs`. */
+const expiryOf = (expiresAt: number, now: number) => ({
+  expiresAt,
+  expiresInMs: Math.max(0, expiresAt - now),
 });
 
-/** Spends one of `binding`'s requests for `key`, refusing the request once they are spent. */
-const requireRateLimit = Effect.fn(function* (binding: RateLimit, key: string) {
-  const { success } = yield* dieOnReject(() => binding.limit({ key }));
-  if (!success) {
-    return yield* new ApiHttpError({
-      status: 429,
-      code: 'RATE_LIMITED',
-      message: 'Rate limit exceeded',
-    });
+/** An approved pairing lives until its redeem window closes, any other until its slot does. */
+const deadlineOf = ({
+  status,
+  expiresAt,
+  redeemExpiresAt,
+}: Pick<PolledPairingRow, 'status' | 'expiresAt' | 'redeemExpiresAt'>) =>
+  status === 'approved' ? redeemExpiresAt : expiresAt;
+
+/** Expired slots go a bounded few at a time, whenever a new one is made. */
+const deleteExpiredPairings = (now: number) => sql`
+  DELETE FROM device_pairing
+  WHERE id IN (SELECT id FROM device_pairing WHERE cleanup_at <= ${now} LIMIT 50)`;
+
+/** The slots a session may settle: its own, or one a new device opened that nobody has taken. */
+const isSettleableBy = ({ userId, sessionId }: Record<'userId' | 'sessionId', string>) =>
+  sql`(
+    (direction = 'from-new-device' AND user_id IS NULL)
+    OR (direction = 'from-unlocked' AND user_id = ${userId} AND approver_session_id = ${sessionId})
+  )`;
+
+/** What a session may see of a slot; `null` where it is gone, or not this session's to see. */
+const approverStatusOf = (
+  pairing: ApproverPairingRow,
+  { userId, sessionId, now }: { userId: string; sessionId: string; now: number },
+): ApproverPairingStatusResponse | null => {
+  const { direction, status, devicePublicKey, expiresAt } = pairing;
+  const deadline = deadlineOf(pairing);
+  if (deadline === null || deadline <= now) return null;
+  const expiry = { expiresAt, expiresInMs: deadline - now };
+  const isOwn = pairing.userId === userId && pairing.approverSessionId === sessionId;
+
+  if (status === 'claimed') {
+    const isVisible = direction === 'from-unlocked' ? isOwn : pairing.userId === null;
+    return isVisible && devicePublicKey ? { status, direction, devicePublicKey, ...expiry } : null;
   }
-});
+  if (!isOwn) return null;
+  if (status === 'approved') return { status, direction, ...expiry };
+  return direction === 'from-unlocked' ? { status, direction, ...expiry } : null;
+};
 
-/** The connecting client's rate-limit bucket (`rate-limit.ts`). */
-const clientIp = Effect.map(HttpServerRequest.HttpServerRequest, ({ headers }) =>
-  clientIpKey(new Headers(headers)),
-);
+/** A route for an unlocked browser: the app's own origin, then a session for the named account. */
+const approverEndpoint = (
+  path: HttpRouter.PathInput,
+  handler: (context: RouteContext, authSession: AuthSession) => Promise<HandlerResult>,
+  { freshForSeconds }: { freshForSeconds?: number } = {},
+) =>
+  endpoint('POST', path, async context => {
+    requireOrigin(context);
+    const authSession = await requireNamedSession(context);
+    if (freshForSeconds !== undefined) {
+      requireFreshSession(context, authSession.session, freshForSeconds);
+    }
+    return handler(context, authSession);
+  });
 
-/** Every approver route: the app's own origin, then a session for the named account. */
-const requireApprover = Effect.gen(function* () {
-  yield* requireOrigin;
-  return yield* requireNamedSession;
-});
+/** A route for a device with no session yet: the app's own origin, then a budget per client IP. */
+const newDeviceEndpoint = (
+  path: HttpRouter.PathInput,
+  budget: { binding: 'PAIRING_RATE_LIMIT' | 'PAIRING_POLL_RATE_LIMIT'; keyPrefix: string },
+  handler: (context: RouteContext) => Promise<HandlerResult>,
+) =>
+  endpoint('POST', path, async context => {
+    requireOrigin(context);
+    await requireRateLimit(
+      context.env[budget.binding],
+      `${budget.keyPrefix}:${clientIpKey(webHeaders(context.request))}`,
+    );
+    return handler(context);
+  });
 
-/** Authenticated approver routes under `/api/v1/vault/pairings`. */
-export const ApproverPairingsRoutes = HttpRouter.addAll([
-  /** Direction A create: starts an `awaiting_peer` slot bound to this user and session. */
-  HttpRouter.route(
-    'POST',
+/** Shared with redeeming, in `device-pairing-plugin.ts`. */
+const PAIRING_BUDGET = { binding: 'PAIRING_RATE_LIMIT', keyPrefix: 'ip' } as const;
+const POLL_BUDGET = { binding: 'PAIRING_POLL_RATE_LIMIT', keyPrefix: 'poll' } as const;
+
+export const ApproverPairingRoutes = HttpRouter.addAll([
+  /** Opens a `from-unlocked` slot bound to this user and session. */
+  approverEndpoint(
     '/api/v1/vault/pairings',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireApprover;
-      yield* requirePairingCreateFreshSession(session);
-      const userId = user.id;
-      const sessionId = session.id;
-
-      const env = yield* WorkerEnv;
-      yield* requireRateLimit(env.PAIRING_RATE_LIMIT, `user:${userId}`);
-
-      const now = yield* Clock.currentTimeMillis;
+    async ({ env, database, now }, { user, session }) => {
+      await requireRateLimit(env.PAIRING_RATE_LIMIT, `user:${user.id}`);
+      const activeSession = { sessionId: session.id, userId: user.id, now };
       const pairingId = randomToken256();
       const expiresAt = now + PAIRING_TTL_MS;
-      const nowIso = isoUtc(now);
-      const isCreated = yield* dieOnReject(() =>
-        createFromUnlockedPairing(env.DB, {
-          id: pairingId,
-          userId,
-          sessionId,
-          now,
-          nowIso,
-          expiresAt,
-        }),
-      );
-      if (isCreated) {
-        return HttpServerResponse.jsonUnsafe(
-          CreateFromUnlockedPairingResponseSchema.parse({
-            pairingId,
-            expiresAt,
-            expiresInMs: Math.max(0, expiresAt - now),
-          }),
-        );
-      }
+      const [, inserted] = await database.batch([
+        deleteExpiredPairings(now),
+        sql`
+          INSERT INTO device_pairing
+            (id, direction, status, user_id, approver_session_id, created_at, expires_at, cleanup_at)
+          SELECT ${pairingId}, 'from-unlocked', 'awaiting_peer', ${user.id}, ${session.id}, ${now},
+            ${expiresAt}, ${expiresAt}
+          WHERE ${activeSessionExists(activeSession)}
+            AND EXISTS (SELECT 1 FROM vault_account WHERE user_id = ${user.id})`,
+      ]);
+      if (inserted?.meta.changes === 1) return { pairingId, ...expiryOf(expiresAt, now) };
 
-      if (!(yield* dieOnReject(() => activeSessionExists(env.DB, { sessionId, userId, nowIso })))) {
-        return yield* new ApiHttpError({
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'This session ended while the change was being made',
-        });
+      if (!(await hasActiveSession(database, activeSession))) {
+        rejectRequest(401, SESSION_ENDED_MESSAGE);
       }
-      return yield* new ApiHttpError({
-        status: 409,
-        code: 'CONFLICT',
-        message: 'This account has no vault to open',
-      });
-    }),
+      rejectRequest(409, 'This account has no vault to open');
+    },
+    { freshForSeconds: CREATE_FRESH_FOR_SECONDS },
   ),
-  /** Checks status for own Direction A slot or liveness for a Direction B slot; pairingId stays out of URLs. */
-  HttpRouter.route(
-    'POST',
+
+  approverEndpoint(
     '/api/v1/vault/pairings/status',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireApprover;
-      const { pairingId } = yield* readJsonBody(PairingIdBodySchema, 'pairing status request');
-
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      const status = yield* dieOnReject(() =>
-        getPairingForApprover(env.DB, {
-          id: pairingId,
-          userId: user.id,
-          sessionId: session.id,
-          now,
-        }),
+    async ({ request, database, now }, { user, session }) => {
+      const { pairingId } = await readJsonBody(
+        request,
+        PairingIdBodySchema,
+        'pairing status request',
       );
-      if (status === null) return yield* pairingGone;
-      return HttpServerResponse.jsonUnsafe(ApproverPairingStatusResponseSchema.parse(status));
-    }),
+      const pairing = await database.one<ApproverPairingRow>`
+        SELECT direction, status, user_id AS userId, approver_session_id AS approverSessionId,
+          device_public_key AS devicePublicKey, expires_at AS expiresAt,
+          redeem_expires_at AS redeemExpiresAt
+        FROM device_pairing WHERE id = ${pairingId}`;
+      const status =
+        pairing && approverStatusOf(pairing, { userId: user.id, sessionId: session.id, now });
+      if (!status) rejectRequest(404, PAIRING_GONE_MESSAGE);
+      return status;
+    },
   ),
-  /** Approves a claimed Direction A or Direction B slot with the DEK rewrapped to the new device's key. */
-  HttpRouter.route(
-    'POST',
+
+  /**
+   * Hands over the DEK rewrapped to the new device's key, while the approver's session is live and
+   * the vault is still the generation it unlocked. `updated_at` is captured in the same statement,
+   * so redemption guards on the exact vault that was approved.
+   */
+  approverEndpoint(
     '/api/v1/vault/pairings/approve',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireApprover;
-      yield* requirePairingApproveFreshSession(session);
-      const body = yield* readJsonBody(ApprovePairingRequestSchema, 'pairing approval');
+    async ({ request, database, now }, { user, session }) => {
+      const {
+        pairingId,
+        devicePublicKey,
+        ephemeralPublicKey,
+        wrappedDek,
+        vaultMode,
+        vaultCreatedAt,
+        vaultUnlockVersion,
+      } = await readJsonBody(request, ApprovePairingRequestSchema, 'pairing approval');
+      const approver = { sessionId: session.id, userId: user.id };
+      const redeemExpiresAt = now + PAIRING_REDEEM_TTL_MS;
+      const isApprovedVault = sql`user_id = ${user.id} AND unlock_mode = ${vaultMode}
+        AND created_at = ${vaultCreatedAt} AND unlock_version = ${vaultUnlockVersion}`;
+      const approvedCount = await database.run`
+        UPDATE device_pairing SET
+          status = 'approved',
+          user_id = ${user.id},
+          approver_session_id = ${session.id},
+          approver_session_created_at = ${isoUtc(sessionCreatedAtMs(session))},
+          expected_vault_mode = ${vaultMode},
+          expected_vault_created_at = ${vaultCreatedAt},
+          expected_vault_updated_at = (
+            SELECT updated_at FROM vault_account WHERE ${isApprovedVault}
+          ),
+          expected_vault_unlock_version = ${vaultUnlockVersion},
+          ephemeral_public_key = ${ephemeralPublicKey},
+          wrapped_dek = ${wrappedDek},
+          redeem_expires_at = ${redeemExpiresAt},
+          cleanup_at = ${redeemExpiresAt}
+        WHERE id = ${pairingId} AND status = 'claimed' AND device_public_key = ${devicePublicKey}
+          AND expires_at > ${now}
+          AND ${isSettleableBy(approver)}
+          AND ${activeSessionExists({ ...approver, now })}
+          AND EXISTS (SELECT 1 FROM vault_account WHERE ${isApprovedVault})`;
+      if (approvedCount === 1) return;
 
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      const outcome = yield* dieOnReject(() =>
-        approvePairing(env.DB, {
-          id: body.pairingId,
-          userId: user.id,
-          sessionId: session.id,
-          approverSessionCreatedAt: isoUtc(sessionCreatedAtMs(session)),
-          devicePublicKey: body.devicePublicKey,
-          ephemeralPublicKey: body.ephemeralPublicKey,
-          wrappedDek: body.wrappedDek,
-          vaultMode: body.vaultMode,
-          vaultCreatedAt: body.vaultCreatedAt,
-          vaultUnlockVersion: body.vaultUnlockVersion,
-          now,
-          nowIso: isoUtc(now),
-          redeemExpiresAt: now + PAIRING_REDEEM_TTL_MS,
-        }),
-      );
-      if (outcome === 'approved') return HttpServerResponse.jsonUnsafe({ ok: true });
-      if (outcome === 'session_gone') {
-        return yield* new ApiHttpError({
-          status: 401,
-          code: 'UNAUTHORIZED',
-          message: 'This session ended while the change was being made',
-        });
+      if (!(await hasActiveSession(database, { ...approver, now }))) {
+        rejectRequest(401, SESSION_ENDED_MESSAGE);
       }
-      if (outcome === 'vault_changed') {
-        return yield* new ApiHttpError({
-          status: 409,
-          code: 'CONFLICT',
-          message: 'Your vault changed since this page opened; reload and try again',
-        });
+      if (!(await database.has`SELECT 1 FROM vault_account WHERE ${isApprovedVault}`)) {
+        rejectRequest(409, 'Your vault changed since this page opened; reload and try again');
       }
-      return yield* pairingGone;
-    }),
+      rejectRequest(404, PAIRING_GONE_MESSAGE);
+    },
+    { freshForSeconds: APPROVE_FRESH_FOR_SECONDS },
   ),
-  /** Denies a claimed Direction A (own session) or Direction B (anonymous) pairing slot. */
-  HttpRouter.route(
-    'POST',
+
+  approverEndpoint(
     '/api/v1/vault/pairings/reject',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireApprover;
-      const { pairingId } = yield* readJsonBody(PairingIdBodySchema, 'pairing rejection');
-
-      const env = yield* WorkerEnv;
-      const now = yield* Clock.currentTimeMillis;
-      const isRejected = yield* dieOnReject(() =>
-        rejectPairing(env.DB, { id: pairingId, userId: user.id, sessionId: session.id, now }),
-      );
-      if (!isRejected) return yield* pairingGone;
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
+    async ({ request, database, now }, { user, session }) => {
+      const { pairingId } = await readJsonBody(request, PairingIdBodySchema, 'pairing rejection');
+      const rejectedCount = await database.run`
+        UPDATE device_pairing SET status = 'rejected'
+        WHERE id = ${pairingId} AND status = 'claimed' AND expires_at > ${now}
+          AND ${isSettleableBy({ userId: user.id, sessionId: session.id })}`;
+      if (rejectedCount !== 1) rejectRequest(404, PAIRING_GONE_MESSAGE);
+    },
   ),
-  /** Cancels the creator's own Direction A slot before settlement. */
-  HttpRouter.route(
-    'POST',
-    '/api/v1/vault/pairings/cancel',
-    Effect.gen(function* () {
-      const { user, session } = yield* requireApprover;
-      const { pairingId } = yield* readJsonBody(PairingIdBodySchema, 'pairing cancellation');
 
-      const env = yield* WorkerEnv;
-      const isCancelled = yield* dieOnReject(() =>
-        cancelPairing(env.DB, { id: pairingId, userId: user.id, sessionId: session.id }),
+  /** The creator withdrawing its own `from-unlocked` slot before it settles. */
+  approverEndpoint(
+    '/api/v1/vault/pairings/cancel',
+    async ({ request, database }, { user, session }) => {
+      const { pairingId } = await readJsonBody(
+        request,
+        PairingIdBodySchema,
+        'pairing cancellation',
       );
-      if (!isCancelled) {
-        return yield* new ApiHttpError({
-          status: 404,
-          code: 'NOT_FOUND',
-          message: 'Pairing not found or already settled',
-        });
-      }
-      return HttpServerResponse.jsonUnsafe({ ok: true });
-    }),
+      const cancelledCount = await database.run`
+        DELETE FROM device_pairing
+        WHERE id = ${pairingId} AND direction = 'from-unlocked' AND user_id = ${user.id}
+          AND approver_session_id = ${session.id} AND status IN ('awaiting_peer', 'claimed')`;
+      if (cancelledCount !== 1) rejectRequest(404, 'Pairing not found or already settled');
+    },
   ),
 ]);
 
-/** Unauthenticated new-device routes under `/api/v1/pairings`; pairingId never appears in URL paths. */
-export const PublicPairingsRoutes = HttpRouter.addAll([
-  /** Direction B create: anonymous slot holding only the new device's public key and poll token hash. */
-  HttpRouter.route(
-    'POST',
-    '/api/v1/pairings',
-    Effect.gen(function* () {
-      yield* requireOrigin;
-      const env = yield* WorkerEnv;
-      yield* requireRateLimit(env.PAIRING_RATE_LIMIT, `ip:${yield* clientIp}`);
-      const { devicePublicKey } = yield* readJsonBody(
-        CreateFromNewDevicePairingRequestSchema,
-        'pairing creation',
-      );
+/** Redeeming an approved pairing sets a session cookie, so it is Better Auth's (`device-pairing-plugin.ts`). */
+export const NewDevicePairingRoutes = HttpRouter.addAll([
+  /** Opens a `from-new-device` slot holding only the device's public key and its token's hash. */
+  newDeviceEndpoint('/api/v1/pairings', PAIRING_BUDGET, async ({ request, database, now }) => {
+    const { devicePublicKey } = await readJsonBody(
+      request,
+      CreateFromNewDevicePairingRequestSchema,
+      'pairing creation',
+    );
+    const pairingId = randomToken256();
+    const pollToken = randomToken256();
+    const pollTokenHash = await hashToken(pollToken);
+    const expiresAt = now + PAIRING_TTL_MS;
+    await database.batch([
+      deleteExpiredPairings(now),
+      sql`
+        INSERT INTO device_pairing
+          (id, direction, status, device_public_key, poll_token_hash, created_at, expires_at, cleanup_at)
+        VALUES (${pairingId}, 'from-new-device', 'claimed', ${devicePublicKey}, ${pollTokenHash},
+          ${now}, ${expiresAt}, ${expiresAt})`,
+    ]);
+    return { pairingId, pollToken, ...expiryOf(expiresAt, now) };
+  }),
 
-      const now = yield* Clock.currentTimeMillis;
-      const pairingId = randomToken256();
-      const pollToken = randomToken256();
-      const expiresAt = now + PAIRING_TTL_MS;
-      const pollTokenHash = yield* dieOnReject(() => hashToken(pollToken));
-      yield* dieOnReject(() =>
-        createFromNewDevicePairing(env.DB, {
-          id: pairingId,
-          devicePublicKey,
-          pollTokenHash,
-          now,
-          expiresAt,
-        }),
-      );
-      return HttpServerResponse.jsonUnsafe(
-        CreateFromNewDevicePairingResponseSchema.parse({
-          pairingId,
-          pollToken,
-          expiresAt,
-          expiresInMs: Math.max(0, expiresAt - now),
-        }),
-      );
-    }),
-  ),
-  /** Direction A claim: atomically binds the new device's public key and returns a poll token once. */
-  HttpRouter.route(
-    'POST',
+  /** Binds the device to a `from-unlocked` slot; one device wins, and gets its poll token once. */
+  newDeviceEndpoint(
     '/api/v1/pairings/claim',
-    Effect.gen(function* () {
-      yield* requireOrigin;
-      const env = yield* WorkerEnv;
-      yield* requireRateLimit(env.PAIRING_RATE_LIMIT, `ip:${yield* clientIp}`);
-      const { pairingId, devicePublicKey } = yield* readJsonBody(
+    PAIRING_BUDGET,
+    async ({ request, database, now }) => {
+      const { pairingId, devicePublicKey } = await readJsonBody(
+        request,
         ClaimPairingRequestSchema,
         'pairing claim',
       );
-
-      const now = yield* Clock.currentTimeMillis;
       const pollToken = randomToken256();
-      const pollTokenHash = yield* dieOnReject(() => hashToken(pollToken));
-      const claimed = yield* dieOnReject(() =>
-        claimFromUnlockedPairing(env.DB, { id: pairingId, devicePublicKey, pollTokenHash, now }),
-      );
-      if (claimed === null) return yield* pairingGone;
-      return HttpServerResponse.jsonUnsafe(
-        ClaimPairingResponseSchema.parse({
-          pollToken,
-          expiresAt: claimed.expiresAt,
-          expiresInMs: Math.max(0, claimed.expiresAt - now),
-        }),
-      );
-    }),
+      const pollTokenHash = await hashToken(pollToken);
+      const expiresAt = await database.value<number>`
+        UPDATE device_pairing SET status = 'claimed', device_public_key = ${devicePublicKey},
+          poll_token_hash = ${pollTokenHash}
+        WHERE id = ${pairingId} AND direction = 'from-unlocked' AND status = 'awaiting_peer'
+          AND expires_at > ${now}
+        RETURNING expires_at`;
+      if (expiresAt === null) rejectRequest(404, PAIRING_GONE_MESSAGE);
+      return { pollToken, ...expiryOf(expiresAt, now) };
+    },
   ),
-  /** New-device status poll, authenticated by the per-claim `pollToken` compared in constant time. */
-  HttpRouter.route(
-    'POST',
-    '/api/v1/pairings/poll',
-    Effect.gen(function* () {
-      yield* requireOrigin;
-      const env = yield* WorkerEnv;
-      yield* requireRateLimit(env.PAIRING_POLL_RATE_LIMIT, `poll:${yield* clientIp}`);
-      const { pairingId, pollToken } = yield* readJsonBody(
-        PollPairingRequestSchema,
-        'pairing poll',
-      );
 
-      const row = yield* dieOnReject(() => findPairingForPoll(env.DB, pairingId));
-      if (row === null || row.status === 'awaiting_peer' || row.poll_token_hash === null) {
-        return yield* pairingGone;
-      }
-      const pollTokenHash = row.poll_token_hash;
-      if (!(yield* dieOnReject(() => isTokenOf(pollToken, pollTokenHash)))) {
-        return yield* pairingGone;
-      }
-
-      const now = yield* Clock.currentTimeMillis;
-      const isExpired =
-        row.status === 'approved'
-          ? row.redeem_expires_at === null || row.redeem_expires_at <= now
-          : row.expires_at <= now;
-      if (isExpired) return yield* pairingGone;
-      return HttpServerResponse.jsonUnsafe(PollPairingResponseSchema.parse({ status: row.status }));
-    }),
-  ),
+  newDeviceEndpoint('/api/v1/pairings/poll', POLL_BUDGET, async ({ request, database, now }) => {
+    const { pairingId, pollToken } = await readJsonBody(
+      request,
+      PollPairingRequestSchema,
+      'pairing poll',
+    );
+    const pairing = await database.one<PolledPairingRow>`
+      SELECT status, poll_token_hash AS pollTokenHash, expires_at AS expiresAt,
+        redeem_expires_at AS redeemExpiresAt
+      FROM device_pairing WHERE id = ${pairingId}`;
+    if (!pairing?.pollTokenHash || pairing.status === 'awaiting_peer') {
+      rejectRequest(404, PAIRING_GONE_MESSAGE);
+    }
+    const deadline = deadlineOf(pairing);
+    if (deadline === null || deadline <= now) rejectRequest(404, PAIRING_GONE_MESSAGE);
+    if (!(await isTokenOf(pollToken, pairing.pollTokenHash))) {
+      rejectRequest(404, PAIRING_GONE_MESSAGE);
+    }
+    return { status: pairing.status };
+  }),
 ]);

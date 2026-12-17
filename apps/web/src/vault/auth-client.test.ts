@@ -1,4 +1,4 @@
-import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** Answers each Better Auth path, recording the account each request named. */

@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { applyMigrations } from './apply-migrations.ts';

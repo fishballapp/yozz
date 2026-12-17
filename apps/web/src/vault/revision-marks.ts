@@ -1,93 +1,75 @@
 import type { RevisionMarks } from '@yozz.app/vault';
-import { DeviceDbError, getIdbFactory, openDeviceDb, runTransaction, STORES } from './device-db';
+import {
+  DeviceDbError,
+  getIdbFactory,
+  getSharedDeviceDb,
+  STORES,
+  withDeviceStore,
+} from './device-db';
 
-type StoredMark = {
-  readonly userId: string;
-  readonly recordId: string;
-  readonly revision: number;
-};
+type StoredMark = { readonly userId: string; readonly recordId: string; readonly revision: number };
 
 export type PersistentRevisionMarks = RevisionMarks & {
-  /** Rejects on a denied or unavailable IndexedDB; the marks are the whole rollback defence. */
   readonly open: () => Promise<void>;
   readonly close: () => void;
 };
 
-/** Every mark this device holds for `userId`. */
-export const forgetRevisionMarks = async (
-  userId: string,
-  idbFactory?: IDBFactory,
-): Promise<void> => {
-  const db = await openDeviceDb(getIdbFactory(idbFactory));
-  try {
-    await runTransaction<void>(db, STORES.marks.name, 'readwrite', (store, done) => {
-      // Arrays sort after strings, so `[userId, []]` closes the range over every `[userId, recordId]`.
+export const forgetRevisionMarks = (userId: string, idbFactory?: IDBFactory) =>
+  withDeviceStore<void>(
+    STORES.marks.name,
+    'readwrite',
+    store => {
       store.delete(IDBKeyRange.bound([userId], [userId, []]));
-      done();
-    });
-  } finally {
-    db.close();
-  }
-};
+    },
+    idbFactory,
+  );
 
 export const createIndexedDbRevisionMarks = (
   userId: string,
   idbFactory?: IDBFactory,
 ): PersistentRevisionMarks => {
   const factory = getIdbFactory(idbFactory);
-  // A lazy handle and a closed flag.
-  let dbPromise: Promise<IDBDatabase> | null = null;
   let isClosed = false;
 
-  const getDb = (): Promise<IDBDatabase> => {
-    if (isClosed) {
-      throw new DeviceDbError('Revision marks database handle is closed');
-    }
-    dbPromise ??= openDeviceDb(factory);
-    return dbPromise;
+  const ensureOpen = () => {
+    if (isClosed) throw new DeviceDbError('Revision marks database handle is closed');
   };
 
-  const highWaterMark = async (recordId: string): Promise<number | undefined> =>
-    runTransaction<number | undefined>(
-      await getDb(),
-      STORES.marks.name,
-      'readonly',
-      (store, done) => {
-        const req = store.get([userId, recordId]);
-        req.onsuccess = () => done((req.result as StoredMark | undefined)?.revision);
-      },
-    );
+  type OnRead<T> = (
+    revision: number | undefined,
+    store: IDBObjectStore,
+    done: (value: T) => void,
+  ) => void;
 
-  const raiseTo = async (recordId: string, revision: number): Promise<void> =>
-    runTransaction<void>(await getDb(), STORES.marks.name, 'readwrite', (store, done) => {
-      // Read-and-max inside one readwrite transaction, which IndexedDB serialises.
-      const req = store.get([userId, recordId]);
-      req.onsuccess = () => {
-        const current = (req.result as StoredMark | undefined)?.revision;
-        if (current === undefined || revision > current) {
-          store.put({ userId, recordId, revision } satisfies StoredMark);
-        }
-        done();
-      };
-    });
+  const read = async <T>(mode: IDBTransactionMode, recordId: string, onRead: OnRead<T>) => {
+    ensureOpen();
+    return withDeviceStore<T>(
+      STORES.marks.name,
+      mode,
+      (store, done) => {
+        const request = store.get([userId, recordId]);
+        request.onsuccess = () =>
+          onRead((request.result as StoredMark | undefined)?.revision, store, done);
+      },
+      factory,
+    );
+  };
 
   return {
     open: async () => {
-      await getDb();
+      ensureOpen();
+      await getSharedDeviceDb(factory);
     },
-    highWaterMark,
-    raiseTo,
+    highWaterMark: recordId =>
+      read<number | undefined>('readonly', recordId, (revision, _store, done) => done(revision)),
+    raiseTo: (recordId, revision) =>
+      read<void>('readwrite', recordId, (currentRevision, store) => {
+        if (currentRevision === undefined || revision > currentRevision) {
+          store.put({ userId, recordId, revision });
+        }
+      }),
     close: () => {
       isClosed = true;
-      const pending = dbPromise;
-      dbPromise = null;
-      void (async () => {
-        try {
-          (await pending)?.close();
-        } catch {
-          // Never opened.
-        }
-      })();
     },
   };
 };

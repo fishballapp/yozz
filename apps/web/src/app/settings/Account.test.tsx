@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   createPairing: vi.fn(),
   getPairingStatus: vi.fn(),
   approveDevicePairing: vi.fn(),
+  rejectPairing: vi.fn(async () => {}),
+  cancelPairing: vi.fn(async () => {}),
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -83,8 +86,8 @@ vi.mock('../../vault/api', () => ({
     forAccount: () => ({
       createPairing: (...args: unknown[]) => mocks.createPairing(...args),
       getPairingStatus: (...args: unknown[]) => mocks.getPairingStatus(...args),
-      rejectPairing: vi.fn(async () => {}),
-      cancelPairing: vi.fn(async () => {}),
+      rejectPairing: () => mocks.rejectPairing(),
+      cancelPairing: () => mocks.cancelPairing(),
     }),
   },
 }));
@@ -415,6 +418,97 @@ describe('Account', () => {
           configurable: true,
         });
       }
+    });
+  });
+
+  describe('a pairing poll still in flight when the pairing is settled here', () => {
+    const PAIRING_ID = `${'A'.repeat(42)}A`;
+    const CLAIMED = {
+      status: 'claimed',
+      direction: 'from-unlocked',
+      devicePublicKey: `${'C'.repeat(42)}A`,
+      expiresInMs: 2_000,
+    };
+    const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const text = () => document.body.textContent ?? '';
+
+    beforeEach(() => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      });
+      vi.setSystemTime(PINNED_NOW);
+      mocks.createPairing.mockResolvedValue({
+        pairingId: PAIRING_ID,
+        expiresInMs: PAIRING_LIFETIME_MS,
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Both answers land before React renders the first: only the order they came in tells them apart. */
+    const answerTogether = (settled: PromiseWithResolvers<void>, answerPoll: () => void) =>
+      act(async () => {
+        settled.resolve();
+        for (let turn = 0; turn < 25; turn += 1) await Promise.resolve();
+        answerPoll();
+      });
+
+    it.each([
+      {
+        answer: 'a claim',
+        answerPoll: (poll: PromiseWithResolvers<unknown>) => poll.resolve(CLAIMED),
+      },
+      {
+        answer: 'a slot that is gone',
+        answerPoll: (poll: PromiseWithResolvers<unknown>) =>
+          poll.reject(new VaultApiError('NOT_FOUND', 'gone', 404)),
+      },
+    ])('leaves Cancel standing over $answer', async ({ answerPoll }) => {
+      const poll = Promise.withResolvers<unknown>();
+      const cancelled = Promise.withResolvers<void>();
+      mocks.getPairingStatus.mockReturnValueOnce(poll.promise);
+      mocks.cancelPairing.mockReturnValueOnce(cancelled.promise);
+      await mount();
+      await click('Link a device');
+      await waitForRender(() => button('Copy link') !== undefined, 'the pairing link');
+      await advance(1_500);
+      expect(mocks.getPairingStatus).toHaveBeenCalledTimes(1);
+
+      await click('Cancel');
+      await answerTogether(cancelled, () => answerPoll(poll));
+      await waitForRender(() => button('Link a device')?.disabled === false, 'the idle section');
+      expect(text()).not.toContain('Approve another browser');
+      expect(text()).not.toContain('This code expired');
+      await advance(5_000);
+      expect(mocks.getPairingStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { label: 'Approve', outcome: 'Approved. The other browser takes it from here.' },
+      { label: 'Deny', outcome: 'Denied. The other browser was not logged in.' },
+    ])('leaves $label standing', async ({ label, outcome }) => {
+      const poll = Promise.withResolvers<unknown>();
+      const settled = Promise.withResolvers<void>();
+      mocks.getPairingStatus.mockResolvedValueOnce(CLAIMED).mockReturnValueOnce(poll.promise);
+      mocks.approveDevicePairing.mockImplementation(async () => {
+        await settled.promise;
+        return { outcome: 'approved' };
+      });
+      mocks.rejectPairing.mockReturnValueOnce(settled.promise);
+      await mount();
+      await click('Link a device');
+      await waitForRender(() => button('Copy link') !== undefined, 'the pairing link');
+      await advance(1_500);
+      await waitForRender(() => button(label)?.disabled === false, 'the approval');
+      // The countdown ends, which asks the server once more.
+      await advance(2_000);
+      expect(mocks.getPairingStatus).toHaveBeenCalledTimes(2);
+
+      await click(label);
+      await answerTogether(settled, () => poll.resolve(CLAIMED));
+      await waitForRender(() => text().includes(outcome), 'the outcome');
+      expect(button('Approve')).toBeUndefined();
     });
   });
 

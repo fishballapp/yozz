@@ -1,10 +1,4 @@
-import type {
-  PathValidationResult,
-  PeerName,
-  TrustAnchorSource,
-  ValidationFailure,
-  Validator,
-} from '@yozz.app/x509';
+import type { PeerName, TrustAnchorSource, ValidatedPath, Validator } from '@yozz.app/x509';
 import {
   type Alert,
   alertForValidationFailure,
@@ -13,118 +7,55 @@ import {
   type TlsFailure,
 } from '../alert.ts';
 import { concat, readUint24 } from '../bytes.ts';
-import type { Extension } from '../handshake-messages.ts';
-import {
-  MAX_RECORD_PLAINTEXT,
-  RecordReader,
-  sealAead,
-  sealPlain,
-  sealTls12Aead,
-} from '../record.ts';
+import { HANDSHAKE_HEADER_LENGTH, MAX_HANDSHAKE_MESSAGE_BODY } from '../handshake-messages.ts';
+import { MAX_RECORD_PLAINTEXT, type OpenRecordResult, sealPlain } from '../record.ts';
+import { RecordReader } from '../record-reader.ts';
 import type { PeerCertificateChain } from '../session.ts';
 import type { ByteDuplex } from '../transport.ts';
-import { type ContentType, EXTENSION_TYPES, type NamedGroup } from '../wire.ts';
+import { CONTENT_TYPES, type ContentType } from '../wire.ts';
 
-/** The uint24 allows 16 MB. BoGo's `LargeMessage` sends a 23 KB chain and expects it to arrive. */
-export const MAX_HANDSHAKE_MESSAGE_BODY = 65536;
-
-/** BoringSSL's consecutive warning-alert ceiling (pinned by BoGo). */
+/** BoringSSL's ceiling on consecutive warnings, pinned by BoGo. */
 export const MAX_WARNING_ALERTS = 4;
 
 export type HandshakeFailure = { readonly ok: false; readonly reason: TlsFailure };
-
 export type ExtractResult =
   | { readonly kind: 'message'; readonly bytes: Uint8Array }
   | { readonly kind: 'need-more' }
   | { readonly kind: 'overflow' };
-
 export type RecordSealer = (type: ContentType, payload: Uint8Array) => Promise<Uint8Array>;
 
-export const isSameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
-  a.length === b.length && a.every((byte, index) => byte === b[index]);
-
-export const expectedKeyShareLength = (group: NamedGroup): number => {
-  if (group === 'x25519') return 32;
-  if (group === 'secp256r1') return 65;
-  return 97;
-};
-
-export const extensionTypeCode = (extension: Extension): number =>
-  extension.kind === 'unknown' ? extension.typeCode : EXTENSION_TYPES[extension.kind];
-
-export const misplacedExtensionAlert = (
-  extensions: readonly Extension[],
-  offered: ReadonlySet<number>,
-  permitted: readonly number[],
-): Alert['description'] | null => {
-  for (const extension of extensions) {
-    const code = extensionTypeCode(extension);
-    if (!offered.has(code)) return 'unsupported_extension';
-    if (!permitted.includes(code)) return 'illegal_parameter';
-  }
-  return null;
-};
+/** The peer hung up, or the transport failed under a write. */
+export const TRUNCATED: HandshakeFailure = { ok: false, reason: { kind: 'truncated' } };
+const CHANGE_CIPHER_SPEC_BODY = Uint8Array.of(1);
 
 /** RFC 9846 §5.1 allows fragmenting, and a peer-sized ticket or cookie can overrun one record. */
-export const clientHelloRecords = (
+export const writeClientHelloRecords = async (
+  peer: HandshakePeer,
   message: Uint8Array,
   legacyVersion: number,
-): readonly Uint8Array[] =>
-  Array.from({ length: Math.ceil(message.length / MAX_RECORD_PLAINTEXT) }, (_, index) =>
-    sealPlain(
-      'handshake',
-      message.subarray(index * MAX_RECORD_PLAINTEXT, (index + 1) * MAX_RECORD_PLAINTEXT),
-      legacyVersion,
-    ),
-  );
-
-export type HandshakePeer = {
-  readonly transport: ByteDuplex;
-  readonly reader: RecordReader;
-  readonly pushHandshakeBytes: (bytes: Uint8Array) => void;
-  readonly extractNextHandshakeMessage: () => ExtractResult;
-  readonly hasBufferedHandshakeBytes: () => boolean;
-  readonly setCompatibilityCcsPending: (pending: boolean) => void;
-  readonly sendCompatibilityCcsIfPending: () => Promise<void>;
-  readonly setRecordSealer: (sealer: RecordSealer | null) => void;
-  readonly writeToPeer: (record: Uint8Array) => Promise<boolean>;
-  readonly sendFatalAlert: (description: Alert['description']) => Promise<void>;
-  readonly failAlert: (description: Alert['description']) => Promise<HandshakeFailure>;
-  readonly failAlertPayload: (payload: Uint8Array) => Promise<HandshakeFailure>;
-  readonly validatePeerChain: (chain: PeerCertificateChain) => Promise<PathValidationResult>;
-  readonly failValidation: (
-    reason: ValidationFailure,
-    chain: 'peer-sent' | 'session-stored',
-  ) => Promise<HandshakeFailure>;
+): Promise<boolean> => {
+  for (let offset = 0; offset < message.length; offset += MAX_RECORD_PLAINTEXT) {
+    const fragment = message.subarray(offset, offset + MAX_RECORD_PLAINTEXT);
+    if (!(await peer.writeToPeer(sealPlain('handshake', fragment, legacyVersion)))) return false;
+  }
+  return true;
 };
 
-export const createAeadSealer =
-  (
-    getState: () => { readonly key: Uint8Array; readonly iv: Uint8Array; readonly seq: bigint },
-    advanceSeq: () => void,
-    beforeSeal?: () => Promise<void>,
-  ): RecordSealer =>
-  async (type, payload) => {
-    if (beforeSeal !== undefined) {
-      await beforeSeal();
+/** TLS 1.2 lets a server send warnings mid-handshake (RFC 5246 §7.2.2); ignored up to a ceiling. */
+export const createWarningAlertHandler = (peer: HandshakePeer) => {
+  let warningCount = 0;
+  return (payload: Uint8Array): Promise<HandshakeFailure> | 'ignore' => {
+    const decoded = decodeAlert(payload);
+    if (
+      !decoded.ok ||
+      decoded.alert.level !== 'warning' ||
+      decoded.alert.description === 'close_notify'
+    ) {
+      return peer.failAlertPayload(payload);
     }
-    const { key, iv, seq } = getState();
-    const sealed = await sealAead(key, iv, seq, type, payload);
-    advanceSeq();
-    return sealed;
+    return ++warningCount > MAX_WARNING_ALERTS ? peer.failAlert('unexpected_message') : 'ignore';
   };
-
-export const createTls12AeadSealer =
-  (
-    getState: () => { readonly key: Uint8Array; readonly iv: Uint8Array; readonly seq: bigint },
-    advanceSeq: () => void,
-  ): RecordSealer =>
-  async (type, payload) => {
-    const { key, iv, seq } = getState();
-    const sealed = await sealTls12Aead(key, iv, seq, type, payload);
-    advanceSeq();
-    return sealed;
-  };
+};
 
 export const createHandshakePeer = ({
   transport,
@@ -138,118 +69,167 @@ export const createHandshakePeer = ({
   readonly trustAnchors: TrustAnchorSource;
   readonly validationTime: Temporal.Instant;
   readonly expectedPeerName: PeerName | null;
-}): HandshakePeer => {
+}) => {
   const reader = new RecordReader(() => transport.read());
   const handshakeBuffer: Uint8Array[] = [];
-  // RFC 9846 D.4: once, immediately before the second flight, which may be a retried ClientHello,
-  // the Finished flight or an early fatal alert.
-  let compatibilityCcsPending = false;
+  let bufferedLength = 0;
+  let isCompatibilityCcsPending = false;
   let recordSealer: RecordSealer | null = null;
 
-  const sendCompatibilityCcsIfPending = async (): Promise<void> => {
-    if (!compatibilityCcsPending) return;
-    compatibilityCcsPending = false;
-    await transport.write(sealPlain('change_cipher_spec', Uint8Array.of(1)));
+  const pushHandshakeBytes = (bytes: Uint8Array) => {
+    if (bytes.length === 0) return;
+    handshakeBuffer.push(bytes);
+    bufferedLength += bytes.length;
   };
-
-  // A peer that hangs up mid-handshake is `truncated`, not a thrown error.
-  const writeToPeer = async (record: Uint8Array): Promise<boolean> => {
-    try {
-      await transport.write(record);
-      return true;
-    } catch {
-      return false;
-    }
+  const extractNextHandshakeMessage = (): ExtractResult => {
+    if (bufferedLength < HANDSHAKE_HEADER_LENGTH) return { kind: 'need-more' };
+    const [first] = handshakeBuffer;
+    const buffered =
+      handshakeBuffer.length === 1 && first !== undefined ? first : concat(...handshakeBuffer);
+    const bodyLength = readUint24(buffered, 1);
+    if (bodyLength > MAX_HANDSHAKE_MESSAGE_BODY) return { kind: 'overflow' };
+    const messageLength = HANDSHAKE_HEADER_LENGTH + bodyLength;
+    const isComplete = buffered.length >= messageLength;
+    const unread = isComplete ? buffered.subarray(messageLength) : buffered;
+    handshakeBuffer.length = 0;
+    bufferedLength = 0;
+    pushHandshakeBytes(unread);
+    return isComplete
+      ? { kind: 'message', bytes: buffered.subarray(0, messageLength) }
+      : { kind: 'need-more' };
   };
-
   const sendFatalAlert = async (description: Alert['description']): Promise<void> => {
     try {
       const alertBytes = encodeAlert({ level: 'fatal', description });
-      if (recordSealer === null) {
-        await transport.write(sealPlain('alert', alertBytes));
-        return;
-      }
-      const sealed = await recordSealer('alert', alertBytes);
-      await transport.write(sealed);
+      await transport.write(
+        recordSealer === null
+          ? sealPlain('alert', alertBytes)
+          : await recordSealer('alert', alertBytes),
+      );
     } catch {
       // Aborting anyway.
     }
   };
-
   const failAlert = async (description: Alert['description']): Promise<HandshakeFailure> => {
     await sendFatalAlert(description);
-    return {
-      ok: false,
-      reason: {
-        kind: 'alert-sent',
-        alert: { level: 'fatal', description },
-      },
-    };
+    return { ok: false, reason: { kind: 'alert-sent', alert: { level: 'fatal', description } } };
   };
-
   const failAlertPayload = async (payload: Uint8Array): Promise<HandshakeFailure> => {
-    const alertRes = decodeAlert(payload);
-    if (alertRes.ok) {
-      return { ok: false, reason: { kind: 'alert-received', alert: alertRes.alert } };
-    }
-    if (alertRes.unknownDescriptionCode !== undefined) {
-      return {
-        ok: false,
-        reason: { kind: 'alert-received-unknown', code: alertRes.unknownDescriptionCode },
-      };
-    }
-    return failAlert(alertRes.description);
+    const decoded = decodeAlert(payload);
+    if (decoded.ok) return { ok: false, reason: { kind: 'alert-received', alert: decoded.alert } };
+    const { unknownDescriptionCode: code, description } = decoded;
+    return code === undefined
+      ? failAlert(description)
+      : { ok: false, reason: { kind: 'alert-received-unknown', code } };
+  };
+  const readRecordOrFail = async (): Promise<
+    { readonly ok: true; readonly record: Uint8Array } | HandshakeFailure
+  > => {
+    const result = await reader.readRecord();
+    if (result.kind === 'truncated' || result.kind === 'eof') return TRUNCATED;
+    return result.ok ? { ok: true, record: result.record } : failAlert(result.description);
   };
 
   return {
     transport,
     reader,
-    pushHandshakeBytes: bytes => {
-      handshakeBuffer.push(bytes);
-    },
-    extractNextHandshakeMessage: () => {
-      const combined = concat(...handshakeBuffer);
-      if (combined.length < 4) return { kind: 'need-more' };
-      const length = readUint24(combined, 1);
-      if (length > MAX_HANDSHAKE_MESSAGE_BODY) return { kind: 'overflow' };
-      if (combined.length < 4 + length) return { kind: 'need-more' };
-      const msgBytes = combined.subarray(0, 4 + length);
-      const remainder = combined.subarray(4 + length);
-      handshakeBuffer.length = 0;
-      if (remainder.length > 0) {
-        handshakeBuffer.push(remainder);
+    pushHandshakeBytes,
+    extractNextHandshakeMessage,
+    hasBufferedHandshakeBytes: () => bufferedLength > 0,
+    readRecordOrFail,
+    readHandshakeMessage: async (
+      openRecord: (record: Uint8Array) => OpenRecordResult | Promise<OpenRecordResult>,
+      options: {
+        readonly ignoreCcs?: boolean;
+        readonly maxCcs?: number;
+        readonly rejectAppData?: boolean;
+        readonly requireAppData?: boolean;
+        readonly allowEmptyHandshake?: boolean;
+        readonly onAlert?: (payload: Uint8Array) => Promise<HandshakeFailure> | 'ignore';
+      } = {},
+    ): Promise<{ readonly ok: true; readonly bytes: Uint8Array } | HandshakeFailure> => {
+      let consecutiveCcs = 0;
+      let extracted = extractNextHandshakeMessage();
+      while (extracted.kind === 'need-more') {
+        const next = await readRecordOrFail();
+        if (!next.ok) return next;
+        const { record } = next;
+        const outerType = record[0];
+        if (options.ignoreCcs && outerType === CONTENT_TYPES.change_cipher_spec) {
+          if (++consecutiveCcs > (options.maxCcs ?? Number.POSITIVE_INFINITY)) {
+            return failAlert('unexpected_message');
+          }
+          continue;
+        }
+        consecutiveCcs = 0;
+        const isAppData = outerType === CONTENT_TYPES.application_data;
+        if (isAppData ? options.rejectAppData : options.requireAppData) {
+          return failAlert('unexpected_message');
+        }
+        const opened = await openRecord(record);
+        if (!opened.ok) return failAlert(opened.description);
+        const { type, payload } = opened;
+        if (type === 'alert') {
+          const handled = (options.onAlert ?? failAlertPayload)(payload);
+          if (handled === 'ignore') continue;
+          return handled;
+        }
+        if (type !== 'handshake' || (payload.length === 0 && !options.allowEmptyHandshake)) {
+          return failAlert('unexpected_message');
+        }
+        pushHandshakeBytes(payload);
+        extracted = extractNextHandshakeMessage();
       }
-      return { kind: 'message', bytes: msgBytes };
+      return extracted.kind === 'overflow'
+        ? failAlert('decode_error')
+        : { ok: true, bytes: extracted.bytes };
     },
-    hasBufferedHandshakeBytes: () => handshakeBuffer.some(chunk => chunk.length > 0),
-    setCompatibilityCcsPending: pending => {
-      compatibilityCcsPending = pending;
+    /** RFC 9846 D.4: sent once, just before whatever opens our second flight. */
+    setCompatibilityCcsPending: (isPending: boolean) => {
+      isCompatibilityCcsPending = isPending;
     },
-    sendCompatibilityCcsIfPending,
-    setRecordSealer: sealer => {
+    sendCompatibilityCcsIfPending: async () => {
+      if (!isCompatibilityCcsPending) return;
+      isCompatibilityCcsPending = false;
+      await transport.write(sealPlain('change_cipher_spec', CHANGE_CIPHER_SPEC_BODY));
+    },
+    /** How an alert is protected from now on; until this is called it goes out in the clear. */
+    setRecordSealer: (sealer: RecordSealer) => {
       recordSealer = sealer;
     },
-    writeToPeer,
+    writeToPeer: async (record: Uint8Array) => {
+      try {
+        await transport.write(record);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     sendFatalAlert,
     failAlert,
     failAlertPayload,
-    // Both path validations, peer-sent and session-stored, must ask the same question.
-    validatePeerChain: chain =>
-      validator.validatePath({
-        peerCertificateDer: chain.leafDer,
-        untrustedIntermediateDer: chain.intermediateDer,
+    validateChain: async (
+      { leafDer, intermediateDer }: PeerCertificateChain,
+      chain: 'peer-sent' | 'session-stored',
+    ): Promise<{ readonly ok: true; readonly path: ValidatedPath } | HandshakeFailure> => {
+      const result = await validator.validatePath({
+        peerCertificateDer: leafDer,
+        untrustedIntermediateDer: intermediateDer,
         trustAnchors,
         validationTime,
         expectedPeerName,
-        requiredKeyUsages: ['digitalSignature'],
         // Names, not OIDs: `@yozz.app/x509` looks these up in its own table.
+        requiredKeyUsages: ['digitalSignature'],
         requiredExtendedKeyUsages: ['serverAuth'],
         maximumIntermediateCount: null,
-      }),
-    failValidation: async (reason, chain) => {
+      });
+      if (result.ok) return result;
+      const { reason } = result;
       const alert = alertForValidationFailure(reason);
       await sendFatalAlert(alert.description);
       return { ok: false, reason: { kind: 'certificate', reason, alert, chain } };
     },
   };
 };
+
+export type HandshakePeer = ReturnType<typeof createHandshakePeer>;

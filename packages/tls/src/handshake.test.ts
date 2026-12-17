@@ -4,10 +4,12 @@ import { RFC_8448_TRACES, type Rfc8448Step, type Rfc8448Trace } from '../vectors
 import type { AlertDescription } from './alert.ts';
 import { decodeAlert } from './alert.ts';
 import { concat } from './bytes.ts';
+import { createTls13Connection } from './handshake/connection.ts';
+import { createHandshakePeer } from './handshake/peer.ts';
 import { type StartTlsOptions, startTls } from './handshake.ts';
+import type { Extension } from './handshake-extensions.ts';
 import {
   decodeHandshakeMessage,
-  type Extension,
   encodeHandshakeMessage,
   type HandshakeMessage,
 } from './handshake-messages.ts';
@@ -20,13 +22,13 @@ import {
 } from './key-schedule.ts';
 import { deriveSharedSecret, generateKeyShare, importPrivateShare } from './key-share.ts';
 import {
+  type AeadObserver,
   type AeadRecordEvent,
   MAX_RECORD_PLAINTEXT,
   openAead,
   openPlain,
   sealAead,
   sealPlain,
-  setAeadObserver,
 } from './record.ts';
 import { type ReplayHooks, startTlsForReplay } from './replay.ts';
 import type { TlsSession } from './session.ts';
@@ -418,9 +420,9 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       const duplex = createMemoryDuplex();
 
       const sealedTypes: ContentType[] = [];
-      setAeadObserver(event => {
-        if (event.direction === 'seal') sealedTypes.push(event.type);
-      });
+      const onAeadRecord: AeadObserver = ({ direction, type }) => {
+        if (direction === 'seal') sealedTypes.push(type);
+      };
 
       const peerFeed = async () => {
         for (const rec of inputs.serverRecords) {
@@ -435,6 +437,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
 
       const [clientResult] = await Promise.all([
         startTlsForReplay({
+          onAeadRecord,
           transport: duplex.client,
           serverName: 'server',
           trustAnchors: dummyTrustAnchors,
@@ -443,7 +446,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           replay,
         }),
         peerFeed(),
-      ]).finally(() => setAeadObserver(null));
+      ]);
 
       expect(clientResult.ok).toBe(true);
 
@@ -503,11 +506,12 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
 
       // The M6 gate: no application data was ever sent.
       const sealed: ContentType[] = [];
-      setAeadObserver(event => {
-        if (event.direction === 'seal') sealed.push(event.type);
-      });
+      const onAeadRecord: AeadObserver = ({ direction, type }) => {
+        if (direction === 'seal') sealed.push(type);
+      };
 
       const clientPromise = startTlsForReplay({
+        onAeadRecord,
         transport: duplex.client,
         serverName: 'server',
         trustAnchors: dummyTrustAnchors,
@@ -521,9 +525,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       });
 
       const serverPromise = serverAction(duplex.server);
-      const [clientResult] = await Promise.all([clientPromise, serverPromise]).finally(() =>
-        setAeadObserver(null),
-      );
+      const [clientResult] = await Promise.all([clientPromise, serverPromise]);
 
       expect(sealed).not.toContain('application_data');
       expect(clientResult.ok).toBe(false);
@@ -564,7 +566,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           cipherSuite: 0x1301,
           legacyCompressionMethod: 0,
           extensions: [
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         const rec = sealPlain('handshake', encodeHandshakeMessage(rawSh12));
@@ -586,7 +592,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -607,7 +617,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -646,7 +660,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x0019, keyExchange: new Uint8Array(32) } }, // 0x0019 not offered
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x0019, keyExchange: new Uint8Array(32) },
+            }, // 0x0019 not offered
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -665,7 +683,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -718,7 +740,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', selectedGroup: 0x0017 },
+            { kind: 'key_share', message: 'hello_retry_request', selectedGroup: 0x0017 },
           ],
         };
         await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -767,7 +789,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             legacyCompressionMethod: 0,
             extensions: [
               { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-              { kind: 'key_share', selectedGroup },
+              { kind: 'key_share', message: 'hello_retry_request', selectedGroup },
             ],
           };
           await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -822,9 +844,9 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           groups: [NAMED_GROUPS.secp384r1, NAMED_GROUPS.secp256r1],
         });
         const ks = ch1.value.extensions.find(e => e.kind === 'key_share');
-        expect(ks?.kind === 'key_share' && ks.clientShares?.[0]?.group).toBe(
-          NAMED_GROUPS.secp384r1,
-        );
+        expect(
+          ks?.kind === 'key_share' && ks.message === 'client_hello' && ks.clientShares[0]?.group,
+        ).toBe(NAMED_GROUPS.secp384r1);
 
         duplex.close();
         await clientPromise;
@@ -886,11 +908,12 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
 
       // The M6 gate: no application data was ever sent.
       const sealed: ContentType[] = [];
-      setAeadObserver(event => {
-        if (event.direction === 'seal') sealed.push(event.type);
-      });
+      const onAeadRecord: AeadObserver = ({ direction, type }) => {
+        if (direction === 'seal') sealed.push(type);
+      };
 
       const clientPromise = startTlsForReplay({
+        onAeadRecord,
         transport: duplex.client,
         serverName: 'server',
         trustAnchors: dummyTrustAnchors,
@@ -908,9 +931,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         duplex.close();
       })();
 
-      const [clientResult] = await Promise.all([clientPromise, serverPromise]).finally(() =>
-        setAeadObserver(null),
-      );
+      const [clientResult] = await Promise.all([clientPromise, serverPromise]);
       expect(sealed).not.toContain('application_data');
       expect(clientResult).toEqual({ ok: false, reason: { kind: 'truncated' } });
     });
@@ -1052,7 +1073,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
             unofferedExtension,
           ],
         };
@@ -1232,7 +1257,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp256r1 },
+            {
+              kind: 'key_share',
+              message: 'hello_retry_request',
+              selectedGroup: NAMED_GROUPS.secp256r1,
+            },
           ],
         };
         await server.write(
@@ -1276,6 +1305,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             ...decoded.value.extensions,
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: NAMED_GROUPS.x25519, keyExchange: new Uint8Array(32) },
             },
           ],
@@ -1306,7 +1336,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -1326,7 +1360,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 1,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -1345,7 +1383,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -1380,7 +1422,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', selectedGroup: 0x0017 },
+            { kind: 'key_share', message: 'hello_retry_request', selectedGroup: 0x0017 },
           ],
         };
         await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -1396,6 +1438,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: 0x0017, keyExchange: new Uint8Array(65) },
             },
           ],
@@ -1422,7 +1465,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(0) } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x001d, keyExchange: new Uint8Array(0) },
+            },
           ],
         };
         await server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -1457,7 +1504,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', selectedGroup: 0x0017 },
+            { kind: 'key_share', message: 'hello_retry_request', selectedGroup: 0x0017 },
           ],
         };
         await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -1475,7 +1522,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           legacyCompressionMethod: 0,
           extensions: [
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-            { kind: 'key_share', serverShare: { group: 0x0017, keyExchange: bogus } },
+            {
+              kind: 'key_share',
+              message: 'server_hello',
+              serverShare: { group: 0x0017, keyExchange: bogus },
+            },
           ],
         };
         await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(sh)));
@@ -1553,10 +1604,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       const peerShare = await generateKeyShare('x25519');
       const duplex = createMemoryDuplex();
       const sealed: ContentType[] = [];
-      setAeadObserver(event => {
-        if (event.direction === 'seal') sealed.push(event.type);
-      });
+      const onAeadRecord: AeadObserver = ({ direction, type }) => {
+        if (direction === 'seal') sealed.push(type);
+      };
       const clientPromise = startTlsForReplay({
+        onAeadRecord,
         transport: duplex.client,
         serverName: 'server',
         trustAnchors: dummyTrustAnchors,
@@ -1585,6 +1637,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: 0x001d, keyExchange: peerShare.publicKey },
             },
           ],
@@ -1594,9 +1647,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           Uint8Array.of(0x17, 0x03, 0x03, 0x00, 0x15, ...new Uint8Array(21)),
         );
       })();
-      const [clientResult] = await Promise.all([clientPromise, serverPromise]).finally(() =>
-        setAeadObserver(null),
-      );
+      const [clientResult] = await Promise.all([clientPromise, serverPromise]);
       expect(sealed).not.toContain('application_data');
       expect(clientResult).toEqual({
         ok: false,
@@ -1622,7 +1673,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         legacyCompressionMethod: 0,
         extensions: [
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-          { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: peerShare.publicKey } },
+          {
+            kind: 'key_share',
+            message: 'server_hello',
+            serverShare: { group: 0x001d, keyExchange: peerShare.publicKey },
+          },
         ],
       };
       const serverHelloBytes = encodeHandshakeMessage(serverHello);
@@ -1726,11 +1781,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       });
 
       const ks = ch.extensions.find(e => e.kind === 'key_share');
-      expect(ks?.kind).toBe('key_share');
-      if (ks?.kind === 'key_share') {
-        expect(ks.clientShares?.length).toBe(1);
-        expect(ks.clientShares?.[0]?.group).toBe(NAMED_GROUPS.x25519);
-        expect(ks.clientShares?.[0]?.keyExchange.length).toBe(32);
+      expect(ks).toMatchObject({ kind: 'key_share', message: 'client_hello' });
+      if (ks?.kind === 'key_share' && ks.message === 'client_hello') {
+        expect(ks.clientShares.length).toBe(1);
+        expect(ks.clientShares[0]?.group).toBe(NAMED_GROUPS.x25519);
+        expect(ks.clientShares[0]?.keyExchange.length).toBe(32);
       }
 
       duplex.close();
@@ -1853,7 +1908,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       expect(decoded.ok).toBe(true);
       if (!decoded.ok || decoded.value.kind !== 'client_hello') return;
       const psk = decoded.value.extensions.find(e => e.kind === 'pre_shared_key');
-      expect(psk?.kind === 'pre_shared_key' && psk.identities?.[0]?.identity).toEqual(ticket);
+      expect(
+        psk?.kind === 'pre_shared_key' &&
+          psk.message === 'client_hello' &&
+          psk.identities[0]?.identity,
+      ).toEqual(ticket);
 
       duplex.close();
       await startPromise;
@@ -1928,8 +1987,12 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             legacyCompressionMethod: 0,
             extensions: [
               { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-              { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp256r1 },
-              { kind: 'pre_shared_key', selectedIdentity: 0 },
+              {
+                kind: 'key_share',
+                message: 'hello_retry_request',
+                selectedGroup: NAMED_GROUPS.secp256r1,
+              },
+              { kind: 'pre_shared_key', message: 'server_hello', selectedIdentity: 0 },
             ],
           }),
           offeredSession,
@@ -1950,7 +2013,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
             legacyCompressionMethod: 0,
             extensions: [
               { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-              { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp256r1 },
+              {
+                kind: 'key_share',
+                message: 'hello_retry_request',
+                selectedGroup: NAMED_GROUPS.secp256r1,
+              },
               { kind: 'cookie', cookie: new Uint8Array(16_385) },
             ],
           }),
@@ -1980,7 +2047,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
 
       expect(
         await answerClientHello(
-          serverHello([{ kind: 'pre_shared_key', selectedIdentity: 0 }]),
+          serverHello([{ kind: 'pre_shared_key', message: 'server_hello', selectedIdentity: 0 }]),
           offeredSession,
         ),
       ).toBe('illegal_parameter');
@@ -2024,6 +2091,7 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
           {
             kind: 'key_share',
+            message: 'server_hello',
             serverShare: { group: NAMED_GROUPS.x25519, keyExchange: serverShare.publicKey },
           },
         ],
@@ -2148,7 +2216,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         legacyCompressionMethod: 0,
         extensions: [
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-          { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp384r1 },
+          {
+            kind: 'key_share',
+            message: 'hello_retry_request',
+            selectedGroup: NAMED_GROUPS.secp384r1,
+          },
         ],
       };
       await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -2203,7 +2275,11 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
         legacyCompressionMethod: 0,
         extensions: [
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-          { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp384r1 },
+          {
+            kind: 'key_share',
+            message: 'hello_retry_request',
+            selectedGroup: NAMED_GROUPS.secp384r1,
+          },
         ],
       };
       await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -2229,12 +2305,12 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
       expect(decoded.value.legacySessionId).toEqual(ch1.legacySessionId);
 
       const ks = decoded.value.extensions.find(e => e.kind === 'key_share');
-      expect(ks?.kind).toBe('key_share');
-      if (ks?.kind === 'key_share') {
-        expect(ks.clientShares?.length).toBe(1);
-        expect(ks.clientShares?.[0]?.group).toBe(NAMED_GROUPS.secp384r1);
-        expect(ks.clientShares?.[0]?.keyExchange.length).toBe(97); // 1 + 48 + 48 uncompressed point
-        expect(ks.clientShares?.[0]?.keyExchange[0]).toBe(0x04);
+      expect(ks).toMatchObject({ kind: 'key_share', message: 'client_hello' });
+      if (ks?.kind === 'key_share' && ks.message === 'client_hello') {
+        expect(ks.clientShares.length).toBe(1);
+        expect(ks.clientShares[0]?.group).toBe(NAMED_GROUPS.secp384r1);
+        expect(ks.clientShares[0]?.keyExchange.length).toBe(97); // 1 + 48 + 48 uncompressed point
+        expect(ks.clientShares[0]?.keyExchange[0]).toBe(0x04);
       }
 
       duplex.close();
@@ -2809,98 +2885,145 @@ describe('Stage 7: Handshake state machine & scripted peer', () => {
 
     it('8.2 (key, nonce) is globally unique including KeyUpdate', async () => {
       const recordedEvents: AeadRecordEvent[] = [];
-      setAeadObserver(event => {
-        recordedEvents.push(event);
-      });
+      const trace3 = RFC_8448_TRACES.find(t => t.section === '3')!;
+      const inputs = extractTraceInputs(trace3);
+      const duplex = createMemoryDuplex();
 
-      try {
-        const trace3 = RFC_8448_TRACES.find(t => t.section === '3')!;
-        const inputs = extractTraceInputs(trace3);
-        const duplex = createMemoryDuplex();
-
-        const peerFeed = async () => {
-          // Omit close_notify so we can inject KeyUpdate after app data
-          for (const rec of inputs.serverRecords.slice(0, 4)) {
-            await duplex.server.write(rec);
-          }
-        };
-
-        const [clientResult] = await Promise.all([
-          startTlsForReplay({
-            transport: duplex.client,
-            serverName: 'server',
-            trustAnchors: dummyTrustAnchors,
-            validationTime: Temporal.Instant.from('2026-01-01T00:00:00Z'),
-            validator: createTestValidator(inputs.serverLeafDer),
-            replay: {
-              clientHelloMessages: inputs.clientHellos,
-              clientEphemeralPrivateKeys: inputs.clientPrivKeys,
-            },
-          }),
-          peerFeed(),
-        ]);
-
-        expect(clientResult.ok).toBe(true);
-        if (!clientResult.ok) return;
-
-        const conn = clientResult.connection;
-        await conn.read();
-
-        const s_ap = bytesOf(
-          trace3.steps.find(s => s.title === 'derive secret "tls13 s ap traffic"')!,
-          'expanded',
-        )!;
-        const currentServerKeys = await trafficKeys('TLS_AES_128_GCM_SHA256', s_ap);
-        const kuMsg = encodeHandshakeMessage({ kind: 'key_update', requestUpdate: true });
-        await duplex.server.write(
-          await sealAead(currentServerKeys.key, currentServerKeys.iv, 2n, 'handshake', kuMsg),
-        );
-
-        const writePromises = [
-          conn.write(new TextEncoder().encode('w0')),
-          conn.write(new TextEncoder().encode('w1')),
-          conn.write(new TextEncoder().encode('w2')),
-        ];
-        const newServerSecret = await hkdfExpandLabel(
-          'TLS_AES_128_GCM_SHA256',
-          s_ap,
-          'traffic upd',
-          new Uint8Array(0),
-          32,
-        );
-        const newServerKeys = await trafficKeys('TLS_AES_128_GCM_SHA256', newServerSecret);
-        await duplex.server.write(
-          await sealAead(
-            newServerKeys.key,
-            newServerKeys.iv,
-            0n,
-            'application_data',
-            new TextEncoder().encode('after'),
-          ),
-        );
-        await conn.read();
-        await Promise.all(writePromises);
-        await conn.close();
-
-        // Identity is (key, nonce) among seals — direction must not hide reuse.
-        // Opens are excluded: the test harness seals peer records that the client
-        // then opens under the same (key, nonce).
-        const seen = new Set<string>();
-        for (const ev of recordedEvents) {
-          if (ev.direction !== 'seal') continue;
-          const keyHex = Array.from(ev.key)
-            .map(b => b.toString(16).padStart(2, '0'))
-            .join('');
-          const nonceHex = Array.from(ev.nonce)
-            .map(b => b.toString(16).padStart(2, '0'))
-            .join('');
-          const id = `${keyHex}:${nonceHex}`;
-          expect(seen.has(id)).toBe(false);
-          seen.add(id);
+      const peerFeed = async () => {
+        // Omit close_notify so we can inject KeyUpdate after app data
+        for (const rec of inputs.serverRecords.slice(0, 4)) {
+          await duplex.server.write(rec);
         }
-      } finally {
-        setAeadObserver(null);
+      };
+
+      const [clientResult] = await Promise.all([
+        startTlsForReplay({
+          onAeadRecord: event => recordedEvents.push(event),
+          transport: duplex.client,
+          serverName: 'server',
+          trustAnchors: dummyTrustAnchors,
+          validationTime: Temporal.Instant.from('2026-01-01T00:00:00Z'),
+          validator: createTestValidator(inputs.serverLeafDer),
+          replay: {
+            clientHelloMessages: inputs.clientHellos,
+            clientEphemeralPrivateKeys: inputs.clientPrivKeys,
+          },
+        }),
+        peerFeed(),
+      ]);
+
+      expect(clientResult.ok).toBe(true);
+      if (!clientResult.ok) return;
+
+      const conn = clientResult.connection;
+      await conn.read();
+
+      const s_ap = bytesOf(
+        trace3.steps.find(s => s.title === 'derive secret "tls13 s ap traffic"')!,
+        'expanded',
+      )!;
+      const currentServerKeys = await trafficKeys('TLS_AES_128_GCM_SHA256', s_ap);
+      const kuMsg = encodeHandshakeMessage({ kind: 'key_update', requestUpdate: true });
+      await duplex.server.write(
+        await sealAead(currentServerKeys.key, currentServerKeys.iv, 2n, 'handshake', kuMsg),
+      );
+
+      const writePromises = [
+        conn.write(new TextEncoder().encode('w0')),
+        conn.write(new TextEncoder().encode('w1')),
+        conn.write(new TextEncoder().encode('w2')),
+      ];
+      const newServerSecret = await hkdfExpandLabel(
+        'TLS_AES_128_GCM_SHA256',
+        s_ap,
+        'traffic upd',
+        new Uint8Array(0),
+        32,
+      );
+      const newServerKeys = await trafficKeys('TLS_AES_128_GCM_SHA256', newServerSecret);
+      await duplex.server.write(
+        await sealAead(
+          newServerKeys.key,
+          newServerKeys.iv,
+          0n,
+          'application_data',
+          new TextEncoder().encode('after'),
+        ),
+      );
+      await conn.read();
+      await Promise.all(writePromises);
+      await conn.close();
+
+      // Identity is (key, nonce) among seals — direction must not hide reuse.
+      // Opens are excluded: the test harness seals peer records that the client
+      // then opens under the same (key, nonce).
+      const seen = new Set<string>();
+      for (const ev of recordedEvents) {
+        if (ev.direction !== 'seal') continue;
+        if (!(ev.key instanceof Uint8Array)) throw new Error('Node seals under raw keys');
+        const keyHex = Array.from(ev.key)
+          .map(b => b.toString(16).padStart(2, '0'))
+          .join('');
+        const nonceHex = Array.from(ev.nonce)
+          .map(b => b.toString(16).padStart(2, '0'))
+          .join('');
+        const id = `${keyHex}:${nonceHex}`;
+        expect(seen.has(id)).toBe(false);
+        seen.add(id);
       }
+    });
+
+    it('8.2b an observed connection still batches a bulk write and merges a bulk read', async () => {
+      const suite = 'TLS_AES_128_GCM_SHA256';
+      const [clientSecret, serverSecret] = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)];
+      const duplex = createMemoryDuplex();
+      const connect = (
+        transport: ByteDuplex,
+        [writeSecret, readSecret]: readonly [Uint8Array, Uint8Array],
+        onAeadRecord?: AeadObserver,
+      ) =>
+        createTls13Connection({
+          peer: createHandshakePeer({
+            transport,
+            validator: createTestValidator(new Uint8Array(0)),
+            trustAnchors: dummyTrustAnchors,
+            validationTime: TEST_TIME,
+            expectedPeerName: null,
+          }),
+          suite,
+          flight: {
+            clientAppTrafficSecret: writeSecret,
+            serverAppTrafficSecret: readSecret,
+            exporterMaster: new Uint8Array(32),
+            resumptionSecret: new Uint8Array(32),
+            peerPublicKeyPin: null,
+            authenticatedAt: TEST_TIME,
+            peerSignatureScheme: 'ed25519',
+            peerCertificateChain: { leafDer: new Uint8Array(0), intermediateDer: [] },
+          },
+          serverName: 'server',
+          expectedPeerName: null,
+          now: () => TEST_TIME,
+          onAeadRecord,
+        });
+      const events: AeadRecordEvent[] = [];
+      const observed = await connect(duplex.client, [clientSecret, serverSecret], event =>
+        events.push(event),
+      );
+      const plaintext = new Uint8Array(3 * MAX_RECORD_PLAINTEXT).fill(7);
+      const seen = (direction: 'seal' | 'open') =>
+        events.filter(event => event.direction === direction).map(({ seq, type }) => [seq, type]);
+      const threeRecords = [0n, 1n, 2n].map(seq => [seq, 'application_data']);
+
+      await observed.write(plaintext);
+      expect((await duplex.server.read())?.length).toBe(3 * (MAX_RECORD_PLAINTEXT + 22));
+      expect(seen('seal')).toEqual(threeRecords);
+      expect(new Set(events.map(({ nonce }) => nonce.toHex())).size).toBe(3);
+
+      const remote = await connect(duplex.server, [serverSecret, clientSecret]);
+      await remote.write(plaintext);
+      expect(await observed.read()).toEqual({ ok: true, kind: 'data', bytes: plaintext });
+      expect(seen('open')).toEqual(threeRecords);
     });
 
     it('8.3 A corrupted byte never yields plaintext', async () => {

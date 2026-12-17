@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { VaultApiError, type VaultRecordApi } from '@yozz.app/mail/vault/api';
 import { createVault, deriveAccountKeys, type EncryptedRecord, type Vault } from '@yozz.app/vault';
-import type { PutPrecondition, VaultRecordEnvelope } from '@yozz.app/vault-contract';
+import type { PutPrecondition, VaultRecordEnvelope } from '@yozz.app/vault-contract/records';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { openDeviceRecordStore } from '../vault/device-record-store';

@@ -1,30 +1,34 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
 import type { FetchedBody } from '@yozz.app/mail/threads/bodies';
-import type { FolderCache, FolderSync, MailCache } from '@yozz.app/mail/threads/cache';
+import type {
+  FolderCache,
+  FolderPreview,
+  FolderSync,
+  MailboxSnapshot,
+  MailCache,
+} from '@yozz.app/mail/threads/cache';
 import type { Folder } from '@yozz.app/mail/threads/thread';
 import {
-  getIdbFactory,
-  openDeviceDb,
-  runStoresTransaction,
-  runTransaction,
+  type DeviceStoreName,
   STORES,
+  withDeviceStore,
+  withDeviceStores,
 } from '../vault/device-db';
+import {
+  decodePreviews,
+  decodeSummaries,
+  normalizeSummary,
+  normalizeSync,
+  PACKED_UID,
+  type PackedRowPayload,
+  packPreviews,
+  packSummaries,
+} from './cache-codec';
 
-/**
- * The web app's `MailCache`: per device in IndexedDB, per vault user, mailbox and folder; dropped
- * whole on lock.
- */
-
-// `account` is the stored key and row field: it holds the mailbox's address, and its name stays
-// so a cache written before the rename still reads.
 type Scope = { readonly userId: string; readonly account: string; readonly folder: Folder };
 type SyncRow = Scope & FolderSync;
-type SummaryRow = Scope & { readonly uid: number; readonly summary: ImapMessageSummary };
-type BodyRow = Scope & { readonly uid: number; readonly body: FetchedBody };
-type PreviewRow = Scope & { readonly uid: number; readonly paragraphs: readonly string[] };
-type SnapshotRow = Omit<Scope, 'folder'> & { readonly digest: string };
+type PackedRow = Scope & PackedRowPayload;
 
-/** Every store the mail cache owns, cleared together. */
 const MAIL_STORES = [
   STORES.mailSync.name,
   STORES.mailSummaries.name,
@@ -33,252 +37,265 @@ const MAIL_STORES = [
   STORES.mailSnapshot.name,
 ] as const;
 
-type StoreName = (typeof STORES)[keyof typeof STORES]['name'];
-
-/**
- * One connection per factory, held for the tab's life like the revision marks' handle: a body open
- * or a sync touches the cache a dozen times. `openDeviceDb` closes it on `versionchange` (an
- * upgrade or deletion elsewhere), and the next call opens a fresh one.
- */
-const connections = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
-
-const deviceDbOf = (idbFactory?: IDBFactory): Promise<IDBDatabase> => {
-  const factory = getIdbFactory(idbFactory);
-  const open = connections.get(factory);
-  if (open !== undefined) return open;
-  const forget = () => {
-    if (connections.get(factory) === opening) connections.delete(factory);
-  };
-  const opening = (async () => {
-    try {
-      const db = await openDeviceDb(factory);
-      db.addEventListener('versionchange', forget);
-      // The browser closed it (site data cleared).
-      db.addEventListener('close', forget);
-      return db;
-    } catch (err) {
-      forget();
-      throw err;
-    }
-  })();
-  connections.set(factory, opening);
-  return opening;
-};
-
-const withDb = async <T>(
-  storeName: StoreName,
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore, done: (value: T) => void) => void,
-  idbFactory?: IDBFactory,
-): Promise<T> => runTransaction<T>(await deviceDbOf(idbFactory), storeName, mode, body);
+const READ_STORES = [
+  STORES.mailSync.name,
+  STORES.mailSummaries.name,
+  STORES.mailPreviews.name,
+] as const;
 
 const folderRange = ({ userId, account, folder }: Scope) =>
   IDBKeyRange.bound(
-    [userId, account, folder, 0],
+    [userId, account, folder, PACKED_UID],
     [userId, account, folder, Number.MAX_SAFE_INTEGER],
   );
 
-/** Arrays sort after strings, so `[]` is the ceiling. */
 const mailboxRange = (userId: string, mailbox: string) =>
   IDBKeyRange.bound([userId, mailbox], [userId, mailbox, []]);
 
-const createFolderCache = (scope: Scope, idbFactory?: IDBFactory): FolderCache => {
-  const { userId, account, folder } = scope;
-  return {
-    getSync: () =>
-      withDb<FolderSync | null>(
-        STORES.mailSync.name,
-        'readonly',
-        (store, done) => {
-          const req = store.get([userId, account, folder]);
-          req.onsuccess = () => {
-            const row = req.result as SyncRow | undefined;
-            done(
-              row === undefined
-                ? null
-                : {
-                    name: row.name,
-                    uidValidity: row.uidValidity,
-                    lastUid: row.lastUid,
-                    // A row written before `complete` existed has not reached the folder's start.
-                    complete: row.complete ?? false,
-                    ...(row.hasAttachmentNames === true ? { hasAttachmentNames: true } : {}),
-                  },
-            );
-          };
-        },
-        idbFactory,
-      ),
-
-    putSync: sync =>
-      withDb<void>(
-        STORES.mailSync.name,
-        'readwrite',
-        (store, done) => {
-          store.put({ ...scope, ...sync } satisfies SyncRow);
-          done();
-        },
-        idbFactory,
-      ),
-
-    listSummaries: () =>
-      withDb<readonly ImapMessageSummary[]>(
-        STORES.mailSummaries.name,
-        'readonly',
-        (store, done) => {
-          const req = store.getAll(folderRange(scope));
-          // A row from before summaries carried names has none until the next sync upgrades it.
-          req.onsuccess = () =>
-            done(
-              (req.result as SummaryRow[]).map(({ summary }) => ({
-                ...summary,
-                attachmentNames: summary.attachmentNames ?? [],
-              })),
-            );
-        },
-        idbFactory,
-      ),
-
-    putSummaries: summaries =>
-      withDb<void>(
-        STORES.mailSummaries.name,
-        'readwrite',
-        (store, done) => {
-          for (const summary of summaries) {
-            store.put({ ...scope, uid: summary.uid, summary } satisfies SummaryRow);
-          }
-          done();
-        },
-        idbFactory,
-      ),
-
-    deleteSummaries: uids =>
-      withDb<void>(
-        STORES.mailSummaries.name,
-        'readwrite',
-        (store, done) => {
-          for (const uid of uids) store.delete([userId, account, folder, uid]);
-          done();
-        },
-        idbFactory,
-      ),
-
-    // One transaction.
-    updateSummaries: (uids, update) =>
-      withDb<void>(
-        STORES.mailSummaries.name,
-        'readwrite',
-        (store, done) => {
-          for (const uid of uids) {
-            const req = store.get([userId, account, folder, uid]);
-            req.onsuccess = () => {
-              const row = req.result as SummaryRow | undefined;
-              if (row !== undefined) store.put({ ...row, summary: update(row.summary) });
-            };
-          }
-          done();
-        },
-        idbFactory,
-      ),
-
-    getBody: uid =>
-      withDb<FetchedBody | null>(
-        STORES.mailBodies.name,
-        'readonly',
-        (store, done) => {
-          const req = store.get([userId, account, folder, uid]);
-          req.onsuccess = () => done((req.result as BodyRow | undefined)?.body ?? null);
-        },
-        idbFactory,
-      ),
-
-    // Reading keys only.
-    listBodyUids: () =>
-      withDb<ReadonlySet<number>>(
-        STORES.mailBodies.name,
-        'readonly',
-        (store, done) => {
-          const req = store.getAllKeys(folderRange(scope));
-          req.onsuccess = () =>
-            done(new Set((req.result as [string, string, Folder, number][]).map(key => key[3])));
-        },
-        idbFactory,
-      ),
-
-    listPreviews: () =>
-      withDb<readonly { readonly uid: number; readonly paragraphs: readonly string[] }[]>(
-        STORES.mailPreviews.name,
-        'readonly',
-        (store, done) => {
-          const req = store.getAll(folderRange(scope));
-          req.onsuccess = () =>
-            done((req.result as PreviewRow[]).map(({ uid, paragraphs }) => ({ uid, paragraphs })));
-        },
-        idbFactory,
-      ),
-
-    // One transaction.
-    putBody: async (uid, body) => {
-      const db = await deviceDbOf(idbFactory);
-      await runStoresTransaction(db, [STORES.mailBodies.name, STORES.mailPreviews.name], tx => {
-        tx.objectStore(STORES.mailBodies.name).put({ ...scope, uid, body } satisfies BodyRow);
-        tx.objectStore(STORES.mailPreviews.name).put({
-          ...scope,
-          uid,
-          paragraphs: body.paragraphs,
-        } satisfies PreviewRow);
-      });
-    },
-  };
+const groupRowsByFolder = (rows: readonly PackedRow[]): Map<Folder, PackedRow[]> => {
+  const byFolder = new Map<Folder, PackedRow[]>();
+  for (const row of rows) {
+    const folderRows = byFolder.get(row.folder);
+    if (folderRows === undefined) {
+      byFolder.set(row.folder, [row]);
+    } else {
+      folderRows.push(row);
+    }
+  }
+  return byFolder;
 };
 
 export const createMailCache = (
   userId: string,
   mailbox: string,
   idbFactory?: IDBFactory,
-): MailCache => ({
-  folder: folder => createFolderCache({ userId, account: mailbox, folder }, idbFactory),
+): MailCache => {
+  let inFlightRead: { readonly token: object; readonly promise: Promise<MailboxSnapshot> } | null =
+    null;
+  const invalidateRead = () => {
+    inFlightRead = null;
+  };
+  const clearInFlightRead = (token: object) => {
+    if (inFlightRead?.token === token) inFlightRead = null;
+  };
 
-  getSnapshotDigest: () =>
-    withDb<string | null>(
-      STORES.mailSnapshot.name,
+  const readOne = <T, R>(
+    store: DeviceStoreName,
+    key: IDBValidKey,
+    map: (res: R | undefined) => T,
+  ) =>
+    withDeviceStore<T>(
+      store,
       'readonly',
-      (store, done) => {
-        const req = store.get([userId, mailbox]);
-        req.onsuccess = () => done((req.result as SnapshotRow | undefined)?.digest ?? null);
+      (objectStore, done) => {
+        const request = objectStore.get(key);
+        request.onsuccess = () => done(map(request.result as R | undefined));
       },
       idbFactory,
-    ),
+    );
 
-  putSnapshotDigest: digest =>
-    withDb<void>(
-      STORES.mailSnapshot.name,
+  const readAll = <T, R>(store: DeviceStoreName, range: IDBKeyRange, map: (res: R[]) => T) =>
+    withDeviceStore<T>(
+      store,
+      'readonly',
+      (objectStore, done) => {
+        const request = objectStore.getAll(range);
+        request.onsuccess = () => done(map(request.result as R[]));
+      },
+      idbFactory,
+    );
+
+  const putOne = (store: DeviceStoreName, row: object) =>
+    withDeviceStore<void>(
+      store,
       'readwrite',
-      (store, done) => {
-        store.put({ userId, account: mailbox, digest } satisfies SnapshotRow);
+      (objectStore, done) => {
+        objectStore.put(row);
         done();
       },
       idbFactory,
-    ),
+    );
 
-  // Every store in one transaction.
-  clear: async () => {
-    const db = await deviceDbOf(idbFactory);
-    await runStoresTransaction(db, MAIL_STORES, tx => {
-      for (const name of MAIL_STORES) {
-        tx.objectStore(name).delete(mailboxRange(userId, mailbox));
-      }
-    });
-  },
-});
+  const createFolderCache = (folder: Folder): FolderCache => {
+    const scope: Scope = { userId, account: mailbox, folder };
+    const range = folderRange(scope);
 
-/** Everything this user has cached; one transaction. */
+    const rewritePacked = (
+      store: IDBObjectStore,
+      nextPacked: (rows: PackedRow[]) => string,
+      done?: () => void,
+    ) => {
+      const request = store.getAll(range);
+      request.onsuccess = () => {
+        const rows = request.result as PackedRow[];
+        for (const row of rows) {
+          if (row.uid !== PACKED_UID) store.delete([userId, mailbox, folder, row.uid]);
+        }
+        store.put({ ...scope, uid: PACKED_UID, packed: nextPacked(rows) } satisfies PackedRow);
+        done?.();
+      };
+    };
+
+    const mutateSummaries = (
+      change: (current: ImapMessageSummary[]) => ImapMessageSummary[],
+    ): Promise<void> => {
+      invalidateRead();
+      return withDeviceStore<void>(
+        STORES.mailSummaries.name,
+        'readwrite',
+        (store, done) =>
+          rewritePacked(store, rows => packSummaries(change(decodeSummaries(rows))), done),
+        idbFactory,
+      );
+    };
+
+    return {
+      getSync: () =>
+        readOne<FolderSync | null, SyncRow>(STORES.mailSync.name, [userId, mailbox, folder], row =>
+          row === undefined ? null : normalizeSync(row),
+        ),
+      putSync: sync => {
+        invalidateRead();
+        return putOne(STORES.mailSync.name, { ...scope, ...sync });
+      },
+      listSummaries: () => readAll(STORES.mailSummaries.name, range, decodeSummaries),
+      putSummaries: summaries =>
+        mutateSummaries(current => {
+          const byUid = new Map(current.map(summary => [summary.uid, summary]));
+          for (const summary of summaries) byUid.set(summary.uid, normalizeSummary(summary));
+          return [...byUid.values()];
+        }),
+      deleteSummaries: uids => {
+        const removedUids = new Set(uids);
+        return mutateSummaries(current => current.filter(({ uid }) => !removedUids.has(uid)));
+      },
+      updateSummaries: (uids, update) => {
+        const targetUids = new Set(uids);
+        return mutateSummaries(current =>
+          current.map(summary =>
+            targetUids.has(summary.uid) ? normalizeSummary(update(summary)) : summary,
+          ),
+        );
+      },
+      getBody: uid =>
+        readOne<FetchedBody | null, { readonly body: FetchedBody }>(
+          STORES.mailBodies.name,
+          [userId, mailbox, folder, uid],
+          row => row?.body ?? null,
+        ),
+      listBodyUids: () =>
+        withDeviceStore<ReadonlySet<number>>(
+          STORES.mailBodies.name,
+          'readonly',
+          (store, done) => {
+            const request = store.getAllKeys(range);
+            request.onsuccess = () =>
+              done(
+                new Set((request.result as [string, string, Folder, number][]).map(key => key[3])),
+              );
+          },
+          idbFactory,
+        ),
+      listPreviews: () => readAll(STORES.mailPreviews.name, range, decodePreviews),
+      putBody: async (uid, body) => {
+        invalidateRead();
+        await withDeviceStores(
+          [STORES.mailBodies.name, STORES.mailPreviews.name],
+          'readwrite',
+          tx => {
+            tx.objectStore(STORES.mailBodies.name).put({ ...scope, uid, body });
+            rewritePacked(tx.objectStore(STORES.mailPreviews.name), rows =>
+              packPreviews([
+                ...decodePreviews(rows).filter(preview => preview.uid !== uid),
+                { uid, paragraphs: body.paragraphs },
+              ]),
+            );
+          },
+          idbFactory,
+        );
+      },
+    };
+  };
+
+  return {
+    folder: createFolderCache,
+    readMailbox: () => {
+      if (inFlightRead !== null) return inFlightRead.promise;
+      const token = {};
+      const promise = (async () => {
+        try {
+          return await withDeviceStores<MailboxSnapshot>(
+            READ_STORES,
+            'readonly',
+            (tx, done) => {
+              const range = mailboxRange(userId, mailbox);
+              const syncs: Partial<Record<Folder, FolderSync>> = {};
+              const summaries: Partial<Record<Folder, ImapMessageSummary[]>> = {};
+              const previews: Partial<Record<Folder, FolderPreview[]>> = {};
+              const syncRequest = tx.objectStore(STORES.mailSync.name).getAll(range);
+              const summariesRequest = tx.objectStore(STORES.mailSummaries.name).getAll(range);
+              const previewsRequest = tx.objectStore(STORES.mailPreviews.name).getAll(range);
+              syncRequest.onsuccess = () => {
+                for (const row of syncRequest.result as SyncRow[]) {
+                  syncs[row.folder] = normalizeSync(row);
+                }
+              };
+              summariesRequest.onsuccess = () => {
+                for (const [folder, rows] of groupRowsByFolder(
+                  summariesRequest.result as PackedRow[],
+                )) {
+                  summaries[folder] = decodeSummaries(rows);
+                }
+              };
+              previewsRequest.onsuccess = () => {
+                for (const [folder, rows] of groupRowsByFolder(
+                  previewsRequest.result as PackedRow[],
+                )) {
+                  previews[folder] = decodePreviews(rows);
+                }
+                done({ syncs, summaries, previews });
+              };
+            },
+            idbFactory,
+          );
+        } finally {
+          clearInFlightRead(token);
+        }
+      })();
+      inFlightRead = { token, promise };
+      return promise;
+    },
+    getSnapshotDigest: () =>
+      readOne<string | null, { readonly digest: string }>(
+        STORES.mailSnapshot.name,
+        [userId, mailbox],
+        row => row?.digest ?? null,
+      ),
+    putSnapshotDigest: digest =>
+      putOne(STORES.mailSnapshot.name, { userId, account: mailbox, digest }),
+    clear: async () => {
+      invalidateRead();
+      await withDeviceStores(
+        MAIL_STORES,
+        'readwrite',
+        tx => {
+          const range = mailboxRange(userId, mailbox);
+          for (const name of MAIL_STORES) tx.objectStore(name).delete(range);
+        },
+        idbFactory,
+      );
+    },
+  };
+};
+
 export const clearMailCache = async (userId: string, idbFactory?: IDBFactory): Promise<void> => {
   const range = IDBKeyRange.bound([userId], [userId, []]);
-  const db = await deviceDbOf(idbFactory);
-  await runStoresTransaction(db, MAIL_STORES, tx => {
-    for (const name of MAIL_STORES) {
-      tx.objectStore(name).delete(range);
-    }
-  });
+  await withDeviceStores(
+    MAIL_STORES,
+    'readwrite',
+    tx => {
+      for (const name of MAIL_STORES) tx.objectStore(name).delete(range);
+    },
+    idbFactory,
+  );
 };

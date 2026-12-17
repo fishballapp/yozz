@@ -1,12 +1,18 @@
+import { SEND_LEASE_RECORD_TYPE } from '@yozz.app/mail/compose/draft-record';
 import type { VaultRecordApi } from '@yozz.app/mail/vault/api';
 import { createRecordStore, type RecordStore } from '@yozz.app/mail/vault/record-store';
 import type { Vault } from '@yozz.app/vault';
 import { createIndexedDbRevisionMarks } from './revision-marks';
 
-/** The record store an unlocked tab holds, over this device's revision marks in IndexedDB. */
-export type DeviceRecordStore = RecordStore & {
-  /** Lets go of the marks' database handle; the session ends with it. */
-  readonly close: () => void;
+const UNVERSIONED_RECORD_TYPES: ReadonlySet<string> = new Set([SEND_LEASE_RECORD_TYPE]);
+
+export type DeviceRecordStore = RecordStore & { readonly close: () => void };
+
+type OpenDeviceRecordStoreOptions = {
+  readonly userId: string;
+  readonly vault: Vault;
+  readonly api: VaultRecordApi;
+  readonly idbFactory?: IDBFactory;
 };
 
 export const openDeviceRecordStore = async ({
@@ -14,14 +20,11 @@ export const openDeviceRecordStore = async ({
   vault,
   api,
   idbFactory,
-}: {
-  readonly userId: string;
-  readonly vault: Vault;
-  readonly api: VaultRecordApi;
-  readonly idbFactory?: IDBFactory;
-}): Promise<DeviceRecordStore> => {
+}: OpenDeviceRecordStoreOptions): Promise<DeviceRecordStore> => {
   const marks = createIndexedDbRevisionMarks(userId, idbFactory);
-  // Opened first, so a denied or missing IndexedDB rejects the unlock rather than failing on first read.
   await marks.open();
-  return { ...createRecordStore({ vault, api, marks }), close: marks.close };
+  return {
+    ...createRecordStore({ vault, api, marks, unversionedTypes: UNVERSIONED_RECORD_TYPES }),
+    close: marks.close,
+  };
 };

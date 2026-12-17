@@ -1,5 +1,5 @@
 import type { Vault } from '@yozz.app/vault';
-import type { VaultFileSummary } from '@yozz.app/vault-contract';
+import type { VaultFileSummary } from '@yozz.app/vault-contract/records';
 import type { VaultFileApi } from './api.ts';
 
 export type FileListing = {

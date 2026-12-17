@@ -1,14 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildMessage,
-  buildMessageParts,
-  encodeAttachmentBody,
-  encodeHeaderText,
-  formatDate,
-  formatMailbox,
-  quotedPrintable,
-  spliceMessage,
-} from './message.ts';
+import { encodeAttachmentBody } from './attachment-body.ts';
+import { encodeHeaderText, formatDate, formatMailbox } from './headers.ts';
+import { buildMessage, buildMessageParts, quotedPrintable, spliceMessage } from './message.ts';
 
 const decoder = new TextDecoder();
 const FIXED_DATE = Temporal.ZonedDateTime.from('2026-06-15T12:00:00[UTC]');

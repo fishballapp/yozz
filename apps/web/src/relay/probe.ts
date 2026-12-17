@@ -2,22 +2,14 @@ import type { AddressRecord, InboundAddress } from '@yozz.app/mail/addresses/rec
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { connectImap, connectSmtp } from './connection';
 
-/** What Connect runs before it stores a password: open, authenticate, close. */
-
-export const testImap = async (
-  imap: InboundAddress['imap'],
+const probe = async (
+  opening: Promise<Result<{ readonly close: () => Promise<void> }, MailConnectionFailure>>,
 ): Promise<Result<void, MailConnectionFailure>> => {
-  const connRes = await connectImap(imap);
-  if (!connRes.ok) return { ok: false, error: connRes.error };
-  await connRes.value.close();
+  const result = await opening;
+  if (!result.ok) return result;
+  await result.value.close();
   return { ok: true, value: undefined };
 };
 
-export const testSmtp = async (
-  smtp: AddressRecord['smtp'],
-): Promise<Result<void, MailConnectionFailure>> => {
-  const conn = await connectSmtp(smtp);
-  if (!conn.ok) return conn;
-  await conn.value.close();
-  return { ok: true, value: undefined };
-};
+export const testImap = (imap: InboundAddress['imap']) => probe(connectImap(imap));
+export const testSmtp = (smtp: AddressRecord['smtp']) => probe(connectSmtp(smtp));

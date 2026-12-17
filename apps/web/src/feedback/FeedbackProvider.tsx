@@ -1,509 +1,479 @@
-import {
-  createIdempotencyKey,
-  type FeedbackKind,
-  isPreviewableImage,
-  LOCALE_PATTERN,
-  type SubmitFeedbackRequest,
-  submitFeedback,
-  type UploadAttachmentOutcome,
-  type UploadedAttachment,
-  uploadAttachment,
-} from '@internal/feedback';
+import * as fb from '@internal/feedback';
 import { useRouter } from '@tanstack/react-router';
-import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  use,
-  useCallback,
-  useEffect,
-  useMemo,
-  useReducer,
-  useRef,
-  useState,
-} from 'react';
+import { formatMailDiagnostic, type MailDiagnostic } from '@yozz.app/mail/diagnostics';
+import type { ReactNode, RefObject } from 'react';
+import { createContext, use, useEffect, useMemo, useRef, useState } from 'react';
 import { useVault } from '../vault/session';
 import { FEEDBACK_APP_SLUG, feedbackEnvironment, getFeedbackBaseUrl } from './config';
-import { addedAnnouncement, isRetryableUpload, planSelection, removedAnnouncement } from './copy';
-import {
-  buildPayload,
-  createDraft,
-  type FeedbackAttachment,
-  type FeedbackDraft,
-  feedbackReducer,
-  needsUpload,
-  validationOf,
-} from './model';
+import * as copy from './copy';
 import { toFeedbackScreen } from './screen';
 
-/** Where the dialog is mounted: at the root, or inside the composer so it dims the composer too. */
 export type FeedbackHost = 'root' | 'compose';
-
-type OpenFeedbackOptions = {
-  readonly kind?: FeedbackKind;
-  readonly host?: FeedbackHost;
-  /** Where focus lands on close when the control that opened it is gone (the mobile rail). */
-  readonly returnFocusTo?: RefObject<HTMLElement | null>;
-  /** The mail failure a Report a problem link stood beside; offered, never sent unasked. */
-  readonly diagnostic?: MailDiagnostic;
+export type AttachmentStatus =
+  | { readonly kind: 'ready' | 'queued' | 'paused' | 'needs_reupload' }
+  | { readonly kind: 'uploading'; readonly percent: number | undefined }
+  | { readonly kind: 'uploaded'; readonly uploaded: fb.UploadedAttachment }
+  | { readonly kind: 'failed'; readonly failure: fb.UploadAttachmentFailure };
+export type FeedbackAttachment = Readonly<{
+  key: string;
+  file: File;
+  previewUrl?: string;
+  status: AttachmentStatus;
+}>;
+type FormNotice =
+  | { readonly kind: 'upload_stopped'; readonly key: string }
+  | { readonly kind: 'rate_limited'; readonly retryAfterSeconds?: number }
+  | { readonly kind: 'conflict' | 'invalid' | 'not_found' };
+type OpenOpts = Readonly<{
+  kind?: fb.FeedbackKind;
+  host?: FeedbackHost;
+  returnFocusTo?: RefObject<HTMLElement | null>;
+  diagnostic?: MailDiagnostic;
+}>;
+type FeedbackCtx = Readonly<{
+  isEnabled: boolean;
+  openFeedback: (o?: OpenOpts) => void;
+  rehostToRoot: () => void;
+}>;
+type WorkState = {
+  gen: number;
+  running: boolean;
+  abortUpload?: () => void;
+  submitAbort?: AbortController;
+  previews: Set<string>;
+  prevUserId: string | null;
 };
 
-type FeedbackContextValue = {
-  /** False when the build names no feedback service: no entry point renders. */
-  readonly isEnabled: boolean;
-  readonly openFeedback: (options?: OpenFeedbackOptions) => void;
-  /** The composer is going away under an open dialog: carry on at the root, losing nothing. */
-  readonly rehostToRoot: () => void;
+const DETAILS_PREFIX = 'Technical details:\n';
+const DETAILS_SEP = '\n\n---\n';
+
+type Frozen = Readonly<{ payload: fb.SubmitFeedbackRequest; reason: copy.AmbiguousReason }>;
+type Sent = Readonly<{ id: string; isDuplicate: boolean; attachmentCount: number; email?: string }>;
+type Init = OpenOpts & {
+  initialEmail?: string;
+  screen?: string;
+  locale?: string;
+  isOpen?: boolean;
 };
 
-const DISABLED: FeedbackContextValue = {
-  isEnabled: false,
-  openFeedback: () => {},
-  rehostToRoot: () => {},
+const createState = (init: Init = {}) => ({
+  phase: 'editing' as 'editing' | 'uploading' | 'sending' | 'frozen' | 'sent',
+  kind: init.kind,
+  message: '',
+  email: init.initialEmail ?? '',
+  initialEmail: init.initialEmail ?? '',
+  website: '',
+  attachments: [] as readonly FeedbackAttachment[],
+  screen: init.screen,
+  locale: init.locale,
+  diagnostic: init.diagnostic,
+  isDiagnosticIncluded: false,
+  hadEarlierAmbiguousAttempt: false,
+  isMessageMissing: false,
+  isEmailInvalid: false,
+  selectionErrors: [] as readonly string[],
+  notice: undefined as FormNotice | undefined,
+  frozen: undefined as Frozen | undefined,
+  sent: undefined as Sent | undefined,
+  idempotencyKey: fb.createIdempotencyKey(),
+  isOpen: init.isOpen ?? false,
+  host: init.host ?? ('root' as FeedbackHost),
+  returnFocusTo: init.returnFocusTo,
+  announcement: '',
+  isConfirmingClose: false,
+});
+
+export type FeedbackState = ReturnType<typeof createState>;
+export const maxUserMessageLength = (
+  diagnostic: MailDiagnostic | undefined,
+  isIncluded: boolean,
+) =>
+  isIncluded && diagnostic
+    ? fb.MAX_MESSAGE_LENGTH -
+      DETAILS_SEP.length -
+      DETAILS_PREFIX.length -
+      formatMailDiagnostic(diagnostic).length
+    : fb.MAX_MESSAGE_LENGTH;
+
+const buildPayload = (
+  state: FeedbackState,
+  attachmentIds: readonly string[],
+): fb.SubmitFeedbackRequest => {
+  const email = state.email.trim();
+  const details =
+    state.isDiagnosticIncluded && state.diagnostic
+      ? `${DETAILS_PREFIX}${formatMailDiagnostic(state.diagnostic)}`
+      : undefined;
+  const message = (() => {
+    if (!details) return state.message;
+    return state.message.trim() === '' ? details : `${state.message}${DETAILS_SEP}${details}`;
+  })();
+  return {
+    message,
+    source: 'in_app',
+    platform: 'web',
+    environment: feedbackEnvironment(),
+    idempotencyKey: state.idempotencyKey,
+    ...(state.kind && { kind: state.kind }),
+    ...(email && { email }),
+    ...(state.screen && { screen: state.screen }),
+    ...(state.locale && { locale: state.locale }),
+    ...(attachmentIds.length > 0 && { attachmentIds }),
+    ...(state.website && { website: state.website }),
+  };
 };
 
-/** Outside a provider, or in a build without a feedback service, feedback is simply off. */
-const FeedbackContext = createContext<FeedbackContextValue>(DISABLED);
+const DISABLED: FeedbackCtx = { isEnabled: false, openFeedback: () => {}, rehostToRoot: () => {} };
+const FeedbackContext = createContext<FeedbackCtx>(DISABLED);
+export const useFeedback = () => use(FeedbackContext);
 
-export const useFeedback = (): FeedbackContextValue => use(FeedbackContext);
-
-type FeedbackDialogValue = {
-  readonly baseUrl: string;
-  readonly isOpen: boolean;
-  readonly host: FeedbackHost;
-  readonly returnFocusTo: RefObject<HTMLElement | null> | undefined;
-  readonly loginEmail: string | undefined;
-  readonly draft: FeedbackDraft;
-  /** The polite line a screen reader hears when files come and go. */
-  readonly announcement: string;
-  readonly isConfirmingClose: boolean;
-  readonly setIsConfirmingClose: (isConfirming: boolean) => void;
-  readonly setKind: (kind: FeedbackKind | undefined) => void;
-  readonly setMessage: (message: string) => void;
-  readonly setEmail: (email: string) => void;
-  readonly setWebsite: (website: string) => void;
-  readonly setDiagnosticIncluded: (isIncluded: boolean) => void;
-  readonly addFiles: (files: readonly File[]) => void;
-  readonly removeAttachment: (key: string) => void;
-  readonly retryAttachment: (key: string) => void;
-  /** Starts the send; returns the field to focus when it was refused before anything left. */
-  readonly send: () => 'message' | 'email' | undefined;
-  readonly retrySend: () => void;
-  readonly editNote: () => void;
-  readonly sendAnother: () => void;
-  /** Stops whatever is in flight and closes; the draft goes once the exit has played. */
-  readonly close: () => void;
-  readonly finishClosing: () => void;
+const stopWork = (work: WorkState) => {
+  work.gen += 1;
+  work.running = false;
+  work.abortUpload?.();
+  work.abortUpload = undefined;
+  work.submitAbort?.abort();
+  work.submitAbort = undefined;
+};
+const revokePreviews = (work: WorkState) => {
+  for (const url of work.previews) URL.revokeObjectURL(url);
+  work.previews.clear();
+};
+const resetWork = (work: WorkState) => {
+  stopWork(work);
+  revokePreviews(work);
 };
 
+const buildDialog = (
+  baseUrl: string,
+  state: FeedbackState,
+  loginEmail: string | undefined,
+  work: WorkState,
+  liveRef: RefObject<{ state: FeedbackState; userId: string | null }>,
+  setState: (next: FeedbackState | ((prev: FeedbackState) => FeedbackState)) => void,
+) => {
+  const patch = (next: Partial<FeedbackState>) => setState(prev => ({ ...prev, ...next }));
+  const mapAtts = (
+    fn: (attachment: FeedbackAttachment) => AttachmentStatus,
+    extra: Partial<FeedbackState> = {},
+  ) =>
+    setState(prev => ({
+      ...prev,
+      ...extra,
+      attachments: prev.attachments.map(item => ({ ...item, status: fn(item) })),
+    }));
+  const setAtt = (key: string, status: AttachmentStatus) =>
+    mapAtts(item => (item.key === key ? status : item.status));
+  const isCurrent = (gen: number, uid: string | null) =>
+    gen === work.gen && (uid === null || liveRef.current.userId === uid);
+  const runWork = (body: (gen: number, uid: string | null) => Promise<void>) => {
+    const gen = work.gen;
+    const uid = liveRef.current.userId;
+    work.running = true;
+    void body(gen, uid).finally(() => {
+      if (gen === work.gen) work.running = false;
+    });
+  };
+  const uploadInOrder = async (
+    pending: readonly FeedbackAttachment[],
+    gen: number,
+    uid: string | null,
+  ) => {
+    const uploaded = new Map<string, fb.UploadedAttachment>();
+    if (pending.length === 0) return uploaded;
+    const pendingKeys = new Set(pending.map(item => item.key));
+    mapAtts(item => (pendingKeys.has(item.key) ? { kind: 'queued' } : item.status), {
+      phase: 'uploading',
+      notice: undefined,
+      selectionErrors: [],
+    });
+    for (const { key, file } of pending) {
+      if (!isCurrent(gen, uid)) return undefined;
+      setAtt(key, { kind: 'uploading', percent: undefined });
+      const { outcome, abort } = fb.uploadAttachment({
+        baseUrl,
+        app: FEEDBACK_APP_SLUG,
+        file,
+        onProgress: percent => {
+          if (gen === work.gen) setAtt(key, { kind: 'uploading', percent });
+        },
+      });
+      work.abortUpload = abort;
+      const result = await outcome;
+      if (work.abortUpload === abort) work.abortUpload = undefined;
+      if (!isCurrent(gen, uid) || result.kind === 'aborted') return undefined;
+      if (result.kind === 'failed') {
+        mapAtts(
+          item => {
+            if (item.key === key) return { kind: 'failed', failure: result.failure };
+            return item.status.kind === 'queued' ? { kind: 'paused' } : item.status;
+          },
+          { phase: 'editing', notice: { kind: 'upload_stopped', key } },
+        );
+        return undefined;
+      }
+      setAtt(key, { kind: 'uploaded', uploaded: result.attachment });
+      uploaded.set(key, result.attachment);
+    }
+    return uploaded;
+  };
+  const submit = async (payload: fb.SubmitFeedbackRequest, gen: number, uid: string | null) => {
+    if (!isCurrent(gen, uid)) return;
+    patch({ phase: 'sending', notice: undefined });
+    const controller = new AbortController();
+    work.submitAbort = controller;
+    const result = await fb.submitFeedback({
+      baseUrl,
+      app: FEEDBACK_APP_SLUG,
+      payload,
+      signal: controller.signal,
+    });
+    if (!isCurrent(gen, uid)) return;
+    work.submitAbort = undefined;
+    if (result.ok) {
+      revokePreviews(work);
+      return patch({
+        phase: 'sent',
+        frozen: undefined,
+        sent: {
+          id: result.id,
+          isDuplicate: result.isDuplicate,
+          attachmentCount: payload.attachmentIds?.length ?? 0,
+          email: payload.email,
+        },
+      });
+    }
+    if (result.reason === 'network' || result.reason === 'timeout' || result.reason === 'server') {
+      return patch({ phase: 'frozen', frozen: { payload, reason: result.reason } });
+    }
+    if (result.reason === 'conflict') {
+      return mapAtts(
+        item => (item.status.kind === 'uploaded' ? { kind: 'needs_reupload' } : item.status),
+        {
+          phase: 'editing',
+          frozen: undefined,
+          idempotencyKey: fb.createIdempotencyKey(),
+          notice: { kind: 'conflict' },
+        },
+      );
+    }
+    const notice: FormNotice =
+      result.reason === 'rate_limited'
+        ? { kind: 'rate_limited', retryAfterSeconds: result.retryAfterSeconds }
+        : { kind: result.reason };
+    setState(prev => ({ ...prev, phase: prev.frozen ? 'frozen' : 'editing', notice }));
+  };
+
+  const hasDiagnostic = state.isDiagnosticIncluded && state.diagnostic !== undefined;
+  const uploadedCount = state.attachments.filter(({ status }) => status.kind === 'uploaded').length;
+  const usedBytes = state.attachments.reduce((sum, { file }) => sum + file.size, 0);
+  const isClean =
+    state.phase === 'sent' ||
+    (state.phase === 'editing' &&
+      state.message.trim() === '' &&
+      state.attachments.length === 0 &&
+      state.email.trim() === state.initialEmail.trim() &&
+      !state.hadEarlierAmbiguousAttempt);
+
+  return {
+    baseUrl,
+    loginEmail,
+    state,
+    isEditable: state.phase === 'editing',
+    hasDiagnostic,
+    maxLen: maxUserMessageLength(state.diagnostic, state.isDiagnosticIncluded),
+    uploadedCount,
+    usedBytes,
+    isClean,
+    patch,
+    addFiles: (files: readonly File[]) => {
+      const { phase, attachments } = liveRef.current.state;
+      if (phase !== 'editing' || files.length === 0) return;
+      const { accepted, errors } = copy.planSelection({
+        files,
+        attachedCount: attachments.length,
+        attachedBytes: attachments.reduce((sum, { file }) => sum + file.size, 0),
+      });
+      const added = accepted.map(file => {
+        const previewUrl = fb.isPreviewableImage(file) ? URL.createObjectURL(file) : undefined;
+        if (previewUrl) work.previews.add(previewUrl);
+        return { key: crypto.randomUUID(), file, previewUrl, status: { kind: 'ready' } } as const;
+      });
+      setState(prev => ({
+        ...prev,
+        attachments: [...prev.attachments, ...added],
+        selectionErrors: errors,
+        ...(added.length > 0 && {
+          announcement: copy.addedAnnouncement(added.map(a => a.file.name)),
+        }),
+      }));
+    },
+    removeAttachment: (key: string) => {
+      const { phase, attachments } = liveRef.current.state;
+      const removed = attachments.find(a => a.key === key);
+      if (phase !== 'editing' || work.running || !removed) return;
+      if (removed.previewUrl) {
+        URL.revokeObjectURL(removed.previewUrl);
+        work.previews.delete(removed.previewUrl);
+      }
+      setState(prev => ({
+        ...prev,
+        attachments: prev.attachments.filter(a => a.key !== key),
+        selectionErrors: [],
+        notice:
+          prev.notice?.kind === 'upload_stopped' && prev.notice.key === key
+            ? undefined
+            : prev.notice,
+        announcement: copy.removedAnnouncement(removed.file.name),
+      }));
+    },
+    retryAttachment: (key: string) => {
+      const { phase, attachments } = liveRef.current.state;
+      const failed = attachments.find(a => a.key === key);
+      if (work.running || phase !== 'editing' || failed?.status.kind !== 'failed') return;
+      if (!copy.isRetryableUpload(failed.status.failure)) return;
+      runWork(async (gen, uid) => {
+        if ((await uploadInOrder([failed], gen, uid)) !== undefined) patch({ phase: 'editing' });
+      });
+    },
+    send: (): 'message' | 'email' | undefined => {
+      const snap = liveRef.current.state;
+      if (work.running || snap.phase !== 'editing') return undefined;
+      const isMessageMissing =
+        snap.message.trim() === '' && !(snap.isDiagnosticIncluded && snap.diagnostic);
+      const isMessageTooLong =
+        snap.message.length > maxUserMessageLength(snap.diagnostic, snap.isDiagnosticIncluded);
+      const isEmailInvalid =
+        snap.email.trim() !== '' && !fb.isValidFeedbackEmail(snap.email.trim());
+      if (isMessageMissing || isMessageTooLong || isEmailInvalid) {
+        patch({ isMessageMissing, isEmailInvalid });
+        return isMessageMissing || isMessageTooLong ? 'message' : 'email';
+      }
+      const now = Date.now();
+      const pending = snap.attachments.filter(
+        a => a.status.kind !== 'uploaded' || a.status.uploaded.expiresAt <= now,
+      );
+      runWork(async (gen, uid) => {
+        const uploaded = await uploadInOrder(pending, gen, uid);
+        if (uploaded === undefined || !isCurrent(gen, uid)) return;
+        const ids = snap.attachments.flatMap(({ key, status }) => {
+          const id =
+            uploaded.get(key)?.id ?? (status.kind === 'uploaded' ? status.uploaded.id : undefined);
+          return id ? [id] : [];
+        });
+        await submit(buildPayload(snap, ids), gen, uid);
+      });
+      return undefined;
+    },
+    retrySend: () => {
+      const { phase, frozen } = liveRef.current.state;
+      if (work.running || phase !== 'frozen' || !frozen) return;
+      runWork((gen, uid) => submit(frozen.payload, gen, uid));
+    },
+    editNote: () =>
+      patch({
+        phase: 'editing',
+        frozen: undefined,
+        notice: undefined,
+        hadEarlierAmbiguousAttempt: true,
+        idempotencyKey: fb.createIdempotencyKey(),
+      }),
+    sendAnother: () => {
+      const { screen, locale, diagnostic, host, returnFocusTo } = liveRef.current.state;
+      revokePreviews(work);
+      setState(
+        createState({
+          isOpen: true,
+          host,
+          returnFocusTo,
+          initialEmail: loginEmail ?? '',
+          screen,
+          locale,
+          diagnostic,
+        }),
+      );
+    },
+    close: () => {
+      stopWork(work);
+      patch({ isOpen: false, isConfirmingClose: false });
+    },
+    finishClosing: () => {
+      if (liveRef.current.state.isOpen) return;
+      revokePreviews(work);
+      setState(createState());
+    },
+  };
+};
+
+export type FeedbackDialogValue = ReturnType<typeof buildDialog>;
 const FeedbackDialogContext = createContext<FeedbackDialogValue | null>(null);
+export const useFeedbackDialog = () => use(FeedbackDialogContext);
 
-/** Null outside a provider or when feedback is off; the outlets then render nothing. */
-export const useFeedbackDialog = (): FeedbackDialogValue | null => use(FeedbackDialogContext);
-
-const localeOf = (): string | undefined => {
-  const { language } = navigator;
-  return LOCALE_PATTERN.test(language) ? language : undefined;
-};
-
-const emptyDraft = (): FeedbackDraft =>
-  createDraft({
-    kind: undefined,
-    initialEmail: '',
-    idempotencyKey: createIdempotencyKey(),
-    screen: undefined,
-    locale: undefined,
-  });
-
-/**
- * Owns the whole draft: its files, their `blob:` previews, the upload under way and the send. The
- * dialog itself is only a view, so moving it between the composer and the root loses nothing.
- */
 export const FeedbackProvider = ({ children }: { children: ReactNode }) => {
   const baseUrl = getFeedbackBaseUrl();
   const { session } = useVault();
   const router = useRouter();
-
-  const [draft, dispatch] = useReducer(feedbackReducer, undefined, emptyDraft);
-  const [isOpen, setIsOpen] = useState(false);
-  const [host, setHost] = useState<FeedbackHost>('root');
-  const [returnFocusTo, setReturnFocusTo] = useState<RefObject<HTMLElement | null>>();
-  const [announcement, setAnnouncement] = useState('');
-  const [isConfirmingClose, setIsConfirmingClose] = useState(false);
-
-  // Read by work that outlives a render, so it sees the draft, dialog and session as they are now.
   const userId = session?.userId ?? null;
-  const userIdRef = useRef(userId);
-  userIdRef.current = userId;
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const isOpenRef = useRef(isOpen);
-  isOpenRef.current = isOpen;
-  /** Moves on whenever the draft is thrown away, so work started for it lands nowhere. */
-  const generationRef = useRef(0);
-  const abortUploadRef = useRef<(() => void) | undefined>(undefined);
-  const submitAbortRef = useRef<AbortController | undefined>(undefined);
-  const isRunningRef = useRef(false);
-  const previewUrlsRef = useRef(new Set<string>());
+  const [state, setState] = useState<FeedbackState>(() => createState());
+  const liveRef = useRef({ state, userId, email: session?.email, router });
+  liveRef.current = { state, userId, email: session?.email, router };
+  const workRef = useRef<WorkState>({
+    gen: 0,
+    running: false,
+    previews: new Set(),
+    prevUserId: userId,
+  });
 
-  const stopWork = useCallback(() => {
-    generationRef.current += 1;
-    isRunningRef.current = false;
-    abortUploadRef.current?.();
-    abortUploadRef.current = undefined;
-    submitAbortRef.current?.abort();
-    submitAbortRef.current = undefined;
-  }, []);
-
-  const revokePreviews = useCallback(() => {
-    for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
-    previewUrlsRef.current.clear();
-  }, []);
-
-  const discardEverything = useCallback(() => {
-    stopWork();
-    revokePreviews();
-    dispatch({ type: 'reset', draft: emptyDraft() });
-    setIsConfirmingClose(false);
-    setAnnouncement('');
-    setIsOpen(false);
-  }, [stopWork, revokePreviews]);
-
-  useEffect(
-    () => () => {
-      stopWork();
-      revokePreviews();
-    },
-    [stopWork, revokePreviews],
-  );
-
-  // Signing out, or into another account, takes the draft and its files with it. Signing in under
-  // an open dialog (from a login screen) keeps what was typed.
-  const previousUserIdRef = useRef(userId);
+  useEffect(() => () => resetWork(workRef.current), []);
   useEffect(() => {
-    const previousUserId = previousUserIdRef.current;
-    previousUserIdRef.current = userId;
-    if (previousUserId !== null && previousUserId !== userId) discardEverything();
-  }, [userId, discardEverything]);
+    const prev = workRef.current.prevUserId;
+    workRef.current.prevUserId = userId;
+    if (prev !== null && prev !== userId) {
+      resetWork(workRef.current);
+      setState(createState());
+    }
+  }, [userId]);
 
-  const isRunCurrent = useCallback(
-    (generation: number, startedUserId: string | null): boolean =>
-      generation === generationRef.current &&
-      (startedUserId === null || userIdRef.current === startedUserId),
-    [],
-  );
-
-  const sessionEmail = session?.email;
-
-  const openFeedback = useCallback(
-    ({
-      kind,
-      host: nextHost = 'root',
-      returnFocusTo: nextReturnFocusTo,
-      diagnostic,
-    }: OpenFeedbackOptions = {}) => {
-      if (isOpenRef.current) return;
-      revokePreviews();
-      dispatch({
-        type: 'reset',
-        draft: createDraft({
-          kind,
-          initialEmail: sessionEmail ?? '',
-          idempotencyKey: createIdempotencyKey(),
-          screen: toFeedbackScreen(router.state.matches.at(-1)?.routeId),
-          locale: localeOf(),
-          diagnostic,
-        }),
-      });
-      setHost(nextHost);
-      setReturnFocusTo(nextReturnFocusTo);
-      setAnnouncement('');
-      setIsConfirmingClose(false);
-      setIsOpen(true);
-    },
-    [revokePreviews, router, sessionEmail],
-  );
-
-  const rehostToRoot = useCallback(() => {
-    setHost(current => (current === 'compose' ? 'root' : current));
-  }, []);
-
-  const contextValue = useMemo<FeedbackContextValue>(
-    () => (baseUrl === undefined ? DISABLED : { isEnabled: true, openFeedback, rehostToRoot }),
-    [baseUrl, openFeedback, rehostToRoot],
-  );
-
-  const uploadOne = useCallback(
-    async (
-      { key, file }: FeedbackAttachment,
-      generation: number,
-      serviceUrl: string,
-    ): Promise<UploadAttachmentOutcome> => {
-      dispatch({ type: 'uploadProgressed', key, percent: undefined });
-      const { outcome, abort } = uploadAttachment({
-        baseUrl: serviceUrl,
-        app: FEEDBACK_APP_SLUG,
-        file,
-        onProgress: percent => {
-          if (generation === generationRef.current) {
-            dispatch({ type: 'uploadProgressed', key, percent });
-          }
-        },
-      });
-      abortUploadRef.current = abort;
-      const result = await outcome;
-      if (abortUploadRef.current === abort) abortUploadRef.current = undefined;
-      return result;
-    },
-    [],
-  );
-
-  /** One file at a time, in order; stops at the first failure. Undefined when it did not finish. */
-  const uploadInOrder = useCallback(
-    async (
-      pending: readonly FeedbackAttachment[],
-      generation: number,
-      startedUserId: string | null,
-      serviceUrl: string,
-    ): Promise<ReadonlyMap<string, UploadedAttachment> | undefined> => {
-      const uploaded = new Map<string, UploadedAttachment>();
-      for (const attachment of pending) {
-        if (!isRunCurrent(generation, startedUserId)) return undefined;
-        const result = await uploadOne(attachment, generation, serviceUrl);
-        if (!isRunCurrent(generation, startedUserId) || result.kind === 'aborted') return undefined;
-        if (result.kind === 'failed') {
-          dispatch({ type: 'uploadFailed', key: attachment.key, failure: result.failure });
-          return undefined;
-        }
-        dispatch({ type: 'uploadSucceeded', key: attachment.key, uploaded: result.attachment });
-        uploaded.set(attachment.key, result.attachment);
-      }
-      return uploaded;
-    },
-    [isRunCurrent, uploadOne],
-  );
-
-  const submit = useCallback(
-    async (
-      payload: SubmitFeedbackRequest,
-      generation: number,
-      startedUserId: string | null,
-      serviceUrl: string,
-    ) => {
-      if (!isRunCurrent(generation, startedUserId)) return;
-      dispatch({ type: 'sendStarted' });
-      const controller = new AbortController();
-      submitAbortRef.current = controller;
-      const result = await submitFeedback({
-        baseUrl: serviceUrl,
-        app: FEEDBACK_APP_SLUG,
-        payload,
-        signal: controller.signal,
-      });
-      if (!isRunCurrent(generation, startedUserId)) return;
-      submitAbortRef.current = undefined;
-      if (result.ok) {
-        revokePreviews();
-        dispatch({
-          type: 'sendSucceeded',
-          sent: {
-            id: result.id,
-            isDuplicate: result.isDuplicate,
-            attachmentCount: payload.attachmentIds?.length ?? 0,
-            email: payload.email,
+  const contextValue = useMemo<FeedbackCtx>(
+    () =>
+      baseUrl === undefined
+        ? DISABLED
+        : {
+            isEnabled: true,
+            openFeedback: ({ kind, host = 'root', returnFocusTo, diagnostic } = {}) => {
+              if (liveRef.current.state.isOpen) return;
+              revokePreviews(workRef.current);
+              const { language } = navigator;
+              setState(
+                createState({
+                  kind,
+                  host,
+                  returnFocusTo,
+                  diagnostic,
+                  isOpen: true,
+                  initialEmail: liveRef.current.email ?? '',
+                  screen: toFeedbackScreen(liveRef.current.router.state.matches.at(-1)?.routeId),
+                  locale: fb.LOCALE_PATTERN.test(language) ? language : undefined,
+                }),
+              );
+            },
+            rehostToRoot: () =>
+              setState(prev => (prev.host === 'compose' ? { ...prev, host: 'root' } : prev)),
           },
-        });
-        return;
-      }
-      switch (result.reason) {
-        case 'network':
-        case 'timeout':
-        case 'server':
-          dispatch({ type: 'sendAmbiguous', payload, reason: result.reason });
-          return;
-        case 'conflict':
-          dispatch({ type: 'sendConflicted', idempotencyKey: createIdempotencyKey() });
-          return;
-        case 'rate_limited':
-          dispatch({
-            type: 'sendRefused',
-            notice: { kind: 'rate_limited', retryAfterSeconds: result.retryAfterSeconds },
-          });
-          return;
-        case 'invalid':
-        case 'not_found':
-          dispatch({ type: 'sendRefused', notice: { kind: result.reason } });
-          return;
-      }
-    },
-    [isRunCurrent, revokePreviews],
+    [baseUrl],
   );
 
-  const dialogValue = useMemo<FeedbackDialogValue | null>(() => {
-    if (baseUrl === undefined) return null;
-    return {
-      baseUrl,
-      isOpen,
-      host,
-      returnFocusTo,
-      loginEmail: sessionEmail,
-      draft,
-      announcement,
-      isConfirmingClose,
-      setIsConfirmingClose,
-      setKind: kind => dispatch({ type: 'kindChanged', kind }),
-      setMessage: message => dispatch({ type: 'messageChanged', message }),
-      setEmail: email => dispatch({ type: 'emailChanged', email }),
-      setWebsite: website => dispatch({ type: 'websiteChanged', website }),
-      setDiagnosticIncluded: isIncluded =>
-        dispatch({ type: 'diagnosticIncludedChanged', isIncluded }),
-      addFiles: files => {
-        const { phase, attachments } = draftRef.current;
-        if (phase !== 'editing' || files.length === 0) return;
-        const { accepted, errors } = planSelection({
-          files,
-          attachedCount: attachments.length,
-          attachedBytes: attachments.reduce((total, { file }) => total + file.size, 0),
-        });
-        const added = accepted.map(file => {
-          const previewUrl = isPreviewableImage(file) ? URL.createObjectURL(file) : undefined;
-          if (previewUrl !== undefined) previewUrlsRef.current.add(previewUrl);
-          return { key: crypto.randomUUID(), file, previewUrl, status: { kind: 'ready' } } as const;
-        });
-        dispatch({ type: 'filesAdded', attachments: added, errors });
-        if (added.length > 0) {
-          setAnnouncement(addedAnnouncement(added.map(({ file }) => file.name)));
-        }
-      },
-      removeAttachment: key => {
-        if (draftRef.current.phase !== 'editing' || isRunningRef.current) return;
-        const removed = draftRef.current.attachments.find(attachment => attachment.key === key);
-        if (removed === undefined) return;
-        if (removed.previewUrl !== undefined) {
-          URL.revokeObjectURL(removed.previewUrl);
-          previewUrlsRef.current.delete(removed.previewUrl);
-        }
-        dispatch({ type: 'attachmentRemoved', key });
-        setAnnouncement(removedAnnouncement(removed.file.name));
-      },
-      retryAttachment: key => {
-        const { phase, attachments } = draftRef.current;
-        const failed = attachments.find(attachment => attachment.key === key);
-        if (isRunningRef.current || phase !== 'editing' || failed?.status.kind !== 'failed') return;
-        if (!isRetryableUpload(failed.status.failure)) return;
-        const generation = generationRef.current;
-        const startedUserId = userIdRef.current;
-        isRunningRef.current = true;
-        dispatch({ type: 'uploadsBegan', keys: [key] });
-        void (async () => {
-          try {
-            const uploaded = await uploadInOrder([failed], generation, startedUserId, baseUrl);
-            if (uploaded !== undefined) dispatch({ type: 'uploadsSettled' });
-          } finally {
-            if (generation === generationRef.current) isRunningRef.current = false;
-          }
-        })();
-      },
-      send: () => {
-        const snapshot = draftRef.current;
-        if (isRunningRef.current || snapshot.phase !== 'editing') return undefined;
-        const { isMessageMissing, isMessageTooLong, isEmailInvalid } = validationOf(snapshot);
-        if (isMessageMissing || isMessageTooLong || isEmailInvalid) {
-          dispatch({ type: 'validationFailed', isMessageMissing, isEmailInvalid });
-          return isMessageMissing || isMessageTooLong ? 'message' : 'email';
-        }
-        const generation = generationRef.current;
-        const startedUserId = userIdRef.current;
-        const now = Date.now();
-        const pending = snapshot.attachments.filter(attachment => needsUpload(attachment, now));
-        isRunningRef.current = true;
-        void (async () => {
-          try {
-            const uploaded =
-              pending.length === 0
-                ? new Map<string, UploadedAttachment>()
-                : await (async () => {
-                    dispatch({ type: 'uploadsBegan', keys: pending.map(({ key }) => key) });
-                    return uploadInOrder(pending, generation, startedUserId, baseUrl);
-                  })();
-            if (uploaded === undefined || !isRunCurrent(generation, startedUserId)) return;
-            const attachmentIds = snapshot.attachments.flatMap(({ key, status }) => {
-              const id =
-                uploaded.get(key)?.id ??
-                (status.kind === 'uploaded' ? status.uploaded.id : undefined);
-              return id === undefined ? [] : [id];
-            });
-            await submit(
-              buildPayload({ draft: snapshot, attachmentIds, environment: feedbackEnvironment() }),
-              generation,
-              startedUserId,
-              baseUrl,
-            );
-          } finally {
-            if (generation === generationRef.current) isRunningRef.current = false;
-          }
-        })();
-        return undefined;
-      },
-      retrySend: () => {
-        const { phase, frozen } = draftRef.current;
-        if (isRunningRef.current || phase !== 'frozen' || frozen === undefined) return;
-        const generation = generationRef.current;
-        const startedUserId = userIdRef.current;
-        isRunningRef.current = true;
-        void submit(frozen.payload, generation, startedUserId, baseUrl).finally(() => {
-          if (generation === generationRef.current) isRunningRef.current = false;
-        });
-      },
-      editNote: () => dispatch({ type: 'noteEdited', idempotencyKey: createIdempotencyKey() }),
-      sendAnother: () => {
-        const { screen, locale, diagnostic } = draftRef.current;
-        revokePreviews();
-        dispatch({
-          type: 'reset',
-          draft: createDraft({
-            kind: undefined,
-            initialEmail: sessionEmail ?? '',
-            idempotencyKey: createIdempotencyKey(),
-            screen,
-            locale,
-            diagnostic,
-          }),
-        });
-        setAnnouncement('');
-      },
-      close: () => {
-        stopWork();
-        setIsConfirmingClose(false);
-        setIsOpen(false);
-      },
-      finishClosing: () => {
-        if (isOpenRef.current) return;
-        revokePreviews();
-        dispatch({ type: 'reset', draft: emptyDraft() });
-        setAnnouncement('');
-      },
-    };
-  }, [
-    baseUrl,
-    isOpen,
-    host,
-    returnFocusTo,
-    sessionEmail,
-    draft,
-    announcement,
-    isConfirmingClose,
-    isRunCurrent,
-    revokePreviews,
-    stopWork,
-    submit,
-    uploadInOrder,
-  ]);
-
+  const loginEmail = session?.email;
+  const dialog = useMemo(
+    () =>
+      baseUrl === undefined
+        ? null
+        : buildDialog(baseUrl, state, loginEmail, workRef.current, liveRef, setState),
+    [baseUrl, state, loginEmail],
+  );
   return (
     <FeedbackContext value={contextValue}>
-      <FeedbackDialogContext value={dialogValue}>{children}</FeedbackDialogContext>
+      <FeedbackDialogContext value={dialog}>{children}</FeedbackDialogContext>
     </FeedbackContext>
   );
 };

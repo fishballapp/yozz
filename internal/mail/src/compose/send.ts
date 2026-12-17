@@ -1,114 +1,102 @@
 import { renderHtml } from '@tanstack/markdown/html';
-import {
-  buildMessageParts,
-  encodeAttachmentBody,
-  encodeHeaderText,
-  spliceMessage,
-} from '@yozz.app/smtp';
-import { MAX_CIPHERTEXT_BYTES } from '@yozz.app/vault-contract';
+import * as Smtp from '@yozz.app/smtp';
+import { estimateSealedRecordBytes } from '@yozz.app/vault';
+import { MAX_CIPHERTEXT_BYTES } from '@yozz.app/vault-contract/constants';
 import { resolveFolders } from '../addresses/folder-names.ts';
 import { type AddressRecord, isInbound } from '../addresses/record.ts';
-import type { MailConnectionFailure, Result, RunTask } from '../connection.ts';
-import { savedName } from '../threads/attachment-content.ts';
-import { addressList, MAX_ATTACHMENT_BYTES } from './draft.ts';
-import type { DraftRecord, FileReference, FrozenMessage } from './draft-record.ts';
+import type { MailConnectionFailure } from '../connection.ts';
+import * as Connection from '../connection.ts';
+import { addressList } from '../message/address-list.ts';
+import { savedName } from '../message/file-name.ts';
+import type { FileReference } from '../message/file-reference.ts';
+import { MAX_ATTACHMENT_BYTES } from './draft.ts';
+import type { DraftRecord, FrozenMessage } from './draft-record.ts';
 import { MAIL_MARKDOWN } from './markdown.ts';
 
-export type OutgoingMail = {
-  readonly to: readonly string[];
-  readonly cc: readonly string[];
-  readonly bcc: readonly string[];
-  readonly subject: string;
-  /** The markdown source, sent as the text part beside its rendered HTML. */
-  readonly text: string;
-  readonly messageId: string;
-  readonly inReplyTo?: string;
-  readonly references?: readonly string[];
-  readonly attachments: readonly FileReference[];
-};
+const UTF8_ENCODER = new TextEncoder();
+const DEFAULT_MIME_TYPE = 'application/octet-stream';
 
-/** To, Cc, Bcc, each once (case-insensitively; some servers reject a repeat). `RCPT TO` is where Bcc exists. */
+export type OutgoingMail = Readonly<
+  Record<'to' | 'cc' | 'bcc', readonly string[]> &
+    Record<'subject' | 'text' | 'messageId', string> & {
+      inReplyTo?: string;
+      references?: readonly string[];
+      attachments: readonly FileReference[];
+    }
+>;
+export type SentCopyFailure = MailConnectionFailure | { readonly kind: 'no-sent-folder' };
+/** The message with its files left out; with none, `head` is the whole message. */
+export type OutgoingMessage = Readonly<{
+  head: Uint8Array<ArrayBuffer>;
+  splices: FrozenMessage['splices'];
+}>;
+/** `null` or a throw means the file cannot be read. */
+export type ReadFile = (fileId: string) => Promise<Uint8Array | null>;
+
+/** Each once, as some servers reject a repeat. `RCPT TO` is the only place SMTP carries Bcc. */
 export const envelopeRecipients = (
   mail: Pick<OutgoingMail, 'to' | 'cc' | 'bcc'>,
 ): readonly string[] => {
   const seen = new Set<string>();
   return [...mail.to, ...mail.cc, ...mail.bcc].filter(address => {
-    const key = address.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
+    const addressKey = address.toLowerCase();
+    if (seen.has(addressKey)) return false;
+    seen.add(addressKey);
     return true;
   });
 };
 
-export type SentCopyFailure = MailConnectionFailure | { readonly kind: 'no-sent-folder' };
-
-/** The message with its files left out; with none, `head` is the whole message. */
-export type OutgoingMessage = {
-  readonly head: Uint8Array<ArrayBuffer>;
-  readonly splices: FrozenMessage['splices'];
-};
-
-/** Strips RFC 2045 parenthesized comments linearly (respecting `\` escapes inside comments). */
-const withoutMimeComments = (value: string): string => {
-  let depth = 0;
-  let result = '';
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value.charAt(index);
-    if (depth > 0 && character === '\\') {
+/** RFC 5322 comments nest, and a backslash inside one escapes the character after it. */
+const withoutComments = (headerValue: string): string => {
+  let commentDepth = 0;
+  let uncommented = '';
+  for (let index = 0; index < headerValue.length; index += 1) {
+    const character = headerValue.charAt(index);
+    if (commentDepth > 0 && character === '\\') {
       index += 1;
-      continue;
+    } else if (character === '(') {
+      commentDepth += 1;
+    } else if (character === ')' && commentDepth > 0) {
+      commentDepth -= 1;
+    } else if (commentDepth === 0) {
+      uncommented += character;
     }
-    if (character === '(') {
-      depth += 1;
-      continue;
-    }
-    if (character === ')' && depth > 0) {
-      depth -= 1;
-      continue;
-    }
-    if (depth === 0) result += character;
   }
-  return result;
+  return uncommented;
 };
 
-/**
- * RFC 2046 §5.2.1 forbids base64 on `message/rfc822`, and `@yozz.app/smtp` base64-encodes every
- * attachment part. Sending `.eml` files and `message/rfc822` claims as `application/octet-stream`
- * preserves exact wire bytes without violating MIME or changing frozen send claims.
- */
-const outgoingMimeTypeOf = (name: string, declared: string | undefined): string => {
-  const mimeType = declared ?? 'application/octet-stream';
-  const beforeParams = withoutMimeComments(mimeType).split(';', 1)[0] ?? '';
-  const bareType = beforeParams
+const mimeEssenceOf = (mimeType: string): string =>
+  (withoutComments(mimeType).split(';', 1)[0] ?? '')
     .trim()
     .replace(/\s*\/\s*/gu, '/')
     .toLowerCase();
-  if (bareType === 'message/rfc822' || savedName(name).toLowerCase().endsWith('.eml')) {
-    return 'application/octet-stream';
-  }
-  return mimeType;
-};
 
-/** Built once and stored: a rebuild would mint a fresh Date header and boundary, and the recipient would see two messages. */
+/** RFC 2046 §5.2.1 forbids base64 on `message/rfc822`, and `@yozz.app/smtp` base64-encodes every part. */
+const outgoingMimeTypeOf = (name: string, declared = DEFAULT_MIME_TYPE): string =>
+  mimeEssenceOf(declared) === 'message/rfc822' || savedName(name).toLowerCase().endsWith('.eml')
+    ? DEFAULT_MIME_TYPE
+    : declared;
+
+/** Built once and stored: a rebuild would mint a fresh Date and boundary, so a resend would be a second message. */
 export const buildOutgoing = (
-  record: AddressRecord,
+  sender: AddressRecord,
   mail: OutgoingMail,
-): Result<OutgoingMessage, MailConnectionFailure> => {
-  const attachmentBytes = mail.attachments.reduce((sum, { size }) => sum + size, 0);
-  if (attachmentBytes > MAX_ATTACHMENT_BYTES) {
-    return { ok: false, error: { kind: 'error', detail: 'Attachments must total under 25 MiB.' } };
+): Connection.Result<OutgoingMessage, MailConnectionFailure> => {
+  if (
+    mail.attachments.reduce((totalBytes, { size }) => totalBytes + size, 0) > MAX_ATTACHMENT_BYTES
+  ) {
+    return Connection.errFail('Attachments must total under 25 MiB.');
   }
-  const { head, splices } = buildMessageParts({
-    from: { address: record.address, name: record.senderName },
+  const { head, splices } = Smtp.buildMessageParts({
+    from: { address: sender.address, name: sender.senderName },
     to: mail.to,
     cc: mail.cc,
     subject: mail.subject,
     date: Temporal.Now.zonedDateTimeISO(),
     messageId: mail.messageId,
     text: mail.text,
-    // A whole document: a bare fragment is what filters see from templating tools
-    // (docs/knowledge/email-deliverability.md).
-    // A named face too: with none, desktop Outlook sets the message in Times New Roman.
+    // A whole document, as filters distrust a bare fragment (docs/knowledge/email-deliverability.md),
+    // and a named face, without which desktop Outlook sets Times New Roman.
     html: `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><div style="font-family:Arial,Helvetica,sans-serif">${renderHtml(mail.text, MAIL_MARKDOWN)}</div></body></html>`,
     inReplyTo: mail.inReplyTo,
     references: mail.references,
@@ -117,58 +105,42 @@ export const buildOutgoing = (
       mimeType: outgoingMimeTypeOf(name, mimeType),
     })),
   });
-  return {
-    ok: true,
-    value: {
-      head,
-      splices: splices.map((at, index) => {
-        const file = mail.attachments[index];
-        if (file === undefined) throw new Error(`No file for attachment ${index}`);
-        return { at, fileId: file.id };
-      }),
-    },
-  };
-};
-
-/** `@yozz.app/vault`'s record: base64 of iv ‖ AES-GCM(tag) over the JSON of revision, key, plaintext. */
-const fitsVaultRecord = (naturalKey: string, plaintext: string): boolean => {
-  const sealedBytes =
-    12 +
-    16 +
-    new TextEncoder().encode(
-      JSON.stringify([String(Number.MAX_SAFE_INTEGER), naturalKey, plaintext]),
-    ).length;
-  return Math.ceil(sealedBytes / 3) * 4 <= MAX_CIPHERTEXT_BYTES;
+  return Connection.ok({
+    head,
+    splices: splices.map((at, index) => {
+      const file = mail.attachments[index];
+      if (!file) throw new Error(`No file for attachment ${index}`);
+      return { at, fileId: file.id };
+    }),
+  });
 };
 
 type DraftFields = Pick<
   DraftRecord,
   'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'inReplyTo' | 'references' | 'attachments'
 >;
-
 /**
- * The claim that freezes a draft: the message built once, and where its Sent copy goes. A claim keeps
- * the message but for its files in the draft's vault record, so text too long for one record is said
- * here, before anything is written, rather than as a failed claim.
+ * The claim that freezes a draft: the message built once, and where its Sent copy goes. Text too long
+ * for one vault record is refused here, before anything is written.
  */
 export const claimOf = (
-  identity: AddressRecord,
+  sender: AddressRecord,
   draftKey: string,
-  record: DraftFields,
+  draft: DraftFields,
   now: number,
-): Result<NonNullable<DraftRecord['send']>, MailConnectionFailure> => {
-  const messageId = `<${crypto.randomUUID()}@${record.from.slice(record.from.indexOf('@') + 1)}>`;
-  const bcc = addressList(record.bcc);
-  const built = buildOutgoing(identity, {
-    to: addressList(record.to),
-    cc: addressList(record.cc),
+): Connection.Result<NonNullable<DraftRecord['send']>, MailConnectionFailure> => {
+  const messageId = `<${crypto.randomUUID()}@${draft.from.slice(draft.from.indexOf('@') + 1)}>`;
+  const bcc = addressList(draft.bcc);
+  const built = buildOutgoing(sender, {
+    to: addressList(draft.to),
+    cc: addressList(draft.cc),
     bcc,
-    subject: record.subject,
-    text: record.body,
+    subject: draft.subject,
+    text: draft.body,
     messageId,
-    ...(record.inReplyTo === undefined ? {} : { inReplyTo: record.inReplyTo }),
-    ...(record.references === undefined ? {} : { references: record.references }),
-    attachments: record.attachments ?? [],
+    ...(draft.inReplyTo !== undefined && { inReplyTo: draft.inReplyTo }),
+    ...(draft.references !== undefined && { references: draft.references }),
+    attachments: draft.attachments ?? [],
   });
   if (!built.ok) return built;
   const send = {
@@ -179,122 +151,97 @@ export const claimOf = (
     message: {
       head: built.value.head.toBase64(),
       splices: built.value.splices,
-      ...(bcc.length === 0 ? {} : { bcc: [...bcc] }),
+      ...(bcc.length > 0 && { bcc: [...bcc] }),
     },
-    // The logical folder; the name is resolved against LIST at copy time.
-    target: isInbound(identity) ? { account: identity.address, folder: 'sent' } : 'vault',
+    target: isInbound(sender) ? { account: sender.address, folder: 'sent' } : 'vault',
   } satisfies NonNullable<DraftRecord['send']>;
-  // The record at its largest, as phase (2) leaves it: if that fits, every write before it does.
+  // The widest record this send can become, so that no later state outgrows the vault's cap.
   const claimed = {
-    ...record,
+    ...draft,
     contentVersion: Number.MAX_SAFE_INTEGER,
     updatedAt: now,
     send: {
       ...send,
-      locator: {
-        account: record.from,
-        folder: 'sent',
-        uidValidity: 2 ** 32,
-        uid: 2 ** 32,
-      },
+      locator: { account: draft.from, folder: 'sent', uidValidity: 2 ** 32, uid: 2 ** 32 },
     },
   };
-  if (!fitsVaultRecord(draftKey, JSON.stringify(claimed))) {
-    return {
-      ok: false,
-      error: {
-        kind: 'error',
-        detail: 'This message’s text is too long to send. Shorten it or trim the quoted thread.',
-      },
-    };
+  const sealedBytes = estimateSealedRecordBytes({
+    naturalKey: draftKey,
+    plaintext: JSON.stringify(claimed),
+  });
+  if (sealedBytes > MAX_CIPHERTEXT_BYTES) {
+    return Connection.errFail(
+      'This message’s text is too long to send. Shorten it or trim the quoted thread.',
+    );
   }
-  return { ok: true, value: send };
+  return Connection.ok(send);
 };
 
-/** Each file's bytes when a step needs them, by id; `null` or a throw means it cannot be read. */
-export type ReadFile = (fileId: string) => Promise<Uint8Array | null>;
-
-/** The bytes a frozen message always was: the head with each file's body at its splice. */
 export const assembleMessage = async (
   message: FrozenMessage,
   readFile: ReadFile,
   nameOf: (fileId: string) => string,
-): Promise<Result<Uint8Array, MailConnectionFailure>> => {
-  const unreadable = (fileId: string) =>
-    ({
-      ok: false,
-      error: { kind: 'error', detail: `Couldn’t download ${nameOf(fileId)}` },
-    }) as const;
+): Promise<Connection.Result<Uint8Array, MailConnectionFailure>> => {
   const bodies: Uint8Array[] = [];
   for (const { fileId } of message.splices) {
     const file = await readFile(fileId).catch(() => null);
-    if (file === null) return unreadable(fileId);
-    bodies.push(encodeAttachmentBody(file));
+    if (!file) return Connection.errFail(`Couldn’t download ${nameOf(fileId)}`);
+    bodies.push(Smtp.encodeAttachmentBody(file));
   }
-  return {
-    ok: true,
-    value: spliceMessage(
+  return Connection.ok(
+    Smtp.spliceMessage(
       {
         head: Uint8Array.fromBase64(message.head),
-        splices: message.splices.map(({ at }) => at),
+        splices: message.splices.map(splice => splice.at),
       },
       bodies,
     ),
-  };
+  );
 };
 
 /**
- * The Sent copy of `bytes`: the same message with a `Bcc` line in front, so the copy records who was
- * blind-copied. Never for SMTP, which would tell every recipient. In front of the assembled bytes, so
- * no file's splice offset moves.
+ * The Sent copy of `bytes`, which records who was blind-copied. Never for SMTP, which would tell
+ * every recipient.
  */
-export const withBccLine = (bytes: Uint8Array, bcc: readonly string[] | undefined): Uint8Array => {
-  if (bcc === undefined || bcc.length === 0) return bytes;
-  const list = bcc.join(', ');
-  // 7-bit either way: an address that is not ASCII (SMTPUTF8) goes as encoded words, not as raw bytes.
-  const line = /^[\x20-\x7e]*$/.test(list)
-    ? encodeHeaderText(`Bcc: ${list}`)
-    : `Bcc: ${encodeHeaderText(list)}`;
-  const head = new TextEncoder().encode(`${line}\r\n`);
-  const copy = new Uint8Array(head.length + bytes.length);
-  copy.set(head);
-  copy.set(bytes, head.length);
-  return copy;
+export const withBccLine = (bytes: Uint8Array, bcc?: readonly string[]): Uint8Array => {
+  if (!bcc?.length) return bytes;
+  const recipients = bcc.join(', ');
+  // 7-bit either way: an address that is not ASCII (SMTPUTF8) goes as encoded words, not raw bytes.
+  const headerLine = /^[\x20-\x7e]*$/.test(recipients)
+    ? Smtp.encodeHeaderText(`Bcc: ${recipients}`)
+    : `Bcc: ${Smtp.encodeHeaderText(recipients)}`;
+  const headerBytes = UTF8_ENCODER.encode(`${headerLine}\r\n`);
+  const messageWithBcc = new Uint8Array(headerBytes.length + bytes.length);
+  messageWithBcc.set(headerBytes);
+  messageWithBcc.set(bytes, headerBytes.length);
+  return messageWithBcc;
 };
 
 /**
- * The submission's end was written and its answer never read: the server may have taken the
- * message, so it is neither sent nor refused. Every other failure happened before the end of
- * `DATA`, when nothing can have gone out.
+ * The message's end was written and its answer never read: the server may have taken it, so it is
+ * neither sent nor refused. After every other failure nothing can have gone out.
  */
-export const isUnconfirmedSubmission = (failure: MailConnectionFailure): boolean =>
+export const isUnconfirmedSubmission = (failure: MailConnectionFailure) =>
   failure.kind === 'smtp' && failure.reason.kind === 'unconfirmed';
 
-type SentCopyLookup =
+type Lookup =
   | { readonly kind: 'no-sent-folder' }
   | { readonly kind: 'absent'; readonly sent: string }
   | { readonly kind: 'stored'; readonly locator: { uidValidity: number; uid: number } | null };
 
-/**
- * Searches the folder for its own Message-ID before appending, so a later run finds a copy that
- * landed. Message-ID, not `X-Yozz-Draft`: Forward Email indexes only the headers IMAP names.
- */
+/** Searches for its own Message-ID before appending, so a later run finds a copy that landed. */
 export const storeSentCopy = async (
-  run: RunTask,
+  run: Connection.RunTask,
   bytes: Uint8Array,
   messageId: string,
-): Promise<Result<{ uidValidity: number; uid: number } | null, SentCopyFailure>> => {
-  const lookup = await run<SentCopyLookup>({
-    priority: 'user',
-    effect: 'read',
-    retry: true,
-    run: async client => {
-      const folders = await resolveFolders(client);
-      if (!folders.ok) return folders;
-      const sent = folders.value.sent;
-      if (sent === undefined) return { ok: true, value: { kind: 'no-sent-folder' } };
-      const selected = await client.select(sent);
-      if (!selected.ok) return { ok: false, error: { kind: 'imap', reason: selected.reason } };
+): Promise<Connection.Result<{ uidValidity: number; uid: number } | null, SentCopyFailure>> => {
+  const lookup = await Connection.runSafe<Lookup>(
+    run,
+    { priority: 'user', effect: 'read', retry: true },
+    async client => {
+      const sent = Connection.unwrapRes(await resolveFolders(client)).sent;
+      if (!sent) return { kind: 'no-sent-folder' };
+      const selected = Connection.unwrap(await client.select(sent));
       const found = await client.uidSearch({
         key: 'HEADER',
         header: 'Message-ID',
@@ -302,36 +249,26 @@ export const storeSentCopy = async (
       });
       // A server that refuses the search gets the copy anyway; a lost connection gets a new search.
       if (!found.ok && found.reason.kind !== 'no' && found.reason.kind !== 'bad') {
-        return { ok: false, error: { kind: 'imap', reason: found.reason } };
+        Connection.bail({ kind: 'imap', reason: found.reason });
       }
-      const already = found.ok ? found.value.at(-1) : undefined;
-      if (already === undefined) return { ok: true, value: { kind: 'absent', sent } };
-      const uidValidity = selected.value.uidValidity;
+      const uid = found.ok ? found.value.at(-1) : undefined;
+      if (uid === undefined) return { kind: 'absent', sent };
       return {
-        ok: true,
-        value: {
-          kind: 'stored',
-          locator: uidValidity === null ? null : { uidValidity, uid: already },
-        },
+        kind: 'stored',
+        locator: selected.uidValidity === null ? null : { uidValidity: selected.uidValidity, uid },
       };
     },
-  });
+  );
   if (!lookup.ok) return lookup;
-  if (lookup.value.kind === 'no-sent-folder') {
-    return { ok: false, error: { kind: 'no-sent-folder' } };
-  }
-  if (lookup.value.kind === 'stored') return { ok: true, value: lookup.value.locator };
+  if (lookup.value.kind === 'no-sent-folder') return Connection.fail({ kind: 'no-sent-folder' });
+  if (lookup.value.kind === 'stored') return Connection.ok(lookup.value.locator);
   const { sent } = lookup.value;
   return run({
     priority: 'user',
     effect: 'write',
-    // A server can go on storing an upload after its connection is lost, so a search on a new one
-    // would miss the copy and upload a second.
+    // A server can go on storing an upload after its connection is lost, so a retry's search would
+    // miss that copy and upload a second.
     retry: false,
-    run: async client => {
-      const appended = await client.append(sent, bytes, ['\\Seen']);
-      if (!appended.ok) return { ok: false, error: { kind: 'imap', reason: appended.reason } };
-      return { ok: true, value: appended.value };
-    },
+    run: async client => Connection.fromImap(await client.append(sent, bytes, ['\\Seen'])),
   });
 };

@@ -1,7 +1,7 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
+import type { MovedCopy } from './mailbox-writes.ts';
 import type { OlderFrontier } from './paging.ts';
 import type { FolderSummaries, MailboxSummaries } from './summaries.ts';
-import type { MovedCopy } from './sync.ts';
 import type { Folder, Location, ThreadState } from './thread.ts';
 
 /**
@@ -22,16 +22,19 @@ export type FolderMatches = {
   /** When the lowest of `hits` arrived, while `rest` holds more. A list can't say what lies below it. */
   readonly reachedAt: number | null;
 };
+type MailboxAnswer = { readonly address: string; readonly matches: readonly FolderMatches[] };
 
 /** Laid over what earlier searches found, by uid; a folder renumbered since starts again. */
-export const withFound = (found: FolderSummaries, matches: FolderMatches): FolderSummaries => {
-  const read = found[matches.folder];
-  const held = read?.uidValidity === matches.uidValidity ? read.summaries : [];
-  const byUid = new Map([...held, ...matches.summaries].map(summary => [summary.uid, summary]));
-  return {
-    ...found,
-    [matches.folder]: { uidValidity: matches.uidValidity, summaries: [...byUid.values()] },
-  };
+export const withFound = (
+  found: FolderSummaries,
+  { folder, uidValidity, summaries }: FolderMatches,
+): FolderSummaries => {
+  const earlier = found[folder];
+  const heldSummaries = earlier?.uidValidity === uidValidity ? earlier.summaries : [];
+  const summaryByUid = new Map(
+    [...heldSummaries, ...summaries].map(summary => [summary.uid, summary]),
+  );
+  return { ...found, [folder]: { uidValidity, summaries: [...summaryByUid.values()] } };
 };
 
 /** A found copy's flag, after a write that reached it. Found mail is no sync's to refresh. */
@@ -40,26 +43,37 @@ export const foundAfterFlag = (
   folder: Folder,
   uids: readonly number[],
   flag: string,
-  isOn: boolean,
+  isSet: boolean,
 ): FolderSummaries => {
   const read = found[folder];
-  if (read === undefined) return found;
-  const touched = new Set(uids);
-  return {
+  if (!read) return found;
+  const writtenUids = new Set(uids);
+  const summaries = read.summaries.map(summary => {
+    if (!writtenUids.has(summary.uid)) return summary;
+    const otherFlags = summary.flags.filter(existing => existing !== flag);
+    return { ...summary, flags: isSet ? [...otherFlags, flag] : otherFlags };
+  });
+  return { ...found, [folder]: { ...read, summaries } };
+};
+
+const foundAfterMove = (found: FolderSummaries, { from, to }: MovedCopy): FolderSummaries => {
+  const source = found[from.folder];
+  const moved = source?.summaries.find(({ uid }) => uid === from.uid);
+  if (!source || !moved) return found;
+  const withoutMoved: FolderSummaries = {
     ...found,
-    [folder]: {
-      ...read,
-      summaries: read.summaries.map(summary =>
-        touched.has(summary.uid)
-          ? {
-              ...summary,
-              flags: isOn
-                ? [...new Set([...summary.flags, flag])]
-                : summary.flags.filter(candidate => candidate !== flag),
-            }
-          : summary,
-      ),
+    [from.folder]: {
+      ...source,
+      summaries: source.summaries.filter(({ uid }) => uid !== from.uid),
     },
+  };
+  if (!to) return withoutMoved;
+  const { folder, uid, uidValidity } = to;
+  const destination = withoutMoved[folder];
+  const heldSummaries = destination?.uidValidity === uidValidity ? destination.summaries : [];
+  return {
+    ...withoutMoved,
+    [folder]: { uidValidity, summaries: [...heldSummaries, { ...moved, uid }] },
   };
 };
 
@@ -67,45 +81,21 @@ export const foundAfterFlag = (
 export const foundAfterMoves = (
   found: FolderSummaries,
   moves: readonly MovedCopy[],
-): FolderSummaries =>
-  moves.reduce<FolderSummaries>((current, { from, to }) => {
-    const read = current[from.folder];
-    const moved = read?.summaries.find(({ uid }) => uid === from.uid);
-    if (read === undefined || moved === undefined) return current;
-    const left = {
-      ...current,
-      [from.folder]: {
-        ...read,
-        summaries: read.summaries.filter(({ uid }) => uid !== from.uid),
-      },
-    };
-    if (to === null) return left;
-    const there = left[to.folder];
-    return {
-      ...left,
-      [to.folder]: {
-        uidValidity: to.uidValidity,
-        summaries: [
-          ...(there?.uidValidity === to.uidValidity ? there.summaries : []),
-          { ...moved, uid: to.uid },
-        ],
-      },
-    };
-  }, found);
+): FolderSummaries => moves.reduce(foundAfterMove, found);
 
 /** A flag write's change, on every copy it reached that a search had found. */
 export const flagAfterWrite = (
   found: FolderSummaries,
   targets: readonly { readonly folder: Folder; readonly uids: readonly number[] }[],
   { key, value }: { readonly key: 'isUnread' | 'isStarred'; readonly value: boolean },
-): FolderSummaries =>
-  targets.reduce(
-    (current, { folder, uids }) =>
-      key === 'isUnread'
-        ? foundAfterFlag(current, folder, uids, '\\Seen', !value)
-        : foundAfterFlag(current, folder, uids, '\\Flagged', value),
+): FolderSummaries => {
+  const { flag, isSet } =
+    key === 'isUnread' ? { flag: '\\Seen', isSet: !value } : { flag: '\\Flagged', isSet: value };
+  return targets.reduce(
+    (current, { folder, uids }) => foundAfterFlag(current, folder, uids, flag, isSet),
     found,
   );
+};
 
 /** Any folder matched more than it read. */
 export const hasMoreMatches = (
@@ -113,64 +103,59 @@ export const hasMoreMatches = (
 ) => answers.some(({ matches }) => matches.some(({ rest }) => rest.length > 0));
 
 /** Each folder's newest answer: a page of older matches comes after the one before it. */
-const newestAnswers = (
-  answers: readonly { readonly address: string; readonly matches: readonly FolderMatches[] }[],
-) => [
-  ...new Map(
-    answers.flatMap(({ address, matches }) =>
-      matches.map(match => [`${address}/${match.folder}`, { address, match }] as const),
-    ),
-  ).values(),
-];
+const newestAnswers = (answers: readonly MailboxAnswer[]) => {
+  const answerByFolder = new Map<string, { mailbox: string; matches: FolderMatches }>();
+  for (const { address, matches } of answers) {
+    for (const folderMatches of matches) {
+      const key = `${address}/${folderMatches.folder}`;
+      answerByFolder.set(key, { mailbox: address, matches: folderMatches });
+    }
+  }
+  return answerByFolder.values();
+};
+
+type MatchesFrontier = OlderFrontier & { readonly matches: FolderMatches };
 
 /**
  * The folder whose read matches stop soonest, of those with more to read, or null when none has. As
  * with a list of what is synced, a row at or below where it stops could hide a match above it.
  */
-export const matchesFrontier = (
-  answers: readonly { readonly address: string; readonly matches: readonly FolderMatches[] }[],
-): (OlderFrontier & { readonly matches: FolderMatches }) | null =>
-  newestAnswers(answers)
-    .flatMap(({ address, match }) =>
-      match.rest.length > 0 && match.reachedAt !== null
-        ? [{ mailbox: address, folder: match.folder, reachedAt: match.reachedAt, matches: match }]
-        : [],
-    )
-    .toSorted((a, b) => b.reachedAt - a.reachedAt)[0] ?? null;
+export const matchesFrontier = (answers: readonly MailboxAnswer[]): MatchesFrontier | null => {
+  let soonest: MatchesFrontier | null = null;
+  for (const { mailbox, matches } of newestAnswers(answers)) {
+    const { folder, rest, reachedAt } = matches;
+    if (rest.length === 0 || reachedAt === null) continue;
+    if (!soonest || reachedAt > soonest.reachedAt) {
+      soonest = { mailbox, folder, reachedAt, matches };
+    }
+  }
+  return soonest;
+};
 
 const hitKey = ({ mailbox, folder, uid }: Omit<Location, 'uidValidity'>) =>
   `${mailbox}/${folder}/${uid}`;
 
 /**
- * What the mailboxes that answered add up to: the summaries to thread in beside the cache, whether
- * a conversation holds a match, and whether any folder had more than were read.
+ * What the mailboxes that answered add up to: the summaries to thread in beside the cache, whether a
+ * conversation holds a match, and whether any folder had more than were read.
  */
-export const assembleMatches = (
-  answers: readonly {
-    readonly address: string;
-    readonly matches: readonly FolderMatches[];
-  }[],
-) => {
-  const hits = new Set(
-    answers.flatMap(({ address, matches }) =>
-      matches.flatMap(({ folder, hits }) =>
-        hits.map(uid => hitKey({ mailbox: address, folder, uid })),
-      ),
-    ),
-  );
+export const assembleMatches = (answers: readonly MailboxAnswer[]) => {
+  const hitKeys = new Set<string>();
+  const extra: Record<string, FolderSummaries> = {};
+  for (const { address, matches } of answers) {
+    const byFolder: FolderSummaries = {};
+    for (const { folder, uidValidity, summaries, hits } of matches) {
+      byFolder[folder] = { uidValidity, summaries };
+      for (const uid of hits) hitKeys.add(hitKey({ mailbox: address, folder, uid }));
+    }
+    extra[address] = byFolder;
+  }
   return {
-    extra: Object.fromEntries(
-      answers.map(({ address, matches }) => [
-        address,
-        Object.fromEntries(
-          matches.map(({ folder, uidValidity, summaries }) => [folder, { uidValidity, summaries }]),
-        ) satisfies FolderSummaries,
-      ]),
-    ) satisfies MailboxSummaries,
+    extra: extra satisfies MailboxSummaries,
     hasMoreMatches: hasMoreMatches(answers),
-    isHit: (thread: ThreadState) =>
-      thread.messages.some(message =>
-        (message.locations ?? []).some(location => hits.has(hitKey(location))),
+    isHit: ({ messages }: ThreadState) =>
+      messages.some(({ locations = [] }) =>
+        locations.some(location => hitKeys.has(hitKey(location))),
       ),
   };
 };

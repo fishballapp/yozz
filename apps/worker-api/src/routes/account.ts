@@ -1,79 +1,50 @@
-import * as Effect from 'effect/Effect';
 import * as HttpRouter from 'effect/http/HttpRouter';
 import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import { createAuth } from '../auth.ts';
 import { deleteAccount } from '../db/account.ts';
 import { deleteAllFileObjects } from '../db/files.ts';
-import {
-  afterResponse,
-  dieOnReject,
-  requireFreshSession,
-  requireNamedSession,
-  WorkerEnv,
-} from '../http.ts';
-
-type CookieAttributes = Awaited<
-  ReturnType<typeof createAuth>['$context']
->['authCookies']['sessionToken']['attributes'];
+import type { RuntimeEnv } from '../env.ts';
+import { afterResponse, okResponse } from '../http.ts';
+import { freshSessionEndpoint } from '../http-auth.ts';
 
 /** Effect's cookie options take `sameSite` in lower case only. */
-const SAME_SITE = {
-  Lax: 'lax',
-  lax: 'lax',
-  Strict: 'strict',
-  strict: 'strict',
-  None: 'none',
-  none: 'none',
-} as const satisfies Record<NonNullable<CookieAttributes['sameSite']>, string>;
+const toSameSite = (sameSite: string | undefined) => {
+  const lowercased = sameSite?.toLowerCase();
+  return lowercased === 'lax' || lowercased === 'strict' || lowercased === 'none'
+    ? lowercased
+    : undefined;
+};
 
-const cookieOptionsOf = ({
-  domain,
-  expires,
-  path,
-  secure,
-  httpOnly,
-  partitioned,
-  sameSite,
-}: CookieAttributes) => ({
-  domain,
-  expires,
-  path: path ?? '/',
-  secure,
-  httpOnly,
-  partitioned,
-  sameSite: sameSite === undefined ? undefined : SAME_SITE[sameSite],
-});
+const okWithExpiredAuthCookies = async (env: RuntimeEnv) => {
+  const { authCookies } = await createAuth(env).$context;
+  return [authCookies.sessionToken, authCookies.sessionData, authCookies.dontRememberToken].reduce(
+    (response, { name, attributes }) =>
+      HttpServerResponse.setCookieUnsafe(response, name, '', {
+        ...attributes,
+        path: attributes.path ?? '/',
+        sameSite: toSameSite(attributes.sameSite),
+        maxAge: 0,
+      }),
+    okResponse,
+  );
+};
 
-/** The signed-in user and everything stored for them. The session dies with the rows, so the response also expires its cookies: there is no later sign-out to do it. */
-export const AccountRoutes = HttpRouter.add(
-  'DELETE',
-  '/api/v1/account',
-  Effect.gen(function* () {
-    const { user, session } = yield* requireNamedSession;
-    yield* requireFreshSession(session);
-    const env = yield* WorkerEnv;
-    const { id, email } = user;
+export const AccountRoutes = HttpRouter.addAll([
+  /**
+   * The signed-in user and everything stored for them. The session dies with the rows, so the
+   * response also expires its cookies: there is no later sign-out to do it.
+   */
+  freshSessionEndpoint('DELETE', '/api/v1/account', async (context, { user }) => {
+    const { env, database } = context;
     // Objects first: while the account stands, a failure here can be retried.
-    yield* dieOnReject(() => deleteAllFileObjects(env.FILES, id));
-    yield* dieOnReject(() => deleteAccount(env.DB, { userId: id, email }));
+    await deleteAllFileObjects(env.FILES, user.id);
+    await deleteAccount(database, { userId: user.id, email: user.email });
     // An upload whose `put` landed before the batch saw its row; the account answers either way.
-    yield* afterResponse(
-      dieOnReject(() => deleteAllFileObjects(env.FILES, id)),
+    afterResponse(
+      context,
+      deleteAllFileObjects(env.FILES, user.id),
       'sweeping a deleted account’s files failed',
     );
-
-    const { authCookies } = yield* dieOnReject(() => createAuth(env).$context);
-    return [
-      authCookies.sessionToken,
-      authCookies.sessionData,
-      authCookies.dontRememberToken,
-    ].reduce(
-      (response, { name, attributes }) =>
-        HttpServerResponse.setCookieUnsafe(response, name, '', {
-          ...cookieOptionsOf(attributes),
-          maxAge: 0,
-        }),
-      HttpServerResponse.jsonUnsafe({ ok: true }),
-    );
+    return okWithExpiredAuthCookies(env);
   }),
-);
+]);

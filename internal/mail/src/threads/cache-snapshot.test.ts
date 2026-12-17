@@ -109,7 +109,7 @@ const savedWorld = async (server: ReturnType<typeof fakeServer>) => {
   const records = fakeRecordStore();
   const files = fakeFileStore();
   const laptop = memoryMailCache();
-  await syncMailbox(server.run, laptop);
+  await syncMailbox({ run: server.run, cache: laptop });
   const writer = createSnapshotWriter({
     store: records.store,
     files: files.store,
@@ -146,7 +146,7 @@ describe('restoreSnapshot', () => {
     const records = fakeRecordStore();
     const files = fakeFileStore();
     const laptop = memoryMailCache();
-    await syncMailbox(fakeServer({ uidValidity: 7, uids: [1] }).run, laptop);
+    await syncMailbox({ run: fakeServer({ uidValidity: 7, uids: [1] }).run, cache: laptop });
     await laptop
       .folder('junk')
       .putSync({ name: 'Spam', uidValidity: 3, lastUid: 9, complete: true });
@@ -233,7 +233,7 @@ describe('restoreSnapshot', () => {
           mailbox: MAILBOX,
         }),
       ).toBe(false);
-      const { state } = await syncMailbox(server.run, phone);
+      const { state } = await syncMailbox({ run: server.run, cache: phone });
       expect(state.status).toBe('synced');
       expect(await uidsOf(phone)).toEqual([1, 2, 3]);
     },
@@ -330,7 +330,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
   ) => {
     const server = fakeServer({ uidValidity: 7, uids });
     const phone = memoryMailCache();
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     change(server);
     const { records, files } = await savedWorld(server);
     later(server);
@@ -392,7 +392,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
   ])('leaves the cache alone when the snapshot is %s', async (_label, later) => {
     const { server, phone, restore } = await staleWorld([1, 2, 3], () => {}, later);
     // The phone has caught up past the snapshot meanwhile, and filed mail the snapshot still lists.
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     await phone.folder('inbox').deleteSummaries([1]);
     const before = await phone.folder('inbox').listSummaries();
 
@@ -409,7 +409,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     expect(await restore()).toBe(false);
     expect(await uidsOf(phone)).toEqual([1, 2]);
     expect((await phone.folder('inbox').getSync())?.uidValidity).toBe(7);
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     expect(await uidsOf(phone)).toEqual([5, 6, 7]);
   });
 
@@ -469,7 +469,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     };
 
     expect(await restore({ cache: failing })).toBe(false);
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     await expectNoHiddenMail(phone, server);
   });
 
@@ -502,7 +502,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
 
     // The phone writes the next one itself.
     deliver(server, [4]);
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     const writer = createSnapshotWriter({
       store: records.store,
       files: files.store,
@@ -638,7 +638,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
 
     expect(await restore()).toBe(true);
     expect(await uidsOf(phone)).toEqual([1, 2, 3, 4, 5]);
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     expect(await uidsOf(phone)).toEqual([1, 2, 3, 4, 5]);
   });
 
@@ -676,7 +676,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     };
 
     expect(await restore({ cache: failing })).toBe(false);
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     expect(await uidsOf(phone)).toEqual([1, 2, 3, 4]);
     expect((await phone.folder('inbox').getSync())?.complete).toBe(true);
   });
@@ -693,7 +693,7 @@ describe('restoreSnapshot over a cache this device already has', () => {
     expect(await restore()).toBe(true);
     server.fetchSummariesBySeq.mockClear();
 
-    const { state } = await syncMailbox(server.run, phone);
+    const { state } = await syncMailbox({ run: server.run, cache: phone });
     expect(state.status).toBe('synced');
     expect(await uidsOf(phone)).toEqual(range(1, 262).filter(uid => uid !== 20 && uid !== 255));
     // Incremental from the snapshot's mark, with the kept pages' flags read and 20 dropped.
@@ -722,7 +722,7 @@ describe('the sync after a restore', () => {
       }),
     ).toBe(true);
     server.fetchSummariesBySeq.mockClear();
-    const { state } = await syncMailbox(server.run, phone);
+    const { state } = await syncMailbox({ run: server.run, cache: phone });
     expect(state.status).toBe('synced');
     return { server, phone };
   };
@@ -732,7 +732,7 @@ describe('the sync after a restore', () => {
     const phone = memoryMailCache();
     // Summaries written, the mark never was; uid 9 has since gone from the server.
     await phone.folder('inbox').putSummaries([summary(1, 1), summary(9, 2)]);
-    const { state } = await syncMailbox(server.run, phone);
+    const { state } = await syncMailbox({ run: server.run, cache: phone });
     expect(state.status).toBe('synced');
     expect(await uidsOf(phone)).toEqual([1, 2, 3]);
   });
@@ -763,14 +763,14 @@ describe('the sync after a restore', () => {
   it('misses no mail when a sync lands while the snapshot is being read', async () => {
     const server = fakeServer({ uidValidity: 7, uids: [1, 2] });
     const laptop = memoryMailCache();
-    await syncMailbox(server.run, laptop);
+    await syncMailbox({ run: server.run, cache: laptop });
     server.inbox.messages.push({ uid: 3, flags: [] });
     // The laptop's next sync lands between the snapshot's two reads of the inbox, whichever is first.
     let hasSynced = false;
     const thenSync = async <T>(folder: string, value: T): Promise<T> => {
       if (folder === 'inbox' && !hasSynced) {
         hasSynced = true;
-        await syncMailbox(server.run, laptop);
+        await syncMailbox({ run: server.run, cache: laptop });
       }
       return value;
     };
@@ -802,7 +802,7 @@ describe('the sync after a restore', () => {
       cache: phone,
       mailbox: MAILBOX,
     });
-    await syncMailbox(server.run, phone);
+    await syncMailbox({ run: server.run, cache: phone });
     expect(await uidsOf(phone)).toEqual([1, 2, 3, 4]);
   });
 });
@@ -811,7 +811,7 @@ describe('createSnapshotWriter', () => {
   const world = async () => {
     const server = fakeServer({ uidValidity: 7, uids: [1, 2, 3] });
     const cache = memoryMailCache();
-    await syncMailbox(server.run, cache);
+    await syncMailbox({ run: server.run, cache });
     const records = fakeRecordStore();
     const files = fakeFileStore();
     let time = 1_000_000;
@@ -880,7 +880,7 @@ describe('createSnapshotWriter', () => {
         await records.store.put(input);
         await cache.clear();
         server.inbox.messages = server.inbox.messages.filter(({ uid }) => uid !== 1);
-        await syncMailbox(server.run, cache);
+        await syncMailbox({ run: server.run, cache });
       },
     };
     expect(await writer(rebuilding).save(MAILBOX, cache)).toBe('saved');
@@ -892,7 +892,7 @@ describe('createSnapshotWriter', () => {
     const laptop = writer();
     expect(await laptop.save(MAILBOX, cache)).toBe('saved');
     server.inbox.messages.push({ uid: 4, flags: [] });
-    await syncMailbox(server.run, cache);
+    await syncMailbox({ run: server.run, cache });
     later(SNAPSHOT_INTERVAL_MS - 1);
     expect(await laptop.save(MAILBOX, cache)).toBe('skipped');
     // A second device, or a second CLI run, knows from the record.
@@ -919,7 +919,7 @@ describe('createSnapshotWriter', () => {
     await writer().save(MAILBOX, cache);
     const first = await fileIdNamed();
     server.inbox.messages.push({ uid: 4, flags: [] });
-    await syncMailbox(server.run, cache);
+    await syncMailbox({ run: server.run, cache });
     later(SNAPSHOT_INTERVAL_MS);
     expect(await writer().save(MAILBOX, cache)).toBe('saved');
     const second = await fileIdNamed();
@@ -931,7 +931,7 @@ describe('createSnapshotWriter', () => {
     const { server, cache, writer, later, records, files, fileIdNamed } = await world();
     await writer().save(MAILBOX, cache);
     server.inbox.messages.push({ uid: 4, flags: [] });
-    await syncMailbox(server.run, cache);
+    await syncMailbox({ run: server.run, cache });
     later(SNAPSHOT_INTERVAL_MS);
     // Another device swaps the record in between this one's read and its write.
     let winner: string | undefined;
@@ -953,7 +953,7 @@ describe('createSnapshotWriter', () => {
     await writer().save(MAILBOX, cache);
     const kept = await fileIdNamed();
     server.inbox.messages.push({ uid: 4, flags: [] });
-    await syncMailbox(server.run, cache);
+    await syncMailbox({ run: server.run, cache });
     later(SNAPSHOT_INTERVAL_MS);
     const full: FileStore = {
       ...files.store,

@@ -9,6 +9,12 @@
   "exports": {
     "./*": "./src/*.ts"
   },
+  "imports": {
+    "#html-tree": {
+      "browser": "./src/threads/html-tree.browser.ts",
+      "default": "./src/threads/html-tree.node.ts"
+    }
+  },
   "dependencies": {
     "@tanstack/markdown": "catalog:",
     "@yozz.app/imap": "workspace:*",

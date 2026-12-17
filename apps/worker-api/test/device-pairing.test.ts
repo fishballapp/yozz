@@ -10,17 +10,21 @@ import {
 } from '@yozz.app/vault';
 import {
   ACCOUNT_HEADER,
+  PAIRING_REDEEM_TTL_MS,
+  PAIRING_TTL_MS,
+} from '@yozz.app/vault-contract/constants';
+import {
   ApproverPairingStatusResponseSchema,
   ClaimPairingResponseSchema,
   CreateFromNewDevicePairingResponseSchema,
   CreateFromUnlockedPairingResponseSchema,
-  PAIRING_REDEEM_TTL_MS,
-  PAIRING_TTL_MS,
   PollPairingResponseSchema,
   RedeemPairingResponseSchema,
+} from '@yozz.app/vault-contract/pairing';
+import {
   UnlockStatusResponseSchema,
   UnlockStatusV2ResponseSchema,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/unlock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';

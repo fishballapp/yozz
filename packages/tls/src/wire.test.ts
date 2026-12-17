@@ -1,7 +1,8 @@
 import { CERTIFICATE_CURVE_OIDS, CERTIFICATE_SIGNATURE_ALGORITHM_OIDS } from '@yozz.app/x509';
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES } from '../vectors/rfc8448.ts';
-import { decodeHandshakeMessage, encodeProductionClientHello } from './handshake-messages.ts';
+import { encodeProductionClientHello } from './client-hello-encode.ts';
+import { decodeHandshakeMessage } from './handshake-messages.ts';
 import { generateKeyShare } from './key-share.ts';
 import {
   ALERT_DESCRIPTIONS,

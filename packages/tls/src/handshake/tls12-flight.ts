@@ -1,19 +1,27 @@
-import { decodeCertificate } from '@yozz.app/x509';
-import { decodeAlert } from '../alert.ts';
-import { decodeTls12HandshakeMessage, encodeTls12HandshakeMessage } from '../handshake-messages.ts';
-import { deriveSharedSecret, generateKeyShare } from '../key-share.ts';
+import type { SubjectPublicKeyInfo } from '@yozz.app/x509';
+import { deriveSharedSecret, generateKeyShare, isWellFormedPublicKey } from '../key-share.ts';
 import { publicKeyPin } from '../pinning.ts';
-import { openPlain, openTls12Aead, sealPlain, sealTls12Aead } from '../record.ts';
+import {
+  type AeadObserver,
+  openPlain,
+  openTls12Aead,
+  sealPlain,
+  sealTls12Aead,
+} from '../record.ts';
+import {
+  decodeTls12HandshakeMessage,
+  encodeTls12HandshakeMessage,
+  type Tls12HandshakeMessage,
+} from '../tls12-handshake-messages.ts';
 import {
   isTls12VerifyDataValid,
-  type Tls12KeyBlock,
   tls12ExtendedMasterSecret,
   tls12KeyBlock,
   tls12MasterSecret,
   tls12TranscriptHash,
   tls12VerifyData,
 } from '../tls12-key-schedule.ts';
-import { spkiEcNamedGroup, verifyServerKeyExchange } from '../verify.ts';
+import { PUBLIC_KEY_OIDS, spkiEcNamedGroup, verifyServerKeyExchange } from '../verify.ts';
 import {
   HANDSHAKE_TYPES,
   NAMED_GROUPS,
@@ -24,37 +32,53 @@ import {
   type Tls12SignatureScheme,
   tls12SignatureSchemeFromCode,
 } from '../wire.ts';
+import { createEpoch, type Epoch, openInEpoch, sealInEpoch } from './epoch.ts';
 import {
-  createTls12AeadSealer,
-  expectedKeyShareLength,
+  createWarningAlertHandler,
   type HandshakeFailure,
   type HandshakePeer,
-  MAX_WARNING_ALERTS,
+  TRUNCATED,
 } from './peer.ts';
-
-const RSA_ENCRYPTION_OID = '1.2.840.113549.1.1.1';
-const EC_PUBLIC_KEY_OID = '1.2.840.10045.2.1';
-const ED25519_OID = '1.3.101.112';
-
-type Expecting =
-  | 'certificate'
-  | 'server_key_exchange'
-  | 'cert_request_or_done'
-  | 'server_hello_done';
+import { validateServerCertificate } from './server-certificate.ts';
 
 export type CompletedTls12Flight = {
-  readonly suite: Tls12CipherSuite;
   readonly negotiatedGroup: NamedGroup;
   readonly peerSignatureScheme: Tls12SignatureScheme;
   readonly peerPublicKeyPin: string;
-  readonly masterSecret: Uint8Array<ArrayBuffer>;
-  readonly clientRandom: Uint8Array;
-  readonly serverRandom: Uint8Array;
-  readonly keys: Tls12KeyBlock;
-  readonly clientWriteSeq: bigint;
-  readonly serverReadSeq: bigint;
+  readonly masterSecret: Uint8Array;
+  /** Each carries on from the Finished it has already counted. */
+  readonly clientEpoch: Epoch;
+  readonly serverEpoch: Epoch;
 };
 
+type Tls12MessageKind = Tls12HandshakeMessage['kind'];
+type Tls12MessageOf<Kind extends Tls12MessageKind> = Extract<
+  Tls12HandshakeMessage,
+  { readonly kind: Kind }
+>;
+const isMessageOf = <Kind extends Tls12MessageKind>(
+  message: Tls12HandshakeMessage,
+  kinds: readonly Kind[],
+): message is Tls12MessageOf<Kind> => kinds.some(kind => kind === message.kind);
+
+const CHANGE_CIPHER_SPEC = 1;
+
+/** The leaf key must suit the negotiated suite's authentication, and a curve we offered. */
+const isLeafKeyUsable = (
+  { algorithm: { oid }, der }: SubjectPublicKeyInfo,
+  suite: Tls12CipherSuite,
+  offeredGroupCodes: ReadonlySet<number>,
+): boolean => {
+  if (TLS_1_2_CIPHER_SUITES[suite].auth === 'rsa') return oid === PUBLIC_KEY_OIDS.rsa;
+  // RFC 8422 §5.1.1: Ed25519 authenticates under the ECDSA suites.
+  if (oid === PUBLIC_KEY_OIDS.ed25519) return true;
+  if (oid !== PUBLIC_KEY_OIDS.ec) return false;
+  // §5.3: unlike in TLS 1.3, `supported_groups` constrains the certificate's curve too.
+  const curve = spkiEcNamedGroup(der);
+  return curve !== undefined && offeredGroupCodes.has(NAMED_GROUPS[curve]);
+};
+
+/** From the server's Certificate to its Finished. */
 export const completeTls12Flight = async ({
   peer,
   suite,
@@ -64,6 +88,7 @@ export const completeTls12Flight = async ({
   transcriptMessages,
   offeredGroupCodes,
   offeredSchemes,
+  onAeadRecord,
 }: {
   readonly peer: HandshakePeer;
   readonly suite: Tls12CipherSuite;
@@ -73,430 +98,183 @@ export const completeTls12Flight = async ({
   readonly transcriptMessages: readonly Uint8Array[];
   readonly offeredGroupCodes: ReadonlySet<number>;
   readonly offeredSchemes: readonly Tls12SignatureScheme[];
+  readonly onAeadRecord?: AeadObserver;
 }): Promise<{ readonly ok: true; readonly value: CompletedTls12Flight } | HandshakeFailure> => {
   const messages: Uint8Array[] = [...transcriptMessages];
-  let warningAlertsSeen = 0;
-
-  /** RFC 5246 §7.2.2: non-`close_notify` warning alerts are non-fatal in TLS 1.2, bounded by `MAX_WARNING_ALERTS`. */
-  const classifyAlert = (payload: Uint8Array): 'ignore' | 'too-many' | 'abort' => {
-    const alertRes = decodeAlert(payload);
-    if (
-      alertRes.ok &&
-      alertRes.alert.level === 'warning' &&
-      alertRes.alert.description !== 'close_notify'
-    ) {
-      warningAlertsSeen += 1;
-      return warningAlertsSeen > MAX_WARNING_ALERTS ? 'too-many' : 'ignore';
-    }
-    return 'abort';
-  };
-
-  const readPlainHandshakeMessage = async (): Promise<
-    { readonly ok: true; readonly bytes: Uint8Array } | HandshakeFailure
+  const onAlert = createWarningAlertHandler(peer);
+  const readMessage = async <Kind extends Tls12MessageKind>(
+    openRecord: Parameters<HandshakePeer['readHandshakeMessage']>[0],
+    ...expected: readonly Kind[]
+  ): Promise<
+    | { readonly ok: true; readonly bytes: Uint8Array; readonly message: Tls12MessageOf<Kind> }
+    | HandshakeFailure
   > => {
-    let extracted = peer.extractNextHandshakeMessage();
-    while (extracted.kind === 'need-more') {
-      const recResult = await peer.reader.readRecord();
-      if (!recResult.ok) {
-        if (recResult.kind === 'truncated') {
-          return { ok: false, reason: { kind: 'truncated' } };
-        }
-        return peer.failAlert(recResult.description);
-      }
-      if (recResult.kind === 'eof') {
-        return { ok: false, reason: { kind: 'truncated' } };
-      }
-
-      const plainRes = openPlain(recResult.record);
-      if (!plainRes.ok) {
-        return peer.failAlert(plainRes.description);
-      }
-      if (plainRes.type === 'alert') {
-        const verdict = classifyAlert(plainRes.payload);
-        if (verdict === 'ignore') continue;
-        if (verdict === 'too-many') return peer.failAlert('unexpected_message');
-        return peer.failAlertPayload(plainRes.payload);
-      }
-      // RFC 5246 §6.2.1: zero-length handshake fragments and non-handshake records before SHD are forbidden.
-      if (plainRes.type !== 'handshake' || plainRes.payload.length === 0) {
-        return peer.failAlert('unexpected_message');
-      }
-
-      peer.pushHandshakeBytes(plainRes.payload);
-      extracted = peer.extractNextHandshakeMessage();
+    const read = await peer.readHandshakeMessage(openRecord, { onAlert });
+    if (!read.ok) return read;
+    const { bytes } = read;
+    // The type before the body, so a malformed message out of turn is still `unexpected_message`.
+    if (!expected.some(kind => HANDSHAKE_TYPES[kind] === bytes[0])) {
+      return peer.failAlert('unexpected_message');
     }
-
-    if (extracted.kind === 'overflow') {
-      return peer.failAlert('decode_error');
-    }
-    return { ok: true, bytes: extracted.bytes };
+    const decoded = decodeTls12HandshakeMessage(bytes);
+    if (!decoded.ok) return peer.failAlert(decoded.description);
+    const message = decoded.value;
+    return isMessageOf(message, expected)
+      ? { ok: true, bytes, message }
+      : peer.failAlert('unexpected_message');
   };
 
-  let expecting: Expecting = 'certificate';
-  let leafCert: ReturnType<typeof decodeCertificate> | undefined;
-  let validatedSpkiDer: Uint8Array | undefined;
-  let negotiatedGroup: NamedGroup | undefined;
-  let serverPublicKey: Uint8Array | undefined;
-  let peerSignatureScheme: Tls12SignatureScheme | undefined;
-  let peerPublicKeyPin: string | undefined;
-  let wasCertificateRequested = false;
-
-  while (true) {
-    const nextRes = await readPlainHandshakeMessage();
-    if (!nextRes.ok) return nextRes;
-    const msgBytes = nextRes.bytes;
-
-    // Check the handshake type against the state machine BEFORE decoding the body, so a malformed
-    // wrong-type message (e.g. an unsigned ServerKeyExchange sent in place of Certificate) raises
-    // `unexpected_message` rather than `decode_error`.
-    const msgType = msgBytes[0];
-    const isExpectedType = (() => {
-      if (expecting === 'certificate') return msgType === HANDSHAKE_TYPES.certificate;
-      if (expecting === 'server_key_exchange') {
-        return msgType === HANDSHAKE_TYPES.server_key_exchange;
-      }
-      if (expecting === 'cert_request_or_done') {
-        return (
-          msgType === HANDSHAKE_TYPES.certificate_request ||
-          msgType === HANDSHAKE_TYPES.server_hello_done
-        );
-      }
-      return msgType === HANDSHAKE_TYPES.server_hello_done;
-    })();
-    if (!isExpectedType) {
-      return peer.failAlert('unexpected_message');
-    }
-
-    const decoded = decodeTls12HandshakeMessage(msgBytes);
-    if (!decoded.ok) {
-      return peer.failAlert(decoded.description);
-    }
-    const msg = decoded.value;
-
-    if (expecting === 'certificate') {
-      if (msg.kind !== 'certificate') {
-        return peer.failAlert('unexpected_message');
-      }
-      const leafDer = msg.certificateList[0];
-      if (leafDer === undefined) {
-        return peer.failAlert('decode_error');
-      }
-
-      const pathRes = await peer.validatePeerChain({
-        leafDer,
-        intermediateDer: msg.certificateList.slice(1),
-      });
-      if (!pathRes.ok) {
-        return peer.failValidation(pathRes.reason, 'peer-sent');
-      }
-
-      const decodedLeaf = (() => {
-        try {
-          return decodeCertificate(leafDer);
-        } catch {
-          return undefined;
-        }
-      })();
-      if (decodedLeaf === undefined) {
-        return peer.failAlert('bad_certificate');
-      }
-
-      const leafOid = decodedLeaf.subjectPublicKeyInfo.algorithm.oid;
-      const expectedAuth = TLS_1_2_CIPHER_SUITES[suite].auth;
-      // RFC 8422 §5.1.1: Ed25519 authenticates under the ECDSA cipher suites.
-      const isKeyAuthMatch =
-        expectedAuth === 'rsa'
-          ? leafOid === RSA_ENCRYPTION_OID
-          : leafOid === EC_PUBLIC_KEY_OID || leafOid === ED25519_OID;
-      if (!isKeyAuthMatch) {
-        return peer.failAlert('illegal_parameter');
-      }
-
-      // RFC 8422 §5.1.1 / §5.3: under TLS 1.2, an ECDSA leaf key's curve must be one we offered in
-      // `supported_groups` (unlike TLS 1.3, where `signature_algorithms` constrains it).
-      if (leafOid === EC_PUBLIC_KEY_OID) {
-        const leafGroup = spkiEcNamedGroup(decodedLeaf.subjectPublicKeyInfo.der);
-        if (leafGroup === undefined || !offeredGroupCodes.has(NAMED_GROUPS[leafGroup])) {
-          return peer.failAlert('illegal_parameter');
-        }
-      }
-
-      leafCert = decodedLeaf;
-      validatedSpkiDer = pathRes.path.leafSubjectPublicKeyInfoDer;
-      messages.push(msgBytes);
-      expecting = 'server_key_exchange';
-      continue;
-    }
-
-    if (expecting === 'server_key_exchange') {
-      if (msg.kind !== 'server_key_exchange') {
-        return peer.failAlert('unexpected_message');
-      }
-      const group = namedGroupFromCode(msg.namedCurve);
-      if (group === undefined || !offeredGroupCodes.has(msg.namedCurve)) {
-        return peer.failAlert('illegal_parameter');
-      }
-      const expectedLen = expectedKeyShareLength(group);
-      if (
-        msg.publicKey.length !== expectedLen ||
-        (group !== 'x25519' && msg.publicKey[0] !== 0x04)
-      ) {
-        return peer.failAlert('illegal_parameter');
-      }
-      const scheme = tls12SignatureSchemeFromCode(msg.scheme);
-      if (scheme === undefined || !offeredSchemes.includes(scheme)) {
-        return peer.failAlert('illegal_parameter');
-      }
-      if (leafCert === undefined || validatedSpkiDer === undefined) {
-        throw new Error('TLS 1.2 leaf certificate is undefined');
-      }
-
-      const verifyRes = await verifyServerKeyExchange({
-        scheme: msg.scheme,
-        signature: msg.signature,
-        spkiDer: leafCert.subjectPublicKeyInfo.der,
-        algorithmOid: leafCert.subjectPublicKeyInfo.algorithm.oid,
-        clientRandom,
-        serverRandom,
-        serverParams: msg.serverParams,
-      });
-      if (!verifyRes.ok) {
-        return peer.failAlert(verifyRes.description);
-      }
-
-      // Learned only after the server proves possession of the leaf key.
-      peerPublicKeyPin = await publicKeyPin(validatedSpkiDer);
-      negotiatedGroup = group;
-      serverPublicKey = msg.publicKey;
-      peerSignatureScheme = scheme;
-      messages.push(msgBytes);
-      expecting = 'cert_request_or_done';
-      continue;
-    }
-
-    if (expecting === 'cert_request_or_done' && msg.kind === 'certificate_request') {
-      wasCertificateRequested = true;
-      messages.push(msgBytes);
-      expecting = 'server_hello_done';
-      continue;
-    }
-
-    if (msg.kind !== 'server_hello_done') {
-      return peer.failAlert('unexpected_message');
-    }
-
-    messages.push(msgBytes);
-    if (peer.hasBufferedHandshakeBytes()) {
-      return peer.failAlert('unexpected_message');
-    }
-    break;
-  }
-
-  if (
-    negotiatedGroup === undefined ||
-    serverPublicKey === undefined ||
-    peerSignatureScheme === undefined ||
-    peerPublicKeyPin === undefined
-  ) {
-    throw new Error('TLS 1.2 ServerKeyExchange state incomplete');
-  }
-
-  const clientShare = await generateKeyShare(negotiatedGroup);
-  const premasterSecret = await (async () => {
-    try {
-      return await deriveSharedSecret(negotiatedGroup, clientShare.privateKey, serverPublicKey);
-    } catch {
-      return undefined;
-    }
-  })();
-  if (premasterSecret === undefined) {
+  const certificate = await readMessage(openPlain, 'certificate');
+  if (!certificate.ok) return certificate;
+  const [leafDer, ...intermediateDer] = certificate.message.certificateList;
+  if (leafDer === undefined) return peer.failAlert('decode_error');
+  const validated = await validateServerCertificate(peer, { leafDer, intermediateDer });
+  if (!validated.ok) return validated;
+  const { publicKey, validatedSpkiDer } = validated;
+  if (!isLeafKeyUsable(publicKey, suite, offeredGroupCodes)) {
     return peer.failAlert('illegal_parameter');
   }
+  messages.push(certificate.bytes);
 
-  if (wasCertificateRequested) {
-    const emptyCertMsg = encodeTls12HandshakeMessage({
-      kind: 'certificate',
-      certificateList: [],
-    });
-    messages.push(emptyCertMsg);
-    if (!(await peer.writeToPeer(sealPlain('handshake', emptyCertMsg)))) {
-      return { ok: false, reason: { kind: 'truncated' } };
-    }
+  const serverKeyExchange = await readMessage(openPlain, 'server_key_exchange');
+  if (!serverKeyExchange.ok) return serverKeyExchange;
+  const {
+    namedCurve,
+    publicKey: serverShare,
+    scheme: schemeCode,
+    signature,
+    serverParams,
+  } = serverKeyExchange.message;
+  const negotiatedGroup = namedGroupFromCode(namedCurve);
+  const peerSignatureScheme = tls12SignatureSchemeFromCode(schemeCode);
+  if (
+    negotiatedGroup === undefined ||
+    !offeredGroupCodes.has(namedCurve) ||
+    !isWellFormedPublicKey(negotiatedGroup, serverShare) ||
+    peerSignatureScheme === undefined ||
+    !offeredSchemes.includes(peerSignatureScheme)
+  ) {
+    return peer.failAlert('illegal_parameter');
   }
-
-  const ckeMsg = encodeTls12HandshakeMessage({
-    kind: 'client_key_exchange',
-    publicKey: clientShare.publicKey,
+  const verified = await verifyServerKeyExchange({
+    scheme: schemeCode,
+    signature,
+    spkiDer: publicKey.der,
+    algorithmOid: publicKey.algorithm.oid,
+    clientRandom,
+    serverRandom,
+    serverParams,
   });
-  messages.push(ckeMsg);
-  if (!(await peer.writeToPeer(sealPlain('handshake', ckeMsg)))) {
-    return { ok: false, reason: { kind: 'truncated' } };
+  if (!verified.ok) return peer.failAlert(verified.description);
+  messages.push(serverKeyExchange.bytes);
+
+  const requestOrDone = await readMessage(openPlain, 'certificate_request', 'server_hello_done');
+  if (!requestOrDone.ok) return requestOrDone;
+  messages.push(requestOrDone.bytes);
+  const isClientCertificateRequested = requestOrDone.message.kind === 'certificate_request';
+  if (isClientCertificateRequested) {
+    const serverHelloDone = await readMessage(openPlain, 'server_hello_done');
+    if (!serverHelloDone.ok) return serverHelloDone;
+    messages.push(serverHelloDone.bytes);
+  }
+  if (peer.hasBufferedHandshakeBytes()) return peer.failAlert('unexpected_message');
+
+  const clientShare = await generateKeyShare(negotiatedGroup);
+  const premaster = await (async () => {
+    try {
+      return await deriveSharedSecret(negotiatedGroup, clientShare.privateKey, serverShare);
+    } catch {
+      return null;
+    }
+  })();
+  if (premaster === null) return peer.failAlert('illegal_parameter');
+  const clientMessages: readonly Tls12HandshakeMessage[] = [
+    ...(isClientCertificateRequested
+      ? [{ kind: 'certificate' as const, certificateList: [] }]
+      : []),
+    { kind: 'client_key_exchange', publicKey: clientShare.publicKey },
+  ];
+  for (const clientMessage of clientMessages) {
+    const bytes = encodeTls12HandshakeMessage(clientMessage);
+    messages.push(bytes);
+    if (!(await peer.writeToPeer(sealPlain('handshake', bytes)))) return TRUNCATED;
   }
 
-  // RFC 7627 §3 / RFC 5246 §7.4.9: without a client CertificateVerify, the transcript through
-  // ClientKeyExchange is both the EMS session_hash and the client Finished hash.
-  const hashBeforeClientFinished = await tls12TranscriptHash(suite, ...messages);
+  // We never send a CertificateVerify, so this is both RFC 7627 §3's session_hash and what our
+  // Finished covers.
+  const clientFlightHash = await tls12TranscriptHash(suite, ...messages);
   const masterSecret = hasExtendedMasterSecret
-    ? await tls12ExtendedMasterSecret(suite, premasterSecret, hashBeforeClientFinished)
-    : await tls12MasterSecret(suite, premasterSecret, clientRandom, serverRandom);
-  const keys = await tls12KeyBlock(suite, masterSecret, clientRandom, serverRandom);
+    ? await tls12ExtendedMasterSecret(suite, premaster, clientFlightHash)
+    : await tls12MasterSecret(suite, premaster, clientRandom, serverRandom);
+  const [keys, clientVerifyData] = await Promise.all([
+    tls12KeyBlock(suite, masterSecret, clientRandom, serverRandom),
+    tls12VerifyData(suite, masterSecret, 'client', clientFlightHash),
+  ]);
+  const clientCcs = sealPlain('change_cipher_spec', Uint8Array.of(CHANGE_CIPHER_SPEC));
+  if (!(await peer.writeToPeer(clientCcs))) return TRUNCATED;
 
-  if (!(await peer.writeToPeer(sealPlain('change_cipher_spec', Uint8Array.of(1))))) {
-    return { ok: false, reason: { kind: 'truncated' } };
-  }
-
-  let clientWriteSeq = 0n;
-  peer.setRecordSealer(
-    createTls12AeadSealer(
-      () => ({ key: keys.clientWriteKey, iv: keys.clientWriteIv, seq: clientWriteSeq }),
-      () => {
-        clientWriteSeq += 1n;
-      },
-    ),
+  const clientEpoch = createEpoch(
+    { key: keys.clientWriteKey, iv: keys.clientWriteIv },
+    'encrypt',
+    onAeadRecord,
   );
-
-  const clientVerifyData = await tls12VerifyData(
-    suite,
-    masterSecret,
-    'client',
-    hashBeforeClientFinished,
+  const serverEpoch = createEpoch(
+    { key: keys.serverWriteKey, iv: keys.serverWriteIv },
+    'decrypt',
+    onAeadRecord,
   );
-  const clientFinMsg = encodeTls12HandshakeMessage({
+  peer.setRecordSealer((type, payload) => sealInEpoch(sealTls12Aead, clientEpoch, type, payload));
+  const clientFinished = encodeTls12HandshakeMessage({
     kind: 'finished',
     verifyData: clientVerifyData,
   });
-  messages.push(clientFinMsg);
-  const sealedClientFin = await sealTls12Aead(
-    keys.clientWriteKey,
-    keys.clientWriteIv,
-    clientWriteSeq,
-    'handshake',
-    clientFinMsg,
-  );
-  clientWriteSeq += 1n;
-  if (!(await peer.writeToPeer(sealedClientFin))) {
-    return { ok: false, reason: { kind: 'truncated' } };
-  }
+  messages.push(clientFinished);
+  const sealedFinished = await sealInEpoch(sealTls12Aead, clientEpoch, 'handshake', clientFinished);
+  if (!(await peer.writeToPeer(sealedFinished))) return TRUNCATED;
 
-  // Server ChangeCipherSpec (plaintext, exact 1-byte body 0x01).
-  while (true) {
-    const ccsRecResult = await peer.reader.readRecord();
-    if (!ccsRecResult.ok) {
-      if (ccsRecResult.kind === 'truncated') {
-        return { ok: false, reason: { kind: 'truncated' } };
-      }
-      return peer.failAlert(ccsRecResult.description);
+  for (;;) {
+    const next = await peer.readRecordOrFail();
+    if (!next.ok) return next;
+    const opened = openPlain(next.record);
+    if (!opened.ok) return peer.failAlert(opened.description);
+    const { type, payload } = opened;
+    if (type === 'alert') {
+      const handled = onAlert(payload);
+      if (handled === 'ignore') continue;
+      return handled;
     }
-    if (ccsRecResult.kind === 'eof') {
-      return { ok: false, reason: { kind: 'truncated' } };
-    }
-
-    const ccsPlain = openPlain(ccsRecResult.record);
-    if (!ccsPlain.ok) {
-      return peer.failAlert(ccsPlain.description);
-    }
-    if (ccsPlain.type === 'alert') {
-      const verdict = classifyAlert(ccsPlain.payload);
-      if (verdict === 'ignore') continue;
-      if (verdict === 'too-many') return peer.failAlert('unexpected_message');
-      return peer.failAlertPayload(ccsPlain.payload);
-    }
-    if (ccsPlain.type !== 'change_cipher_spec') {
-      return peer.failAlert('unexpected_message');
-    }
-    if (ccsPlain.payload.length !== 1 || ccsPlain.payload[0] !== 1) {
+    if (type !== 'change_cipher_spec') return peer.failAlert('unexpected_message');
+    if (payload.length !== 1 || payload[0] !== CHANGE_CIPHER_SPEC) {
       return peer.failAlert('decode_error');
     }
-    if (peer.hasBufferedHandshakeBytes()) {
-      return peer.failAlert('unexpected_message');
-    }
+    if (peer.hasBufferedHandshakeBytes()) return peer.failAlert('unexpected_message');
     break;
   }
 
-  // Server Finished (encrypted under serverWriteKey / serverWriteIv from seq 0).
-  let serverReadSeq = 0n;
-  let extractedFin = peer.extractNextHandshakeMessage();
-  while (extractedFin.kind === 'need-more') {
-    const finRecResult = await peer.reader.readRecord();
-    if (!finRecResult.ok) {
-      if (finRecResult.kind === 'truncated') {
-        return { ok: false, reason: { kind: 'truncated' } };
-      }
-      return peer.failAlert(finRecResult.description);
-    }
-    if (finRecResult.kind === 'eof') {
-      return { ok: false, reason: { kind: 'truncated' } };
-    }
-
-    const openRes = await openTls12Aead(
-      keys.serverWriteKey,
-      keys.serverWriteIv,
-      serverReadSeq,
-      finRecResult.record,
-    );
-    serverReadSeq += 1n;
-    if (!openRes.ok) {
-      return peer.failAlert(openRes.description);
-    }
-    if (openRes.type === 'alert') {
-      const verdict = classifyAlert(openRes.payload);
-      if (verdict === 'ignore') continue;
-      if (verdict === 'too-many') return peer.failAlert('unexpected_message');
-      return peer.failAlertPayload(openRes.payload);
-    }
-    if (openRes.type !== 'handshake' || openRes.payload.length === 0) {
-      return peer.failAlert('unexpected_message');
-    }
-
-    peer.pushHandshakeBytes(openRes.payload);
-    extractedFin = peer.extractNextHandshakeMessage();
-  }
-
-  if (extractedFin.kind === 'overflow') {
-    return peer.failAlert('decode_error');
-  }
-
-  if (extractedFin.bytes[0] !== HANDSHAKE_TYPES.finished) {
-    return peer.failAlert('unexpected_message');
-  }
-
-  const decodedFin = decodeTls12HandshakeMessage(extractedFin.bytes);
-  if (!decodedFin.ok) {
-    return peer.failAlert(decodedFin.description);
-  }
-  if (decodedFin.value.kind !== 'finished') {
-    return peer.failAlert('unexpected_message');
-  }
-
-  const serverExpectedHash = await tls12TranscriptHash(suite, ...messages);
-  const isServerFinValid = await isTls12VerifyDataValid(
+  const serverFinished = await readMessage(
+    record => openInEpoch(openTls12Aead, serverEpoch, record),
+    'finished',
+  );
+  if (!serverFinished.ok) return serverFinished;
+  const isServerFinishedValid = await isTls12VerifyDataValid(
     suite,
     masterSecret,
     'server',
-    serverExpectedHash,
-    decodedFin.value.verifyData,
+    await tls12TranscriptHash(suite, ...messages),
+    serverFinished.message.verifyData,
   );
-  if (!isServerFinValid) {
-    return peer.failAlert('decrypt_error');
-  }
-
-  if (peer.hasBufferedHandshakeBytes()) {
-    return peer.failAlert('unexpected_message');
-  }
+  if (!isServerFinishedValid) return peer.failAlert('decrypt_error');
+  if (peer.hasBufferedHandshakeBytes()) return peer.failAlert('unexpected_message');
 
   return {
     ok: true,
     value: {
-      suite,
       negotiatedGroup,
       peerSignatureScheme,
-      peerPublicKeyPin,
+      peerPublicKeyPin: await publicKeyPin(validatedSpkiDer),
       masterSecret,
-      clientRandom,
-      serverRandom,
-      keys,
-      clientWriteSeq,
-      serverReadSeq,
+      clientEpoch,
+      serverEpoch,
     },
   };
 };

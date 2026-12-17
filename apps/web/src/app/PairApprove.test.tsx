@@ -176,6 +176,54 @@ describe('PairApprove', () => {
     );
   });
 
+  it.each([
+    { order: 'before the approval answers', isPollFirst: true },
+    { order: 'after the approval answers', isPollFirst: false },
+  ])(
+    'keeps the approval when the last check finds the slot gone $order',
+    async ({ isPollFirst }) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      const { publicKey } = await generatePairingKeyPair();
+      mocks.session = {
+        userId: 'user-alice',
+        email: 'alice@example.com',
+        store: { owner: 'alice' },
+      } as unknown as UnlockedVaultSession;
+      const lastCheck = Promise.withResolvers<unknown>();
+      const approval = Promise.withResolvers<unknown>();
+      mocks.getPairingStatus
+        .mockResolvedValueOnce({
+          status: 'claimed',
+          direction: 'from-new-device',
+          devicePublicKey: publicKey,
+          expiresInMs: PAIRING_LIFETIME_MS,
+        })
+        .mockReturnValueOnce(lastCheck.promise);
+      mocks.approveDevicePairing.mockReturnValue(approval.promise);
+      await mount(`#${VALID_ID}.${publicKey}`);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(PAIRING_LIFETIME_MS)));
+      expect(mocks.getPairingStatus).toHaveBeenCalledTimes(2);
+
+      const approveButton = [...document.body.querySelectorAll('button')].find(
+        ({ textContent }) => textContent === 'Approve',
+      );
+      if (approveButton === undefined) throw new Error('expected Approve button');
+      await act(async () => approveButton.click());
+      const answers = [
+        () => lastCheck.resolve({ status: 'approved' }),
+        () => approval.resolve({ outcome: 'approved' }),
+      ];
+      for (const answer of isPollFirst ? answers : answers.toReversed()) {
+        await act(async () => answer());
+      }
+
+      await eventually(() =>
+        expect(bodyText()).toContain('Approved. The other browser takes it from here.'),
+      );
+      expect(bodyText()).not.toContain('no longer active');
+    },
+  );
+
   it('shows Back to logging in on an invalid link when logged out, and handles hashchange while mounted', async () => {
     await mount('#not-valid');
     expect(document.body.textContent).toContain('Back to logging in');

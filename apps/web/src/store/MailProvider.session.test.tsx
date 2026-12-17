@@ -528,6 +528,24 @@ describe("an ended session's IMAP work", () => {
     await settle();
     expect(mocks.runs).toEqual([]);
   });
+
+  it("a server search whose cache read lands after a lock and unlock never reaches the next session's connections", async () => {
+    const { store } = await vault();
+    const { mail, replaceSession } = await mount(store);
+    const folderRead = gate();
+    mocks.markRead = folderRead;
+    const searched = mail().askServersAndWait('invoice');
+    await act(() => folderRead.reached);
+
+    // The same person's next session: only the session can tell them apart, not the user id.
+    await replaceSession({ userId: 'user-1', files: noFiles, store: (await vault()).store });
+    folderRead.open();
+    expect(await act(() => searched)).toEqual({
+      answers: [],
+      failed: [{ address: ALICE.address, failure: { kind: 'error', detail: "You're logged out" } }],
+    });
+    expect(mocks.runs).toEqual([]);
+  });
 });
 
 /** Another address of the first account's: stored by it, never held by the next. */

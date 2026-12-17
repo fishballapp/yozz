@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { AttributeTypeAndValue, GeneralName } from './certificate.ts';
+import type { AttributeTypeAndValue } from './distinguished-name.ts';
+import type { GeneralName } from './extensions.ts';
 import {
   addConstraints,
   EMPTY_CONSTRAINTS,

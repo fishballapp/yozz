@@ -1,50 +1,40 @@
 import { resolveFolders } from '../addresses/folder-names.ts';
-import type { MailClient, RunTask } from '../connection.ts';
+import { imapFail, type MailClient, ok, type RunTask } from '../connection.ts';
 import type { RecordStore } from '../vault/record-store.ts';
+import { readMirror, writeMirror } from './draft-mirror-record.ts';
 import type { DraftRecord } from './draft-record.ts';
-import { type DraftHandle, readMirror, writeMirror } from './draft-vault.ts';
+import type { DraftHandle } from './draft-version.ts';
 
 /**
- * The IMAP copy of a vault draft is a courtesy to the user's other clients and is never read back
- * as authority. Bookkeeping is its own record so a late mirror cannot conflict with a save.
+ * A Message-ID derived from the draft key, so a later mirror finds every copy. Not a header of our
+ * own: Forward Email indexes only the headers IMAP names.
  */
-
-/**
- * Derived from the draft key so a later mirror finds every copy. A Message-ID rather than an
- * `X-Yozz-Draft` header because Forward Email indexes only the headers IMAP names: `SEARCH HEADER
- * X-Yozz-Draft` answered empty for a message that carried it.
- */
-export const draftMirrorMessageId = (draftKey: string, mailbox: string): string =>
+export const draftMirrorMessageId = (draftKey: string, mailbox: string) =>
   `<yozz-draft-${draftKey}@${mailbox.slice(mailbox.indexOf('@') + 1)}>`;
 
-/** The sending address when it has a mailbox, else the mailbox whose thread the draft replies to; `null` for a new message from a send-only address. */
-export const mirrorMailboxOf = (
-  record: DraftRecord,
-  isInbound: (address: string) => boolean,
-): string | null => (isInbound(record.from) ? record.from : (record.ownerAccount ?? null));
+/** Null for a new message from a send-only address, which no mailbox can mirror. */
+export const mirrorMailboxOf = (record: DraftRecord, isInbound: (address: string) => boolean) =>
+  isInbound(record.from) ? record.from : (record.ownerAccount ?? null);
 
 /**
- * A search rather than the stored locator, so each mirror cleans up after the last one. `false`
- * means the server refused something and the caller keeps its bookkeeping.
+ * Erases every copy of this draft but `uidToKeep`, found by a search rather than the stored locator,
+ * so each mirror cleans up after the last one. `false` means the server refused something.
  */
-const eraseOthers = async (
-  client: MailClient,
-  messageId: string,
-  keep: number,
-): Promise<boolean> => {
+const eraseCopies = async (client: MailClient, messageId: string, uidToKeep: number | null) => {
   const found = await client.uidSearch({ key: 'HEADER', header: 'Message-ID', value: messageId });
   if (!found.ok) return false;
-  const stale = found.value.filter(uid => uid !== keep);
-  if (stale.length === 0) return true;
-  const uids = stale.join(',');
-  const flagged = await client.storeFlags(uids, 'add', ['\\Deleted']);
-  if (!flagged.ok) return false;
-  return (await client.uidExpunge(uids)).ok;
+  const staleUids = found.value.filter(uid => uid !== uidToKeep);
+  if (staleUids.length === 0) return true;
+  const uidSet = staleUids.join(',');
+  return (
+    (await client.storeFlags(uidSet, 'add', ['\\Deleted'])).ok &&
+    (await client.uidExpunge(uidSet)).ok
+  );
 };
 
 /**
- * APPEND-then-erase: a crash between the two leaves a duplicate, where the other order leaves no
- * draft. `UID EXPUNGE` needs UIDPLUS; without it the mailbox gets no mirror.
+ * The IMAP copy of a vault draft, a courtesy to the user's other clients and never read back as
+ * authority. `UID EXPUNGE` needs UIDPLUS; without it the mailbox gets no mirror.
  */
 export const mirrorDraft = async (
   run: RunTask,
@@ -53,44 +43,44 @@ export const mirrorDraft = async (
   bytes: Uint8Array,
   mailbox: string,
 ): Promise<void> => {
-  const existing = await readMirror(store, handle.draftKey);
-  if (existing !== null && existing.mirror.mirroredVersion >= handle.record.contentVersion) return;
-
+  const { draftKey, record } = handle;
+  const existing = await readMirror(store, draftKey);
+  if (existing && existing.mirror.mirroredVersion >= record.contentVersion) return;
   const written = await run({
     priority: 'background',
     effect: 'write',
     // An APPEND re-run would duplicate the copy; the next save mirrors the newer version anyway.
     retry: false,
     run: async client => {
-      if (!client.hasCapability('UIDPLUS')) return { ok: true, value: null };
+      if (!client.hasCapability('UIDPLUS')) return ok(null);
       const folders = await resolveFolders(client);
       if (!folders.ok) return folders;
-      const drafts = folders.value.drafts;
-      if (drafts === undefined) return { ok: true, value: null };
-      const selected = await client.select(drafts);
-      if (!selected.ok) return { ok: false, error: { kind: 'imap', reason: selected.reason } };
-      const appended = await client.append(drafts, bytes, ['\\Seen', '\\Draft']);
-      if (!appended.ok) return { ok: false, error: { kind: 'imap', reason: appended.reason } };
-      const landed = appended.value;
-      if (landed === null) return { ok: true, value: null };
+      const draftsFolder = folders.value.drafts;
+      if (!draftsFolder) return ok(null);
+      const selected = await client.select(draftsFolder);
+      if (!selected.ok) return imapFail(selected.reason);
+      // Append, then erase: a crash between the two leaves a duplicate rather than no draft.
+      const appended = await client.append(draftsFolder, bytes, ['\\Seen', '\\Draft']);
+      if (!appended.ok) return imapFail(appended.reason);
+      if (!appended.value) return ok(null);
       // Best effort: a copy left behind is found by the next mirror's search.
-      await eraseOthers(client, draftMirrorMessageId(handle.draftKey, mailbox), landed.uid);
-      return { ok: true, value: { account: mailbox, folder: drafts, ...landed } };
+      await eraseCopies(client, draftMirrorMessageId(draftKey, mailbox), appended.value.uid);
+      return ok({ account: mailbox, folder: draftsFolder, ...appended.value });
     },
   });
   if (!written.ok) return;
   await writeMirror(
     store,
-    handle.draftKey,
+    draftKey,
     {
-      mirroredVersion: handle.record.contentVersion,
-      ...(written.value === null ? {} : { locator: written.value }),
+      mirroredVersion: record.contentVersion,
+      ...(written.value && { locator: written.value }),
     },
-    existing === null ? { expect: 'absent' } : { expect: 'revision', revision: existing.revision },
+    existing ? { expect: 'revision', revision: existing.revision } : { expect: 'absent' },
   );
 };
 
-/** The mirror record keeps its locator until the server confirms the erase. */
+/** The mirror record keeps its locator until the server confirms the erase, so a later run retries. */
 export const expungeMirror = async (
   run: RunTask,
   store: RecordStore,
@@ -98,21 +88,18 @@ export const expungeMirror = async (
 ): Promise<void> => {
   const existing = await readMirror(store, draftKey);
   const locator = existing?.mirror.locator;
-  if (existing === null || locator === undefined) return;
+  if (!existing || !locator) return;
   const erased = await run({
     priority: 'background',
     effect: 'write',
     retry: true,
     run: async client => {
-      if (!client.hasCapability('UIDPLUS')) return { ok: true, value: false };
+      if (!client.hasCapability('UIDPLUS')) return ok(false);
       const selected = await client.select(locator.folder);
-      if (!selected.ok) return { ok: false, error: { kind: 'imap', reason: selected.reason } };
-      // A renumbered folder hands the same uid to different mail, so the search says which are ours. `-1` keeps nothing.
-      if (selected.value.uidValidity !== locator.uidValidity) return { ok: true, value: false };
-      return {
-        ok: true,
-        value: await eraseOthers(client, draftMirrorMessageId(draftKey, locator.account), -1),
-      };
+      if (!selected.ok) return imapFail(selected.reason);
+      // A renumbered folder hands the same uid to different mail.
+      if (selected.value.uidValidity !== locator.uidValidity) return ok(false);
+      return ok(await eraseCopies(client, draftMirrorMessageId(draftKey, locator.account), null));
     },
   });
   if (!erased.ok || !erased.value) return;

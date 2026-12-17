@@ -1,13 +1,5 @@
 import type { TlsSession } from '@yozz.app/tls';
-import { getIdbFactory, openDeviceDb, runTransaction, STORES } from '../vault/device-db';
-
-/**
- * The resumption session `@yozz.app/tls` leaves to its caller, keyed by `host:port` and per device.
- * `host:port` rather than `host`: a ticket is bound to the `serverName` that issued it, which is the
- * same on a server's IMAP and SMTP ports, and the port keeps one from being offered to the other.
- * IndexedDB structured-clones a `Date` but not a `Temporal.Instant`, so a session's two instants
- * are stored as `Date`s, the shape every build has written.
- */
+import { STORES, withDeviceStore } from '../vault/device-db';
 
 type StoredSession = {
   readonly peer: string;
@@ -17,62 +9,44 @@ type StoredSession = {
   };
 };
 
-export const peerKey = (host: string, port: number): string => `${host}:${port}`;
+export const peerKey = (host: string, port: number) => `${host}:${port}`;
+const toInstant = (date: Date) => Temporal.Instant.fromEpochMilliseconds(date.getTime());
+// biome-ignore lint/plugin/no-date: IndexedDB structured-clones Date, not Temporal.Instant, matching shipped builds.
+const toDate = (instant: Temporal.Instant) => new Date(instant.epochMilliseconds);
 
-const withSessions = async <T>(
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore, done: (value: T) => void) => void,
-  idbFactory?: IDBFactory,
-): Promise<T> => {
-  const db = await openDeviceDb(getIdbFactory(idbFactory));
-  try {
-    return await runTransaction<T>(db, STORES.tlsSessions.name, mode, body);
-  } finally {
-    db.close();
-  }
-};
-
-/** Read and delete in one transaction: a session is offered exactly once (RFC 9846 App. C.4). */
-export const takeSession = (peer: string, idbFactory?: IDBFactory): Promise<TlsSession | null> =>
-  withSessions<TlsSession | null>(
+/** Read and delete in one transaction: a session is offered once (RFC 9846 App. C.4). */
+export const takeSession = (peer: string, idbFactory?: IDBFactory) =>
+  withDeviceStore<TlsSession | null>(
+    STORES.tlsSessions.name,
     'readwrite',
     (store, done) => {
-      const req = store.get(peer);
-      req.onsuccess = () => {
-        const stored = req.result as StoredSession | undefined;
-        if (stored === undefined) {
-          done(null);
-          return;
-        }
+      const request = store.get(peer);
+      request.onsuccess = () => {
+        const stored = request.result as StoredSession | undefined;
+        if (!stored) return done(null);
         store.delete(peer);
-        const { receivedAt, authenticatedAt } = stored.session;
+        const { session } = stored;
         done({
-          ...stored.session,
-          receivedAt: Temporal.Instant.fromEpochMilliseconds(receivedAt.getTime()),
-          authenticatedAt: Temporal.Instant.fromEpochMilliseconds(authenticatedAt.getTime()),
+          ...session,
+          receivedAt: toInstant(session.receivedAt),
+          authenticatedAt: toInstant(session.authenticatedAt),
         });
       };
     },
     idbFactory,
   );
 
-/** The newest ticket wins. */
-export const saveSession = (
-  peer: string,
-  session: TlsSession,
-  idbFactory?: IDBFactory,
-): Promise<void> =>
-  withSessions<void>(
+export const saveSession = (peer: string, session: TlsSession, idbFactory?: IDBFactory) =>
+  withDeviceStore<void>(
+    STORES.tlsSessions.name,
     'readwrite',
     (store, done) => {
       store.put({
         peer,
         session: {
           ...session,
-          // biome-ignore lint/plugin/no-date: IndexedDB cannot store a Temporal value, and shipped builds stored Dates, so the row keeps that shape.
-          receivedAt: new Date(session.receivedAt.epochMilliseconds),
-          // biome-ignore lint/plugin/no-date: IndexedDB cannot store a Temporal value, and shipped builds stored Dates, so the row keeps that shape.
-          authenticatedAt: new Date(session.authenticatedAt.epochMilliseconds),
+          receivedAt: toDate(session.receivedAt),
+          authenticatedAt: toDate(session.authenticatedAt),
         },
       } satisfies StoredSession);
       done();

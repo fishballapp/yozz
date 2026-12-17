@@ -1,180 +1,210 @@
+import {
+  addAttachmentName,
+  BODY_FIELD,
+  isAttachmentListFull,
+  MAX_BODY_DEPTH,
+} from './body-structure-limits.ts';
+import { concatByteArrays, PERCENT, stringToBytes } from './bytes.ts';
 import { decodeRfc2047 } from './rfc2047.ts';
 import type { ImapToken } from './tokenizer.ts';
 
-/** A parenthesised list and what is in it. */
-type ListNode = { readonly kind: 'list'; readonly items: BodyNode[] };
-type BodyNode = ListNode | Exclude<ImapToken, { readonly kind: 'lparen' | 'rparen' }>;
-
-/** Past this a structure is not mail anyone wrote, and a name in it is not worth finding. */
-const MAX_DEPTH = 32;
-const MAX_NAMES = 64;
-const MAX_NAME_LENGTH = 255;
-
-const readList = (
-  tokens: readonly ImapToken[],
-  start: number,
-): { readonly list: ListNode | null; readonly nextIndex: number } => {
-  if (tokens[start]?.kind !== 'lparen') return { list: null, nextIndex: start + 1 };
-  const list: ListNode = { kind: 'list', items: [] };
-  const open = [list];
-  let idx = start + 1;
-  while (idx < tokens.length && open.length > 0) {
-    const token = tokens[idx];
-    idx++;
-    const top = open.at(-1);
-    if (token === undefined || top === undefined) break;
-    if (token.kind === 'rparen') {
-      open.pop();
-    } else if (token.kind === 'lparen') {
-      const child: ListNode = { kind: 'list', items: [] };
-      top.items.push(child);
-      open.push(child);
-    } else {
-      top.items.push(token);
-    }
-  }
-  return { list, nextIndex: idx };
+/** RFC 2231 §3 and §4: one `name*0*=` piece of a parameter value. */
+type ParameterSection = {
+  readonly index: number;
+  readonly isExtended: boolean;
+  readonly value: string;
 };
 
-/** A server may send a name as raw bytes; they are UTF-8 unless they cannot be. */
-const decodeRawName = (bytes: Uint8Array): string => {
+const NOT_ASCII = /[\x80-\xff]/;
+const HEX_PAIR = /^[0-9a-fA-F]{2}$/;
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true });
+const latin1 = new TextDecoder('latin1');
+
+const decodeUtf8OrLatin1 = (bytes: Uint8Array): string => {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return utf8Fatal.decode(bytes);
   } catch {
-    return new TextDecoder('latin1').decode(bytes);
+    return latin1.decode(bytes);
   }
 };
 
-const textOf = (node: BodyNode | undefined): string | null => {
-  if (node?.kind === 'literal') return decodeRawName(node.value);
-  // The tokenizer keeps a quoted string's bytes one per character.
-  if (node?.kind === 'quoted') return decodeRawName(Uint8Array.from(node.value, byteOf));
-  return node?.kind === 'atom' ? node.value : null;
+const textOfToken = (token: ImapToken | undefined): string | null => {
+  if (token?.kind === 'atom') return token.value;
+  if (token?.kind === 'literal') return decodeUtf8OrLatin1(token.value);
+  if (token?.kind !== 'quoted') return null;
+  return NOT_ASCII.test(token.value)
+    ? decodeUtf8OrLatin1(Uint8Array.from(token.value, char => char.charCodeAt(0)))
+    : token.value;
 };
 
-const byteOf = (character: string) => character.charCodeAt(0);
-
-/** `("KEY" "value" …)` by lowercased key. */
-const paramsIn = (node: BodyNode | undefined): ReadonlyMap<string, string> => {
-  if (node?.kind !== 'list') return new Map();
-  return new Map(
-    node.items.flatMap((key, index) => {
-      const value = textOf(node.items[index + 1]);
-      const name = index % 2 === 0 ? textOf(key) : null;
-      return name === null || value === null ? [] : [[name.toLowerCase(), value] as const];
-    }),
-  );
+/** The index after the list that opens at `start`. */
+const skipList = (tokens: readonly ImapToken[], start: number): number => {
+  let depth = 1;
+  let index = start + 1;
+  while (index < tokens.length && depth > 0) {
+    const kind = tokens[index++]?.kind;
+    if (kind === 'lparen') depth++;
+    if (kind === 'rparen') depth--;
+  }
+  return index;
 };
 
-/** RFC 2231 §4 percent-encoding, as bytes; null when an escape is broken. */
-const percentDecoded = (text: string): number[] | null => {
-  const bytes = new TextEncoder().encode(text);
-  const out: number[] = [];
-  for (let i = 0; i < bytes.length; i++) {
-    const byte = bytes[i] ?? 0;
-    if (byte !== 0x25) {
-      out.push(byte);
+const skipValue = (tokens: readonly ImapToken[], index: number): number =>
+  tokens[index]?.kind === 'lparen' ? skipList(tokens, index) : index + 1;
+
+const percentDecode = (text: string): Uint8Array | null => {
+  const encoded = stringToBytes(text);
+  const decoded = new Uint8Array(encoded.length);
+  let length = 0;
+  for (let i = 0; i < encoded.length; i++) {
+    const byte = encoded[i] ?? 0;
+    if (byte !== PERCENT) {
+      decoded[length++] = byte;
       continue;
     }
-    const hex = String.fromCharCode(bytes[i + 1] ?? 0, bytes[i + 2] ?? 0);
-    if (!/^[0-9a-fA-F]{2}$/u.test(hex)) return null;
-    out.push(Number.parseInt(hex, 16));
+    const hexPair = String.fromCharCode(encoded[i + 1] ?? 0, encoded[i + 2] ?? 0);
+    if (!HEX_PAIR.test(hexPair)) return null;
+    decoded[length++] = Number.parseInt(hexPair, 16);
     i += 2;
   }
-  return out;
+  return decoded.subarray(0, length);
 };
 
-const decodedIn = (bytes: readonly number[], charset: string): string | null => {
+/** `suffix` is what follows `name*`: nothing, `0`, or `0*` when that piece is percent-encoded. */
+const parameterSectionOf = (suffix: string, value: string): ParameterSection | null => {
+  if (suffix === '') return { index: 0, isExtended: true, value };
+  const numbered = /^(\d{1,3})(\*?)$/.exec(suffix);
+  return numbered === null
+    ? null
+    : { index: Number(numbered[1]), isExtended: numbered[2] === '*', value };
+};
+
+/** Null when the sections do not make one whole, decodable value. */
+const joinParameterSections = (unordered: readonly ParameterSection[]): string | null => {
+  const sections = unordered.toSorted((a, b) => a.index - b.index);
+  const [first] = sections;
+  if (first === undefined || sections.some(({ index }, position) => index !== position)) {
+    return null;
+  }
+  // An extended value opens with `charset'language'`, on its first section only.
+  const opening = first.isExtended ? /^([^']*)'[^']*'(.*)$/s.exec(first.value) : null;
+  if (first.isExtended && opening === null) return null;
+  const [, charset = '', firstText = first.value] = opening ?? [];
+
+  const encodedSections: Uint8Array[] = [];
+  for (const { index, isExtended, value } of sections) {
+    const text = index === 0 ? firstText : value;
+    const sectionBytes = isExtended ? percentDecode(text) : stringToBytes(text);
+    if (sectionBytes === null) return null;
+    encodedSections.push(sectionBytes);
+  }
   try {
-    return new TextDecoder(charset === '' ? 'utf-8' : charset, { fatal: true }).decode(
-      Uint8Array.from(bytes),
+    const decoded = new TextDecoder(charset || 'utf-8', { fatal: true }).decode(
+      concatByteArrays(encodedSections),
     );
+    return first.isExtended ? decoded : decodeRfc2047(decoded);
   } catch {
     return null;
   }
 };
 
-/**
- * RFC 2231's `key*`, `key*0`, `key*0*`, `key*1`…: the sections in order, their bytes joined before
- * the charset decodes them, since a character may straddle two. Null when absent or odd.
- */
-const extendedParam = (params: ReadonlyMap<string, string>, key: string): string | null => {
-  const sections = [...params].flatMap(([name, value]) => {
-    if (name === `${key}*`) return [{ index: 0, isEncoded: true, value }];
-    if (!name.startsWith(`${key}*`)) return [];
-    const suffix = /^(\d{1,3})(\*?)$/u.exec(name.slice(key.length + 1));
-    return suffix === null
-      ? []
-      : [{ index: Number(suffix[1]), isEncoded: suffix[2] === '*', value }];
-  });
-  const ordered = sections.toSorted((a, b) => a.index - b.index);
-  const [first] = ordered;
-  if (first === undefined || ordered.some(({ index }, at) => index !== at)) return null;
-  const opening = first.isEncoded ? /^([^']*)'[^']*'(.*)$/su.exec(first.value) : null;
-  if (first.isEncoded && opening === null) return null;
-  const bytes = ordered.map(({ isEncoded, value }, at) => {
-    const text = at === 0 && opening !== null ? (opening[2] ?? '') : value;
-    return isEncoded ? percentDecoded(text) : [...new TextEncoder().encode(text)];
-  });
-  if (bytes.some(section => section === null)) return null;
-  const decoded = decodedIn(
-    bytes.flatMap(section => section ?? []),
-    opening?.[1] ?? '',
-  );
-  // Sections that were never encoded may still hold the RFC 2047 words some mailers write.
-  return decoded === null || first.isEncoded ? decoded : decodeRfc2047(decoded);
-};
-
-const paramNamed = (params: ReadonlyMap<string, string>, key: string): string | null => {
-  const plain = params.get(key);
-  return extendedParam(params, key) ?? (plain === undefined ? null : decodeRfc2047(plain));
-};
-
-/** The disposition's file name wins over the type's older `name`. Anything odd is no name. */
-const partName = (
-  disposition: ReadonlyMap<string, string>,
-  params: ReadonlyMap<string, string>,
-): string | null => {
-  const name = (paramNamed(disposition, 'filename') ?? paramNamed(params, 'name') ?? '').trim();
-  return name === '' || name.length > MAX_NAME_LENGTH ? null : name;
-};
-
-/** RFC 9051 body-type-1part: where the disposition sits differs by the part's type. */
-const dispositionAt = (type: string, subtype: string) => {
-  if (type === 'TEXT') return 9;
-  return type === 'MESSAGE' && ['RFC822', 'GLOBAL'].includes(subtype) ? 11 : 8;
-};
-
-const namesIn = (node: BodyNode | undefined, depth: number): readonly string[] => {
-  if (node?.kind !== 'list' || depth > MAX_DEPTH) return [];
-  const [first, second] = node.items;
-  if (first?.kind === 'list') {
-    return node.items.flatMap(child => namesIn(child, depth + 1));
-  }
-  const type = textOf(first)?.toUpperCase() ?? '';
-  const subtype = textOf(second)?.toUpperCase() ?? '';
-  const disposition = node.items[dispositionAt(type, subtype)];
-  const own = partName(
-    paramsIn(disposition?.kind === 'list' ? disposition.items[1] : undefined),
-    paramsIn(node.items[2]),
-  );
-  // A forwarded message carries its own attachments, as the body after its envelope says.
-  const nested = dispositionAt(type, subtype) === 11 ? namesIn(node.items[8], depth + 1) : [];
-  return [...(own === null ? [] : [own]), ...nested];
-};
-
-/**
- * The names a message's parts carry, from a `BODYSTRUCTURE` or `BODY` response: `filename` or `name`
- * in the plain, RFC 2231 and RFC 2047 forms, once each, in part order. Total: what cannot be read
- * is no name, never a failure.
- */
-export const parseBodyStructure = (
+/** The parameter called `wantedName`, lower case, in the list at `start`. */
+const readParameter = (
   tokens: readonly ImapToken[],
   start: number,
-): { readonly attachmentNames: readonly string[]; readonly nextIndex: number } => {
-  const { list, nextIndex } = readList(tokens, start);
-  return {
-    attachmentNames: [...new Set(namesIn(list ?? undefined, 0))].slice(0, MAX_NAMES),
-    nextIndex,
-  };
+  wantedName: string,
+): string | null => {
+  if (tokens[start]?.kind !== 'lparen') return null;
+  const sectionPrefix = `${wantedName}*`;
+  const sections: ParameterSection[] = [];
+  let plainValue: string | null = null;
+  let index = start + 1;
+  while (index < tokens.length && tokens[index]?.kind !== 'rparen') {
+    const nameToken = tokens[index];
+    index = skipValue(tokens, index);
+    // A list where a name belongs is garbage: go on from after it.
+    if (nameToken?.kind === 'lparen') continue;
+    if (index >= tokens.length || tokens[index]?.kind === 'rparen') break;
+    const valueToken = tokens[index];
+    index = skipValue(tokens, index);
+
+    const name = textOfToken(nameToken)?.toLowerCase();
+    const isWanted = name === wantedName || name?.startsWith(sectionPrefix);
+    const value = isWanted ? textOfToken(valueToken) : null;
+    if (name === undefined || value === null) continue;
+    if (name === wantedName) {
+      plainValue = value;
+      continue;
+    }
+    const section = parameterSectionOf(name.slice(sectionPrefix.length), value);
+    if (section !== null) sections.push(section);
+  }
+  return (
+    joinParameterSections(sections) ?? (plainValue === null ? null : decodeRfc2047(plainValue))
+  );
+};
+
+const dispositionFieldOf = (type: string, isForwardedMessage: boolean): number => {
+  if (type === 'TEXT') return BODY_FIELD.textDisposition;
+  return isForwardedMessage ? BODY_FIELD.messageDisposition : BODY_FIELD.disposition;
+};
+
+/** Adds the attachment names in the body at `start` to `names`, and returns the index after it. */
+const collectAttachmentNames = (
+  tokens: readonly ImapToken[],
+  start: number,
+  depth: number,
+  names: string[],
+): number => {
+  if (tokens[start]?.kind !== 'lparen') return start + 1;
+  if (depth > MAX_BODY_DEPTH) return skipList(tokens, start);
+
+  let index = start + 1;
+  const skipClosingParen = () => (tokens[index]?.kind === 'rparen' ? index + 1 : index);
+
+  if (tokens[index]?.kind === 'lparen') {
+    while (index < tokens.length && tokens[index]?.kind !== 'rparen') {
+      index = collectAttachmentNames(tokens, index, depth + 1, names);
+    }
+    return skipClosingParen();
+  }
+
+  const fieldStarts: number[] = [];
+  while (index < tokens.length && tokens[index]?.kind !== 'rparen') {
+    fieldStarts.push(index);
+    index = skipValue(tokens, index);
+  }
+  const bodyEnd = skipClosingParen();
+  if (isAttachmentListFull(names)) return bodyEnd;
+
+  const upperCaseField = (field: number): string =>
+    textOfToken(tokens[fieldStarts[field] ?? -1])?.toUpperCase() ?? '';
+  const type = upperCaseField(BODY_FIELD.type);
+  const subtype = upperCaseField(BODY_FIELD.subtype);
+  const isForwardedMessage = type === 'MESSAGE' && (subtype === 'RFC822' || subtype === 'GLOBAL');
+
+  const disposition = fieldStarts[dispositionFieldOf(type, isForwardedMessage)];
+  const parameters = fieldStarts[BODY_FIELD.parameters];
+  // A disposition is `("ATTACHMENT" ("FILENAME" "a.pdf"))`: its parameters follow its type.
+  const filename =
+    disposition !== undefined && tokens[disposition]?.kind === 'lparen'
+      ? readParameter(tokens, disposition + 2, 'filename')
+      : null;
+  addAttachmentName(
+    names,
+    filename ?? (parameters === undefined ? null : readParameter(tokens, parameters, 'name')),
+  );
+
+  const messageBody = fieldStarts[BODY_FIELD.messageBody];
+  if (isForwardedMessage && messageBody !== undefined && tokens[messageBody]?.kind === 'lparen') {
+    collectAttachmentNames(tokens, messageBody, depth + 1, names);
+  }
+  return bodyEnd;
+};
+
+/** Reads the BODYSTRUCTURE whose list opens at `start`. */
+export const readAttachmentNames = (tokens: readonly ImapToken[], start: number) => {
+  const attachmentNames: string[] = [];
+  const nextIndex = collectAttachmentNames(tokens, start, 0, attachmentNames);
+  return { attachmentNames, nextIndex };
 };

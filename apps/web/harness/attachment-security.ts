@@ -7,7 +7,7 @@
  */
 import { crc32, deflateSync } from 'node:zlib';
 import type { Browser, BrowserContext, Page } from '@playwright/test';
-import { formatBytes } from '../src/threads/attachments.ts';
+import { formatBytes } from '../src/ui/format.ts';
 import type { AttachmentHarness, ProbeFile } from './attachment-security-page';
 
 const CHANNEL = 'yozz-attachment-probe';

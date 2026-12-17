@@ -3,9 +3,8 @@ import type { RecordStore } from '../vault/record-store.ts';
 import type { DraftRecord, FrozenMessage } from './draft-record.ts';
 import { parseSentRecord, SENT_RECORD_TYPE, type SentRecord } from './sent-record.ts';
 
-/** Sent mail from an address with no mailbox; the vault holds the only copy, so never purged. */
+const UTF8_DECODER = new TextDecoder();
 
-/** The `absent` precondition makes a retry safe: the same Message-ID is refused rather than duplicated. */
 export const storeSentRecord = async (store: RecordStore, record: SentRecord): Promise<void> => {
   try {
     await store.put({
@@ -21,15 +20,10 @@ export const storeSentRecord = async (store: RecordStore, record: SentRecord): P
   }
 };
 
-/**
- * Read back from the head: a formatted clock reading and the header it produced are not reliably the
- * same string. Up to the first blank line, the headers, however long a recipient list made them.
- */
-const dateHeaderOf = (message: FrozenMessage): string => {
-  const headers = new TextDecoder()
-    .decode(Uint8Array.fromBase64(message.head))
-    .split('\r\n\r\n', 1)[0];
-  return /^Date: (.*)$/m.exec(headers ?? '')?.[1]?.trim() ?? '';
+/** Read back from the head: a formatted clock reading and its header are not reliably the same text. */
+const dateHeaderOf = ({ head }: FrozenMessage): string => {
+  const [headers = ''] = UTF8_DECODER.decode(Uint8Array.fromBase64(head)).split('\r\n\r\n', 1);
+  return /^Date: (.*)$/m.exec(headers)?.[1]?.trim() ?? '';
 };
 
 /** Built from the record the send froze, not from what the composer holds now. */
@@ -45,22 +39,17 @@ export const sentRecordFrom = (
   from: record.from,
   to: record.to,
   cc: record.cc,
-  ...(message.bcc === undefined ? {} : { bcc: message.bcc.join(', ') }),
+  ...(message.bcc !== undefined && { bcc: message.bcc.join(', ') }),
   subject: record.subject,
   body: record.body,
-  ...(record.inReplyTo === undefined ? {} : { inReplyTo: record.inReplyTo }),
-  ...(record.references === undefined ? {} : { references: [...record.references] }),
+  ...(record.inReplyTo !== undefined && { inReplyTo: record.inReplyTo }),
+  ...(record.references !== undefined && { references: [...record.references] }),
   message,
-  ...(record.attachments === undefined ? {} : { attachments: record.attachments }),
+  ...(record.attachments !== undefined && { attachments: record.attachments }),
 });
 
-export const listSentRecords = async (store: RecordStore): Promise<readonly SentRecord[]> => {
-  const rows = await store.list(SENT_RECORD_TYPE);
-  return rows.flatMap(row => {
-    const record = parseSentRecord(row.plaintext);
-    return record === null ? [] : [record];
-  });
-};
+export const listSentRecords = async (store: RecordStore): Promise<readonly SentRecord[]> =>
+  (await store.list(SENT_RECORD_TYPE)).flatMap(({ plaintext }) => parseSentRecord(plaintext) ?? []);
 
 export const hasSentRecord = async (store: RecordStore, messageId: string): Promise<boolean> =>
   (await store.get(SENT_RECORD_TYPE, messageId)) !== null;

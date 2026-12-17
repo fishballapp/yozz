@@ -1,12 +1,10 @@
-import { useParams, useSearch } from '@tanstack/react-router';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { assembleMatches, matchesFrontier } from '@yozz.app/mail/threads/found';
-import { listingOf } from '@yozz.app/mail/threads/views';
+import { listingOf, neighbourOf } from '@yozz.app/mail/threads/views';
 import { useEffect } from 'react';
 import { useMail } from '../store/MailProvider';
 
-/** What the list holds for this URL, undefined off the mail. One derivation for every part of the screen. */
 export const useListing = () => {
-  // `strict: false`: read from above the pages as well as from them.
   const { view } = useParams({ strict: false });
   const { q } = useSearch({ strict: false });
   const { threads, mailboxes, windows, serverSearch } = useMail();
@@ -17,17 +15,15 @@ export const useListing = () => {
     q,
     mailboxes,
     windows,
-    ...(serverSearch !== null && serverSearch.query === q?.trim()
-      ? {
-          isHit: assembleMatches(serverSearch.answers).isHit,
-          matchFrontier: matchesFrontier(serverSearch.answers),
-          isAnswering: serverSearch.phase !== 'settled',
-        }
-      : {}),
+    ...(serverSearch !== null &&
+      serverSearch.query === q?.trim() && {
+        isHit: assembleMatches(serverSearch.answers).isHit,
+        matchFrontier: matchesFrontier(serverSearch.answers),
+        isAnswering: serverSearch.phase !== 'settled',
+      }),
   });
 };
 
-/** A `?q=` nobody typed here is a link opened, or Back: it runs in full, with no pause. */
 export const useSearchFollowsUrl = () => {
   const { q } = useSearch({ strict: false });
   const { mailboxes, followSearch } = useMail();
@@ -35,4 +31,22 @@ export const useSearchFollowsUrl = () => {
   useEffect(() => {
     if (hasMailboxes || q === undefined) followSearch(q);
   }, [followSearch, hasMailboxes, q]);
+};
+
+export const useAdvancePast = () => {
+  const { view } = useParams({ from: '/_app/m/$view' });
+  const navigate = useNavigate();
+  const listing = useListing();
+  return (threadId: string, alsoFiled: ReadonlySet<string> = new Set()) => {
+    const staying = (listing?.threads ?? []).filter(
+      thread => thread.id === threadId || !alsoFiled.has(thread.id),
+    );
+    const next = neighbourOf(staying, threadId);
+    const search = <T>(previous: T) => previous;
+    void navigate(
+      next === undefined
+        ? { to: '/m/$view', params: { view }, search }
+        : { to: '/m/$view/t/$', params: { view, _splat: next.id }, search, replace: true },
+    );
+  };
 };

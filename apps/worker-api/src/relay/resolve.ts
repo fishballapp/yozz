@@ -1,53 +1,45 @@
 import { z } from 'zod';
 import { isPublicIp } from './target.ts';
 
+const DNS_RECORD_TYPE_A = 1;
+const DNS_RECORD_TYPE_AAAA = 28;
+
 const DnsResponseSchema = z.object({
-  Status: z.number().optional(),
-  Answer: z
-    .array(
-      z.object({
-        name: z.string(),
-        type: z.number(),
-        data: z.string(),
-      }),
-    )
-    .optional(),
+  Answer: z.array(z.object({ type: z.number(), data: z.string() })).optional(),
 });
 
-export const resolvePublicAddress = async (hostname: string): Promise<string | null> => {
-  const queryDns = async (
-    type: 'A' | 'AAAA',
-  ): Promise<readonly { type: number; data: string }[]> => {
-    try {
-      const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`;
-      const res = await fetch(url, {
-        headers: { accept: 'application/dns-json' },
-      });
-      if (!res.ok) return [];
-      const json = await res.json();
-      const parsed = DnsResponseSchema.safeParse(json);
-      if (!parsed.success || !parsed.data.Answer) return [];
-      return parsed.data.Answer;
-    } catch {
-      return [];
-    }
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export const queryDns = async (
+  name: string,
+  type: 'A' | 'AAAA' | 'MX' | 'SRV',
+  fetchFn: FetchLike = fetch,
+  timeoutMs?: number,
+) => {
+  const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`;
+  const init = {
+    headers: { accept: 'application/dns-json' },
+    signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
   };
-
-  const aAnswers = await queryDns('A');
-  for (const answer of aAnswers) {
-    if (answer.type === 1 && isPublicIp(answer.data)) {
-      return answer.data;
-    }
+  try {
+    const response = await fetchFn(url, init);
+    const parsed = response.ok ? DnsResponseSchema.safeParse(await response.json()) : null;
+    return parsed?.success ? (parsed.data.Answer ?? []) : [];
+  } catch {
+    return [];
   }
+};
 
-  if (aAnswers.length === 0) {
-    const aaaaAnswers = await queryDns('AAAA');
-    for (const answer of aaaaAnswers) {
-      if (answer.type === 28 && isPublicIp(answer.data)) {
-        return answer.data;
-      }
-    }
-  }
+export const resolvePublicAddress = async (hostname: string): Promise<string | null> => {
+  const ipv4Answers = await queryDns(hostname, 'A');
+  const publicIpv4 = ipv4Answers.find(
+    answer => answer.type === DNS_RECORD_TYPE_A && isPublicIp(answer.data),
+  )?.data;
+  if (publicIpv4 || ipv4Answers.length > 0) return publicIpv4 ?? null;
 
-  return null;
+  const ipv6Answers = await queryDns(hostname, 'AAAA');
+  return (
+    ipv6Answers.find(answer => answer.type === DNS_RECORD_TYPE_AAAA && isPublicIp(answer.data))
+      ?.data ?? null
+  );
 };

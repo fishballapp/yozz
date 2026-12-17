@@ -1,164 +1,149 @@
-import type { MailAutoconfig, MailServer } from '@yozz.app/vault-contract';
-import { z } from 'zod';
+import type { MailAutoconfig, MailServer } from '@yozz.app/vault-contract/autoconfig';
+import { type FetchLike, queryDns } from '../relay/resolve.ts';
 import { parseClientConfig, usableServer, usernameForm } from './clientconfig.ts';
 
-const TIMEOUT_MS = 4000;
+const AUTOCONFIG_TIMEOUT_MS = 4_000;
+const DNS_RECORD_TYPE_MX = 15;
+const DNS_RECORD_TYPE_SRV = 33;
+const IMAP_TLS_PORT = 993 as const;
+const SMTP_TLS_PORT = 465 as const;
 
-type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+const serverEndpoint = <Port extends 993 | 465>(host: string | null, port: Port) =>
+  host ? { host, port } : null;
 
-const fetchText = async (fetchFn: FetchLike, url: string): Promise<string | null> => {
-  try {
-    const res = await fetchFn(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    return res.ok ? await res.text() : null;
-  } catch {
-    return null;
-  }
-};
+const buildMailAutoconfig = (
+  imapHost: string | null,
+  smtpHost: string | null,
+  username: MailAutoconfig['username'],
+  source: MailAutoconfig['source'],
+  sourceDomain: string,
+): MailAutoconfig | null =>
+  !imapHost && !smtpHost
+    ? null
+    : {
+        imap: serverEndpoint(imapHost, IMAP_TLS_PORT),
+        smtp: serverEndpoint(smtpHost, SMTP_TLS_PORT),
+        username,
+        source,
+        sourceDomain,
+      };
 
-const DnsAnswerSchema = z.object({
-  Answer: z.array(z.object({ type: z.number(), data: z.string() })).optional(),
-});
+const autoconfigCandidatesFor = (domain: string) =>
+  [
+    [`https://autoconfig.${domain}/mail/config-v1.1.xml`, 'provider'],
+    [`https://${domain}/.well-known/autoconfig/mail/config-v1.1.xml`, 'provider'],
+    [`https://autoconfig.thunderbird.net/v1.1/${encodeURIComponent(domain)}`, 'ispdb'],
+  ] as const;
 
-const dnsData = async (
-  fetchFn: FetchLike,
-  name: string,
-  type: 'MX' | 'SRV',
-): Promise<readonly string[]> => {
-  const wanted = type === 'MX' ? 15 : 33;
-  try {
-    const res = await fetchFn(
-      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=${type}`,
-      { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(TIMEOUT_MS) },
-    );
-    if (!res.ok) return [];
-    const parsed = DnsAnswerSchema.safeParse(await res.json());
-    if (!parsed.success) return [];
-    return (parsed.data.Answer ?? []).filter(a => a.type === wanted).map(a => a.data);
-  } catch {
-    return [];
-  }
-};
-
-type Found = Omit<MailAutoconfig, 'sourceDomain'>;
-
-const fromClientConfig = (xml: string, source: 'provider' | 'ispdb'): Found | null => {
-  const config = parseClientConfig(xml);
-  const imap = usableServer(config.imap, 993);
-  const smtp = usableServer(config.smtp, 465);
-  const named = imap ?? smtp;
-  if (named === null) return null;
-  return {
-    imap: imap === null ? null : { host: imap.host, port: 993 },
-    smtp: smtp === null ? null : { host: smtp.host, port: 465 },
-    username: usernameForm(named),
-    source,
-  };
-};
-
-const providerUrls = (domain: string) => [
-  `https://autoconfig.${domain}/mail/config-v1.1.xml`,
-  `https://${domain}/.well-known/autoconfig/mail/config-v1.1.xml`,
-];
-
-const ispdbUrl = (domain: string) =>
-  `https://autoconfig.thunderbird.net/v1.1/${encodeURIComponent(domain)}`;
-
-const firstConfig = async (
-  fetchFn: FetchLike,
-  urls: readonly string[],
-  source: 'provider' | 'ispdb',
-): Promise<Found | null> => {
-  for (const url of urls) {
-    const xml = await fetchText(fetchFn, url);
-    const found = xml === null ? null : fromClientConfig(xml, source);
-    if (found !== null) return found;
-  }
-  return null;
-};
-
-/** `aspmx.l.google.com` → `l.google.com`, `google.com`: the ISPDB keys shared providers under their MX domains. */
 export const mxDomains = (mxHost: string): readonly string[] => {
   const labels = mxHost.toLowerCase().replace(/\.$/, '').split('.');
-  if (labels.length === 2) return [labels.join('.')];
-  const domains: string[] = [];
-  for (let start = 1; start <= labels.length - 2; start += 1) {
-    domains.push(labels.slice(start).join('.'));
-  }
-  return domains;
+  return labels.length === 2
+    ? [labels.join('.')]
+    : Array.from({ length: Math.max(0, labels.length - 2) }, (_, index) =>
+        labels.slice(index + 1).join('.'),
+      );
 };
 
-const lowestMx = (records: readonly string[]): string | null => {
-  let best: { priority: number; host: string } | null = null;
-  for (const record of records) {
-    const [priority, host] = record.split(/\s+/);
-    if (host === undefined) continue;
-    const n = Number(priority);
-    if (!Number.isFinite(n)) continue;
-    if (best === null || n < best.priority) best = { priority: n, host };
-  }
-  return best?.host ?? null;
-};
-
-/** Thunderbird checks only the ISPDB here, which misses a provider (Forward Email) that publishes autoconfig but is not in it. */
-const viaMx = async (
-  fetchFn: FetchLike,
-  domain: string,
-): Promise<(Found & { sourceDomain: string }) | null> => {
-  const mx = lowestMx(await dnsData(fetchFn, domain, 'MX'));
-  if (mx === null) return null;
-  for (const candidate of mxDomains(mx)) {
-    const found =
-      (await firstConfig(fetchFn, providerUrls(candidate), 'provider')) ??
-      (await firstConfig(fetchFn, [ispdbUrl(candidate)], 'ispdb'));
-    if (found !== null) return { ...found, sourceDomain: candidate };
-  }
-  return null;
-};
-
-/** RFC 2782: lowest priority, then heaviest weight; a target of `.` means the service is absent. */
 export const srvTarget = (records: readonly string[], port: MailServer['port']): string | null => {
-  const usable = records.flatMap(record => {
-    const [priority, weight, recordPort, target] = record.split(/\s+/);
-    if (target === undefined || Number(recordPort) !== port) return [];
-    return [{ priority: Number(priority), weight: Number(weight), target }];
-  });
-  usable.sort((a, b) => a.priority - b.priority || b.weight - a.weight);
-  const best = usable[0];
-  if (best === undefined || best.target === '.') return null;
-  const host = best.target.toLowerCase().replace(/\.$/, '');
-  return host === '' ? null : host;
-};
-
-const viaSrv = async (fetchFn: FetchLike, domain: string): Promise<Found | null> => {
-  const [imaps, submissions] = await Promise.all([
-    dnsData(fetchFn, `_imaps._tcp.${domain}`, 'SRV'),
-    dnsData(fetchFn, `_submissions._tcp.${domain}`, 'SRV'),
-  ]);
-  const imap = srvTarget(imaps, 993);
-  const smtp = srvTarget(submissions, 465);
-  if (imap === null && smtp === null) return null;
-  return {
-    imap: imap === null ? null : { host: imap, port: 993 },
-    smtp: smtp === null ? null : { host: smtp, port: 465 },
-    // SRV says where, never who.
-    username: 'address',
-    source: 'srv',
-  };
+  const preferredRecord = records
+    .flatMap(record => {
+      const [priorityText, weightText, recordPortText, target] = record.split(/\s+/);
+      return target && Number(recordPortText) === port
+        ? [{ priority: Number(priorityText), weight: Number(weightText), target }]
+        : [];
+    })
+    .toSorted((left, right) => left.priority - right.priority || right.weight - left.weight)[0];
+  return !preferredRecord || preferredRecord.target === '.'
+    ? null
+    : preferredRecord.target.toLowerCase().replace(/\.$/, '') || null;
 };
 
 export const lookupMailServers = async (
   domain: string,
   fetchFn: FetchLike = fetch,
 ): Promise<MailAutoconfig | null> => {
-  const [provider, ispdb, mx, srv] = await Promise.all([
-    firstConfig(fetchFn, providerUrls(domain), 'provider'),
-    firstConfig(fetchFn, [ispdbUrl(domain)], 'ispdb'),
-    viaMx(fetchFn, domain),
-    viaSrv(fetchFn, domain),
+  const queryRecords = async (name: string, type: 'MX' | 'SRV') => {
+    const expectedType = type === 'MX' ? DNS_RECORD_TYPE_MX : DNS_RECORD_TYPE_SRV;
+    return (await queryDns(name, type, fetchFn, AUTOCONFIG_TIMEOUT_MS))
+      .filter(answer => answer.type === expectedType)
+      .map(answer => answer.data);
+  };
+
+  const fetchClientConfig = async (
+    url: string,
+    source: 'provider' | 'ispdb',
+    sourceDomain: string,
+  ) => {
+    try {
+      const response = await fetchFn(url, { signal: AbortSignal.timeout(AUTOCONFIG_TIMEOUT_MS) });
+      if (!response.ok) return null;
+      const config = parseClientConfig(await response.text());
+      const imapServer = usableServer(config.imap, IMAP_TLS_PORT);
+      const smtpServer = usableServer(config.smtp, SMTP_TLS_PORT);
+      const primaryServer = imapServer ?? smtpServer;
+      return primaryServer
+        ? buildMailAutoconfig(
+            imapServer?.host ?? null,
+            smtpServer?.host ?? null,
+            usernameForm(primaryServer),
+            source,
+            sourceDomain,
+          )
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const firstMatchingConfig = async (
+    sourceDomain: string,
+    candidates: readonly (readonly [string, 'provider' | 'ispdb'])[],
+  ) => {
+    for (const [url, source] of candidates) {
+      const found = await fetchClientConfig(url, source, sourceDomain);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const lookupViaMx = async () => {
+    const primaryMx = (await queryRecords(domain, 'MX'))
+      .flatMap(record => {
+        const [priorityText, host] = record.split(/\s+/);
+        return host && Number.isFinite(Number(priorityText))
+          ? [{ priority: Number(priorityText), host }]
+          : [];
+      })
+      .toSorted((left, right) => left.priority - right.priority)[0];
+    if (!primaryMx) return null;
+    for (const candidateDomain of mxDomains(primaryMx.host)) {
+      const found = await firstMatchingConfig(
+        candidateDomain,
+        autoconfigCandidatesFor(candidateDomain),
+      );
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const [providerSubdomain, providerWellKnown, ispdbCandidate] = autoconfigCandidatesFor(domain);
+  const [providerConfig, ispdbConfig, mxConfig, imapsRecords, smtpsRecords] = await Promise.all([
+    firstMatchingConfig(domain, [providerSubdomain, providerWellKnown]),
+    fetchClientConfig(ispdbCandidate[0], ispdbCandidate[1], domain),
+    lookupViaMx(),
+    queryRecords(`_imaps._tcp.${domain}`, 'SRV'),
+    queryRecords(`_submissions._tcp.${domain}`, 'SRV'),
   ]);
-  const direct = provider ?? ispdb;
-  if (direct !== null) return { ...direct, sourceDomain: domain };
-  if (mx !== null) return mx;
-  if (srv !== null) return { ...srv, sourceDomain: domain };
-  return null;
+  return (
+    providerConfig ??
+    ispdbConfig ??
+    mxConfig ??
+    buildMailAutoconfig(
+      srvTarget(imapsRecords, IMAP_TLS_PORT),
+      srvTarget(smtpsRecords, SMTP_TLS_PORT),
+      'address',
+      'srv',
+      domain,
+    )
+  );
 };

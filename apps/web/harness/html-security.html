@@ -7,9 +7,13 @@
   </head>
   <body>
     <script type="module">
+      import * as bodies from '@yozz.app/mail/threads/bodies';
       import * as htmlSecurity from '@yozz.app/mail/threads/html';
+      import * as htmlText from '@yozz.app/mail/threads/html-text';
 
       globalThis.htmlSecurity = htmlSecurity;
+      globalThis.htmlText = htmlText;
+      globalThis.mailBodies = bodies;
     </script>
   </body>
 </html>

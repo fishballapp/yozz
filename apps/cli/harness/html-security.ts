@@ -14,7 +14,7 @@
  * Idle exit is in `src/mail/read.test.ts`, on a TestClock: ten real minutes is no gate.
  */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect as connectTcp } from 'node:net';
@@ -351,7 +351,8 @@ const isRefused = (host: string, port: number) =>
 
 /** The page script is one string literal in the bundle: no DOMPurify code runs in Node. */
 const checkBundle = () => {
-  const source = readFileSync(BIN, 'utf8');
+  const distDir = dirname(BIN);
+  const files = readdirSync(distDir).filter(file => file.endsWith('.js') || file.endsWith('.mjs'));
   const literals: string[] = [];
   const names = new Set<string>();
   const walk = (node: unknown): void => {
@@ -365,7 +366,9 @@ const checkBundle = () => {
     if (typeof name === 'string') names.add(name);
     for (const child of Object.values(node)) walk(child);
   };
-  walk(parseAst(source, { lang: 'js' }));
+  for (const file of files) {
+    walk(parseAst(readFileSync(join(distDir, file), 'utf8'), { lang: 'js' }));
+  }
   const holding = literals.filter(text => text.includes('addHook'));
   assert(holding.length === 1, `one string in the bundle holds DOMPurify, not ${holding.length}`);
   assert(holding[0]?.includes('allow-scripts'), 'the string holding DOMPurify is the page script');

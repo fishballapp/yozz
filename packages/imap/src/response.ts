@@ -1,24 +1,48 @@
+import { readAttachmentNames } from './body-structure.ts';
 import { asciiToString } from './bytes.ts';
-import { type ImapFetchItem, parseFetchItems } from './envelope.ts';
-import type { ImapResult, ImapToken } from './tokenizer.ts';
+import { type ImapResponseCode, type ImapResult, protocolFailure } from './result.ts';
+import { decodeRfc2047 } from './rfc2047.ts';
+import type { ImapToken } from './tokenizer.ts';
 import { decodeModifiedUtf7 } from './utf7.ts';
 
+export type ImapAddress = {
+  readonly name: string | null;
+  readonly mailbox: string | null;
+  readonly host: string | null;
+};
+export type ImapEnvelope = {
+  readonly date: string | null;
+  readonly subject: string | null;
+  readonly subjectRaw: string | null;
+  readonly from: readonly ImapAddress[];
+  readonly sender: readonly ImapAddress[];
+  readonly replyTo: readonly ImapAddress[];
+  readonly to: readonly ImapAddress[];
+  readonly cc: readonly ImapAddress[];
+  readonly bcc: readonly ImapAddress[];
+  readonly inReplyTo: string | null;
+  readonly messageId: string | null;
+};
+export type ImapFetchItem =
+  | { readonly kind: 'flags'; readonly flags: readonly string[] }
+  | { readonly kind: 'envelope'; readonly envelope: ImapEnvelope }
+  | { readonly kind: 'internalDate'; readonly date: string }
+  | { readonly kind: 'size'; readonly size: number }
+  | { readonly kind: 'uid'; readonly uid: number }
+  | {
+      readonly kind: 'body';
+      readonly section: string;
+      readonly origin?: number;
+      readonly bytes: Uint8Array | null;
+    }
+  | { readonly kind: 'bodyStructure'; readonly attachmentNames: readonly string[] }
+  | { readonly kind: 'gmailThreadId'; readonly id: string }
+  | { readonly kind: 'other'; readonly name: string };
 export type ImapMailbox = {
   readonly name: string;
   readonly delimiter: string | null;
   readonly attributes: readonly string[];
 };
-
-export type ImapResponseCode =
-  | { readonly kind: 'capability'; readonly capabilities: readonly string[] }
-  | { readonly kind: 'permanentFlags'; readonly flags: readonly string[] }
-  | { readonly kind: 'uidValidity'; readonly value: number }
-  | { readonly kind: 'uidNext'; readonly value: number }
-  | { readonly kind: 'readOnly' }
-  | { readonly kind: 'readWrite' }
-  | { readonly kind: 'alert' }
-  | { readonly kind: 'other'; readonly code: string; readonly args: readonly string[] };
-
 export type ImapUntagged =
   | {
       readonly kind: 'status';
@@ -29,13 +53,11 @@ export type ImapUntagged =
   | { readonly kind: 'capability'; readonly capabilities: readonly string[] }
   | { readonly kind: 'list'; readonly mailbox: ImapMailbox }
   | { readonly kind: 'flags'; readonly flags: readonly string[] }
-  | { readonly kind: 'exists'; readonly count: number }
-  | { readonly kind: 'recent'; readonly count: number }
+  | { readonly kind: 'exists' | 'recent'; readonly count: number }
   | { readonly kind: 'expunge'; readonly seq: number }
   | { readonly kind: 'fetch'; readonly seq: number; readonly items: readonly ImapFetchItem[] }
   | { readonly kind: 'search'; readonly uids: readonly number[] }
   | { readonly kind: 'unknown'; readonly name: string; readonly rest: readonly string[] };
-
 export type ImapTagged = {
   readonly kind: 'tagged';
   readonly tag: string;
@@ -43,375 +65,339 @@ export type ImapTagged = {
   readonly code: ImapResponseCode | null;
   readonly text: string;
 };
-
-export type ImapContinuation = {
-  readonly kind: 'continuation';
-  readonly text: string;
-};
-
+export type ImapContinuation = { readonly kind: 'continuation'; readonly text: string };
 export type ImapResponse =
   | ImapTagged
   | { readonly kind: 'untagged'; readonly untagged: ImapUntagged }
   | ImapContinuation;
 
+const NO_ADDRESSES: readonly ImapAddress[] = [];
+const PARTIAL_ORIGIN = /^<(\d+)(?:\.\d+)?>$/;
+const CODES_WITHOUT_ARGS: Record<string, ImapResponseCode> = {
+  'READ-ONLY': { kind: 'readOnly' },
+  'READ-WRITE': { kind: 'readWrite' },
+  ALERT: { kind: 'alert' },
+};
+const PUNCTUATION_TEXT: Record<string, string> = {
+  plus: '+',
+  nil: 'NIL',
+  lparen: '(',
+  rparen: ')',
+  lbracket: '[',
+  rbracket: ']',
+};
+
 const tokenToString = (token: ImapToken | undefined): string | null => {
   if (token === undefined || token.kind === 'nil') return null;
   if (token.kind === 'quoted' || token.kind === 'atom') return token.value;
   if (token.kind === 'number') return String(token.value);
-  if (token.kind === 'literal') return asciiToString(token.value);
-  return null;
+  return token.kind === 'literal' ? asciiToString(token.value) : null;
 };
 
-const tokensToText = (tokens: readonly ImapToken[], start: number): string => {
-  const parts: string[] = [];
-  for (let i = start; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (tok === undefined) continue;
-    if (tok.kind === 'atom' || tok.kind === 'quoted') {
-      parts.push(tok.value);
-    } else if (tok.kind === 'number') {
-      parts.push(String(tok.value));
-    } else if (tok.kind === 'literal') {
-      parts.push(asciiToString(tok.value));
-    } else if (tok.kind === 'plus') {
-      parts.push('+');
-    } else if (tok.kind === 'nil') {
-      parts.push('NIL');
-    } else if (tok.kind === 'lparen') {
-      parts.push('(');
-    } else if (tok.kind === 'rparen') {
-      parts.push(')');
-    } else if (tok.kind === 'lbracket') {
-      parts.push('[');
-    } else if (tok.kind === 'rbracket') {
-      parts.push(']');
+const tokenText = (token: ImapToken): string =>
+  tokenToString(token) ?? PUNCTUATION_TEXT[token.kind] ?? '';
+
+const stringsOf = (tokens: readonly ImapToken[]): readonly string[] =>
+  tokens.flatMap(token => tokenToString(token) ?? []);
+
+const atomsOf = (tokens: readonly ImapToken[]): readonly string[] =>
+  tokens.flatMap(token => (token.kind === 'atom' ? [token.value] : []));
+
+/** The index after the `)` at or after `start`. */
+const skipPastClosingParen = (tokens: readonly ImapToken[], start: number): number => {
+  let index = start;
+  while (index < tokens.length && tokens[index]?.kind !== 'rparen') index++;
+  return Math.min(index + 1, tokens.length);
+};
+
+const parseAddressList = (tokens: readonly ImapToken[], start: number) => {
+  if (tokens[start]?.kind !== 'lparen') return { addresses: NO_ADDRESSES, nextIndex: start + 1 };
+  let index = start + 1;
+  const addresses: ImapAddress[] = [];
+  while (index < tokens.length) {
+    const token = tokens[index++];
+    if (token === undefined || token.kind === 'rparen') break;
+    if (token.kind !== 'lparen') continue;
+    // The second of the four fields is the source route, obsolete since RFC 2822.
+    const rawName = tokenToString(tokens[index]);
+    const mailbox = tokenToString(tokens[index + 2]);
+    const host = tokenToString(tokens[index + 3]);
+    index = skipPastClosingParen(tokens, index + 4);
+    // A null host marks the start or end of a group, not an address.
+    if (host !== null) {
+      addresses.push({ name: rawName !== null ? decodeRfc2047(rawName) : null, mailbox, host });
     }
   }
-  return parts.join(' ');
+  return { addresses, nextIndex: index };
 };
 
-const parseResponseCode = (
+const parseEnvelope = (tokens: readonly ImapToken[], start: number) => {
+  if (tokens[start]?.kind !== 'lparen') return null;
+  let index = start + 1;
+  const readString = () => tokenToString(tokens[index++]);
+  const readAddresses = () => {
+    const { addresses, nextIndex } = parseAddressList(tokens, index);
+    index = nextIndex;
+    return addresses;
+  };
+  const date = readString();
+  const subjectRaw = readString();
+  // Evaluated in this order, which is the order the fields are sent in.
+  const envelope: ImapEnvelope = {
+    date,
+    subject: subjectRaw !== null ? decodeRfc2047(subjectRaw) : null,
+    subjectRaw,
+    from: readAddresses(),
+    sender: readAddresses(),
+    replyTo: readAddresses(),
+    to: readAddresses(),
+    cc: readAddresses(),
+    bcc: readAddresses(),
+    inReplyTo: readString(),
+    messageId: readString(),
+  };
+  return { envelope, nextIndex: skipPastClosingParen(tokens, index) };
+};
+
+const readParenAtoms = (tokens: readonly ImapToken[], start: number) => {
+  const atoms: string[] = [];
+  if (tokens[start]?.kind !== 'lparen') return { atoms, nextIndex: start };
+  let index = start + 1;
+  while (index < tokens.length && tokens[index]?.kind !== 'rparen') {
+    const token = tokens[index++];
+    if (token?.kind === 'atom') atoms.push(token.value);
+  }
+  return { atoms, nextIndex: skipPastClosingParen(tokens, index) };
+};
+
+const bodyBytesOf = (token: ImapToken | undefined): Uint8Array | null => {
+  if (token?.kind === 'literal') return token.value;
+  return token?.kind === 'quoted'
+    ? Uint8Array.from(token.value, char => char.charCodeAt(0) & 0xff)
+    : null;
+};
+
+/** Reads `[HEADER.FIELDS (REFERENCES)]<0> {n}…` from its opening bracket. */
+const parseBodySection = (tokens: readonly ImapToken[], start: number) => {
+  let index = start + 1;
+  const sectionParts: string[] = [];
+  while (index < tokens.length && tokens[index]?.kind !== 'rbracket') {
+    const token = tokens[index++];
+    if (token !== undefined) sectionParts.push(tokenText(token));
+  }
+  if (tokens[index]?.kind === 'rbracket') index++;
+  const originToken = tokens[index];
+  const originDigits =
+    originToken?.kind === 'atom' ? PARTIAL_ORIGIN.exec(originToken.value)?.[1] : undefined;
+  if (originDigits !== undefined) index++;
+  const item: ImapFetchItem = {
+    kind: 'body',
+    section: sectionParts.join(' '),
+    ...(originDigits !== undefined && { origin: Number(originDigits) }),
+    bytes: bodyBytesOf(tokens[index]),
+  };
+  return { item, nextIndex: index + 1 };
+};
+
+type ParsedFetchItem = { readonly item: ImapFetchItem | null; readonly nextIndex: number };
+
+/** Reads the value at `index` of the item called `name`; the item is null when it is malformed. */
+const parseFetchItem = (
   tokens: readonly ImapToken[],
-  start: number,
-): { code: ImapResponseCode; nextIndex: number } | null => {
-  if (tokens[start]?.kind !== 'lbracket') return null;
-  let idx = start + 1;
-
-  const codeTok = tokens[idx];
-  if (codeTok?.kind !== 'atom') return null;
-  const codeName = codeTok.value.toUpperCase();
-  idx++;
-
-  if (codeName === 'CAPABILITY') {
-    const capabilities: string[] = [];
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') {
-      const capTok = tokens[idx];
-      if (capTok?.kind === 'atom') capabilities.push(capTok.value);
-      idx++;
+  index: number,
+  name: string,
+): ParsedFetchItem => {
+  const token = tokens[index];
+  const nextIndex = index + 1;
+  switch (name) {
+    case 'UID':
+      return { item: { kind: 'uid', uid: token?.kind === 'number' ? token.value : 0 }, nextIndex };
+    case 'RFC822.SIZE':
+      return {
+        item: { kind: 'size', size: token?.kind === 'number' ? token.value : 0 },
+        nextIndex,
+      };
+    case 'INTERNALDATE':
+      return { item: { kind: 'internalDate', date: tokenToString(token) ?? '' }, nextIndex };
+    case 'FLAGS': {
+      if (token?.kind !== 'lparen') return { item: null, nextIndex };
+      const { atoms, nextIndex: flagsEnd } = readParenAtoms(tokens, index);
+      return { item: { kind: 'flags', flags: atoms }, nextIndex: flagsEnd };
     }
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'capability', capabilities }, nextIndex: idx };
-  }
-
-  if (codeName === 'PERMANENTFLAGS') {
-    const flags: string[] = [];
-    if (tokens[idx]?.kind === 'lparen') {
-      idx++;
-      while (idx < tokens.length && tokens[idx]?.kind !== 'rparen') {
-        const flagTok = tokens[idx];
-        if (flagTok?.kind === 'atom') flags.push(flagTok.value);
-        idx++;
-      }
-      if (tokens[idx]?.kind === 'rparen') idx++;
+    case 'ENVELOPE': {
+      const parsed = parseEnvelope(tokens, index);
+      if (parsed === null) return { item: null, nextIndex };
+      return {
+        item: { kind: 'envelope', envelope: parsed.envelope },
+        nextIndex: parsed.nextIndex,
+      };
     }
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') {
-      idx++;
+    case 'BODYSTRUCTURE':
+    case 'BODY':
+    case 'BODY.PEEK': {
+      if (token?.kind === 'lbracket') return parseBodySection(tokens, index);
+      if (token?.kind !== 'lparen') return { item: null, nextIndex };
+      const { attachmentNames, nextIndex: structureEnd } = readAttachmentNames(tokens, index);
+      return { item: { kind: 'bodyStructure', attachmentNames }, nextIndex: structureEnd };
     }
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'permanentFlags', flags }, nextIndex: idx };
+    case 'X-GM-THRID': {
+      const id = tokenToString(token);
+      const isThreadId = id !== null && /^\d+$/.test(id);
+      return { item: isThreadId ? { kind: 'gmailThreadId', id } : null, nextIndex };
+    }
+    default:
+      return { item: { kind: 'other', name }, nextIndex };
   }
+};
 
-  if (codeName === 'UIDVALIDITY') {
-    const valTok = tokens[idx];
-    const value = valTok?.kind === 'number' ? valTok.value : 0;
-    idx++;
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') idx++;
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'uidValidity', value }, nextIndex: idx };
+const parseFetchItems = (tokens: readonly ImapToken[], start: number): readonly ImapFetchItem[] => {
+  if (tokens[start]?.kind !== 'lparen') return [];
+  const items: ImapFetchItem[] = [];
+  let index = start + 1;
+  while (index < tokens.length) {
+    const token = tokens[index++];
+    if (token === undefined || token.kind === 'rparen') break;
+    if (token.kind !== 'atom') continue;
+    const { item, nextIndex } = parseFetchItem(tokens, index, token.value.toUpperCase());
+    if (item !== null) items.push(item);
+    index = nextIndex;
   }
+  return items;
+};
 
-  if (codeName === 'UIDNEXT') {
-    const valTok = tokens[idx];
-    const value = valTok?.kind === 'number' ? valTok.value : 0;
-    idx++;
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') idx++;
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'uidNext', value }, nextIndex: idx };
-  }
+const tokensToText = (tokens: readonly ImapToken[], start: number): string =>
+  tokens.slice(start).map(tokenText).join(' ');
 
-  if (codeName === 'READ-ONLY') {
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') idx++;
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'readOnly' }, nextIndex: idx };
+const responseCodeOf = (name: string, args: readonly ImapToken[]): ImapResponseCode => {
+  const codeWithoutArgs = CODES_WITHOUT_ARGS[name];
+  if (codeWithoutArgs !== undefined) return codeWithoutArgs;
+  switch (name) {
+    case 'CAPABILITY':
+      return { kind: 'capability', capabilities: atomsOf(args) };
+    case 'PERMANENTFLAGS':
+      return { kind: 'permanentFlags', flags: readParenAtoms(args, 0).atoms };
+    case 'UIDVALIDITY':
+    case 'UIDNEXT': {
+      const [valueToken] = args;
+      return {
+        kind: name === 'UIDVALIDITY' ? 'uidValidity' : 'uidNext',
+        value: valueToken?.kind === 'number' ? valueToken.value : 0,
+      };
+    }
+    default:
+      return { kind: 'other', code: name, args: stringsOf(args) };
   }
+};
 
-  if (codeName === 'READ-WRITE') {
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') idx++;
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'readWrite' }, nextIndex: idx };
+/** Reads `[CODE …] text`, where the bracketed response code is optional (RFC 9051 §7.1). */
+const parseCodeAndText = (tokens: readonly ImapToken[], start: number) => {
+  const nameToken = tokens[start + 1];
+  if (tokens[start]?.kind !== 'lbracket' || nameToken?.kind !== 'atom') {
+    return { code: null, text: tokensToText(tokens, start) };
   }
+  const argsStart = start + 2;
+  const closingBracket = tokens.findIndex(
+    ({ kind }, index) => index >= argsStart && kind === 'rbracket',
+  );
+  const argsEnd = closingBracket === -1 ? tokens.length : closingBracket;
+  return {
+    code: responseCodeOf(nameToken.value.toUpperCase(), tokens.slice(argsStart, argsEnd)),
+    text: tokensToText(tokens, argsEnd + 1),
+  };
+};
 
-  if (codeName === 'ALERT') {
-    while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') idx++;
-    if (tokens[idx]?.kind === 'rbracket') idx++;
-    return { code: { kind: 'alert' }, nextIndex: idx };
+/** Reads `* 12 EXISTS` and the like; null for a verb this client does not know. */
+const parseNumberedUntagged = (
+  tokens: readonly ImapToken[],
+  number: number,
+  verb: string,
+): ImapUntagged | null => {
+  switch (verb) {
+    case 'FETCH':
+      return { kind: 'fetch', seq: number, items: parseFetchItems(tokens, 3) };
+    case 'EXISTS':
+      return { kind: 'exists', count: number };
+    case 'RECENT':
+      return { kind: 'recent', count: number };
+    case 'EXPUNGE':
+      return { kind: 'expunge', seq: number };
+    default:
+      return null;
   }
+};
 
-  const args: string[] = [];
-  while (idx < tokens.length && tokens[idx]?.kind !== 'rbracket') {
-    const str = tokenToString(tokens[idx]);
-    if (str !== null) args.push(str);
-    idx++;
+/** Reads `* LIST …` and the like; null for a name this client does not know. */
+const parseNamedUntagged = (tokens: readonly ImapToken[], name: string): ImapUntagged | null => {
+  switch (name) {
+    case 'OK':
+    case 'NO':
+    case 'BAD':
+    case 'BYE':
+    case 'PREAUTH':
+      return { kind: 'status', status: name, ...parseCodeAndText(tokens, 2) };
+    case 'CAPABILITY':
+      return { kind: 'capability', capabilities: atomsOf(tokens.slice(2)) };
+    case 'FLAGS':
+      return { kind: 'flags', flags: readParenAtoms(tokens, 2).atoms };
+    case 'LIST': {
+      const { atoms: attributes, nextIndex } = readParenAtoms(tokens, 2);
+      return {
+        kind: 'list',
+        mailbox: {
+          attributes,
+          delimiter: tokenToString(tokens[nextIndex]),
+          name: decodeModifiedUtf7(tokenToString(tokens[nextIndex + 1]) ?? ''),
+        },
+      };
+    }
+    case 'SEARCH':
+      return {
+        kind: 'search',
+        uids: tokens.slice(2).flatMap(token => (token.kind === 'number' ? [token.value] : [])),
+      };
+    default:
+      return null;
   }
-  if (tokens[idx]?.kind === 'rbracket') idx++;
-  return { code: { kind: 'other', code: codeName, args }, nextIndex: idx };
+};
+
+const parseUntagged = (tokens: readonly ImapToken[]): ImapUntagged | null => {
+  const [, second, third] = tokens;
+  if (second === undefined) return null;
+  const known = (() => {
+    if (second.kind === 'atom') return parseNamedUntagged(tokens, second.value.toUpperCase());
+    return second.kind === 'number' && third?.kind === 'atom'
+      ? parseNumberedUntagged(tokens, second.value, third.value.toUpperCase())
+      : null;
+  })();
+  return (
+    known ?? {
+      kind: 'unknown',
+      name: String(tokenToString(second)),
+      rest: stringsOf(tokens.slice(2)),
+    }
+  );
 };
 
 export const parseResponse = (tokens: readonly ImapToken[]): ImapResult<ImapResponse> => {
-  if (tokens.length === 0) {
-    return { ok: false, reason: { kind: 'protocol', detail: 'Empty response line' } };
-  }
-
-  const first = tokens[0];
-  if (first === undefined) {
-    return { ok: false, reason: { kind: 'protocol', detail: 'Empty token stream' } };
-  }
-
+  const [first, second] = tokens;
+  if (first === undefined) return protocolFailure('Empty response line');
   if (first.kind === 'plus') {
-    const text = tokensToText(tokens, 1);
-    return { ok: true, value: { kind: 'continuation', text } };
+    return { ok: true, value: { kind: 'continuation', text: tokensToText(tokens, 1) } };
   }
-
   if (first.kind === 'atom' && first.value === '*') {
-    const second = tokens[1];
-    if (second === undefined) {
-      return { ok: false, reason: { kind: 'protocol', detail: 'Bare * untagged marker' } };
-    }
-
-    if (second.kind === 'atom') {
-      const upper = second.value.toUpperCase();
-      if (
-        upper === 'OK' ||
-        upper === 'NO' ||
-        upper === 'BAD' ||
-        upper === 'BYE' ||
-        upper === 'PREAUTH'
-      ) {
-        let idx = 2;
-        let code: ImapResponseCode | null = null;
-        if (tokens[idx]?.kind === 'lbracket') {
-          const codeResult = parseResponseCode(tokens, idx);
-          if (codeResult !== null) {
-            code = codeResult.code;
-            idx = codeResult.nextIndex;
-          }
-        }
-        const text = tokensToText(tokens, idx);
-        return {
-          ok: true,
-          value: {
-            kind: 'untagged',
-            untagged: {
-              kind: 'status',
-              status: upper,
-              code,
-              text,
-            },
-          },
-        };
-      }
-
-      if (upper === 'CAPABILITY') {
-        const capabilities: string[] = [];
-        for (let i = 2; i < tokens.length; i++) {
-          const tok = tokens[i];
-          if (tok?.kind === 'atom') capabilities.push(tok.value);
-        }
-        return {
-          ok: true,
-          value: {
-            kind: 'untagged',
-            untagged: { kind: 'capability', capabilities },
-          },
-        };
-      }
-
-      if (upper === 'FLAGS') {
-        const flags: string[] = [];
-        let idx = 2;
-        if (tokens[idx]?.kind === 'lparen') {
-          idx++;
-          while (idx < tokens.length && tokens[idx]?.kind !== 'rparen') {
-            const tok = tokens[idx];
-            if (tok?.kind === 'atom') flags.push(tok.value);
-            idx++;
-          }
-        }
-        return {
-          ok: true,
-          value: {
-            kind: 'untagged',
-            untagged: { kind: 'flags', flags },
-          },
-        };
-      }
-
-      if (upper === 'LIST') {
-        let idx = 2;
-        const attributes: string[] = [];
-        if (tokens[idx]?.kind === 'lparen') {
-          idx++;
-          while (idx < tokens.length && tokens[idx]?.kind !== 'rparen') {
-            const tok = tokens[idx];
-            if (tok?.kind === 'atom') attributes.push(tok.value);
-            idx++;
-          }
-          if (tokens[idx]?.kind === 'rparen') idx++;
-        }
-
-        const delimiter = tokenToString(tokens[idx]);
-        idx++;
-
-        const rawName = tokenToString(tokens[idx]) ?? '';
-        const name = decodeModifiedUtf7(rawName);
-
-        return {
-          ok: true,
-          value: {
-            kind: 'untagged',
-            untagged: {
-              kind: 'list',
-              mailbox: { name, delimiter, attributes },
-            },
-          },
-        };
-      }
-
-      if (upper === 'SEARCH') {
-        const uids: number[] = [];
-        for (let i = 2; i < tokens.length; i++) {
-          const tok = tokens[i];
-          if (tok?.kind === 'number') uids.push(tok.value);
-        }
-        return {
-          ok: true,
-          value: {
-            kind: 'untagged',
-            untagged: { kind: 'search', uids },
-          },
-        };
-      }
-    }
-
-    if (second.kind === 'number') {
-      const num = second.value;
-      const third = tokens[2];
-      if (third?.kind === 'atom') {
-        const verb = third.value.toUpperCase();
-        if (verb === 'EXISTS') {
-          return {
-            ok: true,
-            value: {
-              kind: 'untagged',
-              untagged: { kind: 'exists', count: num },
-            },
-          };
-        }
-        if (verb === 'RECENT') {
-          return {
-            ok: true,
-            value: {
-              kind: 'untagged',
-              untagged: { kind: 'recent', count: num },
-            },
-          };
-        }
-        if (verb === 'EXPUNGE') {
-          return {
-            ok: true,
-            value: {
-              kind: 'untagged',
-              untagged: { kind: 'expunge', seq: num },
-            },
-          };
-        }
-        if (verb === 'FETCH') {
-          const fetchResult = parseFetchItems(tokens, 3);
-          return {
-            ok: true,
-            value: {
-              kind: 'untagged',
-              untagged: {
-                kind: 'fetch',
-                seq: num,
-                items: fetchResult.items,
-              },
-            },
-          };
-        }
-      }
-    }
-
-    const name = second.kind === 'atom' ? second.value : String(tokenToString(second));
-    const rest: string[] = [];
-    for (let i = 2; i < tokens.length; i++) {
-      const str = tokenToString(tokens[i]);
-      if (str !== null) rest.push(str);
-    }
-    return {
-      ok: true,
-      value: {
-        kind: 'untagged',
-        untagged: { kind: 'unknown', name, rest },
-      },
-    };
+    const untagged = parseUntagged(tokens);
+    return untagged === null
+      ? protocolFailure('Bare * untagged marker')
+      : { ok: true, value: { kind: 'untagged', untagged } };
   }
-
-  if (first.kind === 'atom') {
-    const tag = first.value;
-    const second = tokens[1];
-    if (second?.kind === 'atom') {
-      const statusUpper = second.value.toUpperCase();
-      if (statusUpper === 'OK' || statusUpper === 'NO' || statusUpper === 'BAD') {
-        let idx = 2;
-        let code: ImapResponseCode | null = null;
-        if (tokens[idx]?.kind === 'lbracket') {
-          const codeResult = parseResponseCode(tokens, idx);
-          if (codeResult !== null) {
-            code = codeResult.code;
-            idx = codeResult.nextIndex;
-          }
-        }
-        const text = tokensToText(tokens, idx);
-        return {
-          ok: true,
-          value: {
-            kind: 'tagged',
-            tag,
-            status: statusUpper,
-            code,
-            text,
-          },
-        };
-      }
+  if (first.kind === 'atom' && second?.kind === 'atom') {
+    const status = second.value.toUpperCase();
+    if (status === 'OK' || status === 'NO' || status === 'BAD') {
+      return {
+        ok: true,
+        value: { kind: 'tagged', tag: first.value, status, ...parseCodeAndText(tokens, 2) },
+      };
     }
   }
-
-  return {
-    ok: false,
-    reason: {
-      kind: 'protocol',
-      detail: `Unrecognised IMAP response line starting with ${first.kind}`,
-    },
-  };
+  return protocolFailure(`Unrecognised IMAP response line starting with ${first.kind}`);
 };

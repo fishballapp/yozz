@@ -1,15 +1,17 @@
-import { decodeAlert } from '../alert.ts';
-import { decodeHandshakeMessage, encodeProductionClientHello } from '../handshake-messages.ts';
-import { CIPHER_SUITES, type CipherSuite } from '../key-schedule.ts';
-import { deriveSharedSecret, generateKeyShare, importPrivateShare } from '../key-share.ts';
+import type { AlertDescription } from '../alert.ts';
+import { isSameBytes } from '../bytes.ts';
+import { findExtension } from '../handshake-extensions.ts';
+import { decodeHandshakeMessage, type HandshakeMessage } from '../handshake-messages.ts';
+import { CIPHER_SUITES, type CipherSuite, tls13SuiteFromCode } from '../key-schedule.ts';
+import { deriveSharedSecret, isWellFormedPublicKey, type KeySharePair } from '../key-share.ts';
 import { openPlain } from '../record.ts';
-import { bindClientHello, type TlsSession } from '../session.ts';
-import { Transcript } from '../transcript.ts';
+import type { TlsSession } from '../session.ts';
+import type { Transcript } from '../transcript.ts';
 import {
   DOWNGRADE_SENTINEL_TLS_1_1,
   DOWNGRADE_SENTINEL_TLS_1_2,
+  EXTENSION_TYPES,
   HRR_MAGIC_RANDOM,
-  LEGACY_RECORD_VERSION,
   NAMED_GROUPS,
   type NamedGroup,
   namedGroupFromCode,
@@ -17,93 +19,308 @@ import {
   type Tls12CipherSuite,
   tls12SuiteFromCode,
 } from '../wire.ts';
-import { pskOffer, type ReplayClientHelloHooks, type SentClientHello } from './client-hello.ts';
 import {
-  clientHelloRecords,
-  expectedKeyShareLength,
-  type HandshakeFailure,
-  type HandshakePeer,
-  isSameBytes,
-  MAX_WARNING_ALERTS,
-  misplacedExtensionAlert,
-} from './peer.ts';
+  type ReplayClientHelloHooks,
+  type SentClientHello,
+  sendRetriedClientHello,
+} from './client-hello.ts';
+import { misplacedExtensionAlert } from './extension-policy.ts';
+import { createWarningAlertHandler, type HandshakeFailure, type HandshakePeer } from './peer.ts';
 
-/**
- * RFC 9846 §4.3: a response to an offer we never made is `unsupported_extension`; an offered one in
- * a message where it is not defined is `illegal_parameter`.
- */
-const PERMITTED_IN_SERVER_HELLO = [
-  41, // pre_shared_key
-  43, // supported_versions
-  51, // key_share
-];
-
-/** Extensions our ClientHello offers that a TLS 1.2 ServerHello may echo. */
-const PERMITTED_IN_TLS_1_2_SERVER_HELLO = [
-  0, // server_name
-  // Tolerated for F5 BigIP TLS 1.2 interop, matching BoringSSL/OpenSSL/NSS; body is ignored.
-  10, // supported_groups
-  11, // ec_point_formats
-  23, // extended_master_secret
-  65281, // renegotiation_info
-];
-
-/** A HelloRetryRequest's cookie answers no offer — the server starts that one. */
-const COOKIE = 44;
-
-/** A cookie near its legal maximum makes a ClientHello the uint16 extension block cannot encode. Real cookies are tens of bytes. */
-const MAX_ECHOED_COOKIE_BYTES = 16_384;
-
-/** RFC 9846 Table 1 gives HRR its own column: `pre_shared_key` is `CH, SH` only. */
-const PERMITTED_IN_HELLO_RETRY_REQUEST = [
-  43, // supported_versions
-  COOKIE,
-  51, // key_share
-  // ECH (`CH, HRR, EE`) belongs here the day it is offered.
-];
-
-const suiteFromCode = (code: number): CipherSuite | undefined => {
-  if (code === 0x1301) return 'TLS_AES_128_GCM_SHA256';
-  if (code === 0x1302) return 'TLS_AES_256_GCM_SHA384';
-  return undefined;
+type ServerHello = Extract<HandshakeMessage, { readonly kind: 'server_hello' }>;
+type ReceivedServerHello = {
+  readonly bytes: Uint8Array;
+  readonly serverHello: ServerHello;
+  readonly isHelloRetryRequest: boolean;
 };
 
-const rebindTranscript = (suite: CipherSuite, previous: Transcript): Transcript => {
-  const next = new Transcript(suite);
-  for (const message of previous.getMessages()) {
-    next.add(message);
-  }
-  return next;
-};
-
-export type NegotiatedTls13ServerHello = {
-  readonly suite: CipherSuite;
-  readonly negotiatedGroup: NamedGroup;
-  readonly isHelloRetryRequested: boolean;
-  readonly resumedSession: TlsSession | undefined;
-  readonly sharedSecret: Uint8Array;
-  readonly transcript: Transcript;
-};
-
-export type NegotiatedTls12ServerHello = {
+export type NegotiatedTls12 = {
   readonly suite: Tls12CipherSuite;
   readonly serverRandom: Uint8Array;
   readonly hasExtendedMasterSecret: boolean;
   readonly transcriptMessages: readonly Uint8Array[];
 };
+export type NegotiatedTls13 = {
+  readonly suite: CipherSuite;
+  readonly negotiatedGroup: NamedGroup;
+  readonly isHelloRetryRequested: boolean;
+  /** The offered session, once the server has said it took it. */
+  readonly resumedSession: TlsSession | undefined;
+  readonly sharedSecret: Uint8Array;
+  readonly transcript: Transcript;
+};
 
-export type NegotiatedServerHello =
-  | {
-      readonly ok: true;
-      readonly version: 'TLS 1.3';
-      readonly value: NegotiatedTls13ServerHello;
+/** Real cookies are tens of bytes; one near the legal maximum makes a ClientHello we cannot encode. */
+const MAX_COOKIE_LENGTH = 16_384;
+/** RFC 5246 §7.4.1.2: `opaque SessionID<0..32>`. */
+const MAX_SESSION_ID_LENGTH = 32;
+const DOWNGRADE_SENTINEL_OFFSET = 24;
+
+const hasDowngradeSentinel = ({ random }: ServerHello): boolean => {
+  const suffix = random.subarray(DOWNGRADE_SENTINEL_OFFSET);
+  return (
+    isSameBytes(suffix, DOWNGRADE_SENTINEL_TLS_1_2) ||
+    isSameBytes(suffix, DOWNGRADE_SENTINEL_TLS_1_1)
+  );
+};
+const isSameHash = (session: TlsSession, suite: CipherSuite): boolean =>
+  CIPHER_SUITES[session.suite].hash === CIPHER_SUITES[suite].hash;
+
+const readServerHello = async (
+  peer: HandshakePeer,
+  { minVersion, maxVersion }: SentClientHello,
+  isAfterRetry: boolean,
+): Promise<({ readonly ok: true } & ReceivedServerHello) | HandshakeFailure> => {
+  const read = await peer.readHandshakeMessage(openPlain, {
+    ignoreCcs: maxVersion === 'TLS 1.3',
+    rejectAppData: true,
+    // While TLS 1.2 is still on the table a server may warn first, e.g. `unrecognized_name`.
+    onAlert:
+      minVersion === 'TLS 1.2' && !isAfterRetry ? createWarningAlertHandler(peer) : undefined,
+  });
+  if (!read.ok) return read;
+  const { bytes } = read;
+  const decoded = decodeHandshakeMessage(bytes);
+  if (!decoded.ok) return peer.failAlert(decoded.description);
+  const serverHello = decoded.value;
+  if (serverHello.kind !== 'server_hello') return peer.failAlert('unexpected_message');
+  if (serverHello.legacyCompressionMethod !== 0) return peer.failAlert('illegal_parameter');
+  const isHelloRetryRequest = isSameBytes(serverHello.random, HRR_MAGIC_RANDOM);
+  return { ok: true, bytes, serverHello, isHelloRetryRequest };
+};
+
+/** No `supported_versions`, so the server chose TLS 1.2. */
+const acceptTls12ServerHello = async (
+  peer: HandshakePeer,
+  clientHello: SentClientHello,
+  { bytes, serverHello, isHelloRetryRequest }: ReceivedServerHello,
+  transcript: Transcript,
+): Promise<
+  | { readonly ok: true; readonly version: 'TLS 1.2'; readonly value: NegotiatedTls12 }
+  | HandshakeFailure
+> => {
+  const { extensions, legacySessionIdEcho } = serverHello;
+  // §4.2.3: the retry random belongs to TLS 1.3 alone.
+  if (isHelloRetryRequest) return peer.failAlert('illegal_parameter');
+  if (clientHello.minVersion === 'TLS 1.3') return peer.failAlert('protocol_version');
+  // RFC 9846 §4.2.3: only when we offered TLS 1.3, since answering a TLS 1.2 client with the
+  // sentinel is what a TLS 1.3 server should do.
+  if (clientHello.maxVersion === 'TLS 1.3' && hasDowngradeSentinel(serverHello)) {
+    return peer.failAlert('illegal_parameter');
+  }
+  if (legacySessionIdEcho.length > MAX_SESSION_ID_LENGTH) return peer.failAlert('decode_error');
+  // An echo of our ID would mean a TLS 1.2 session resumed, and we never hold one.
+  if (clientHello.sessionId.length > 0 && isSameBytes(legacySessionIdEcho, clientHello.sessionId)) {
+    return peer.failAlert('illegal_parameter');
+  }
+  peer.setCompatibilityCcsPending(false);
+  const suite = tls12SuiteFromCode(serverHello.cipherSuite);
+  if (suite === undefined) return peer.failAlert('illegal_parameter');
+  const misplaced = misplacedExtensionAlert(
+    'tls12ServerHello',
+    extensions,
+    clientHello.offeredExtensionCodes,
+  );
+  if (misplaced !== null) return peer.failAlert(misplaced);
+  if ((findExtension(extensions, 'server_name')?.serverNames ?? []).length > 0) {
+    return peer.failAlert('decode_error');
+  }
+  const pointFormats = findExtension(extensions, 'ec_point_formats');
+  if (pointFormats !== undefined && !pointFormats.formats.includes(0)) {
+    return peer.failAlert('illegal_parameter');
+  }
+  // RFC 5746 §3.5: nothing has been negotiated yet to renegotiate.
+  const renegotiation = findExtension(extensions, 'renegotiation_info');
+  if (renegotiation !== undefined && renegotiation.renegotiatedConnection.length > 0) {
+    return peer.failAlert('handshake_failure');
+  }
+  // No check for buffered bytes: a TLS 1.2 server may coalesce the rest of its flight behind this.
+  return {
+    ok: true,
+    version: 'TLS 1.2',
+    value: {
+      suite,
+      serverRandom: serverHello.random,
+      hasExtendedMasterSecret: findExtension(extensions, 'extended_master_secret') !== undefined,
+      transcriptMessages: [...transcript.getMessages(), bytes],
+    },
+  };
+};
+
+/** What a TLS 1.3 ServerHello and a HelloRetryRequest must both satisfy. */
+const selectTls13Suite = (
+  clientHello: SentClientHello,
+  { serverHello, isHelloRetryRequest }: ReceivedServerHello,
+):
+  | { readonly ok: true; readonly suite: CipherSuite }
+  | { readonly ok: false; readonly description: AlertDescription } => {
+  if (clientHello.maxVersion !== 'TLS 1.3') {
+    return { ok: false, description: 'unsupported_extension' };
+  }
+  const { extensions, legacySessionIdEcho, cipherSuite } = serverHello;
+  if (
+    findExtension(extensions, 'supported_versions')?.versions[0] !== TLS_VERSION.V1_3 ||
+    !isSameBytes(legacySessionIdEcho, clientHello.sessionId) ||
+    hasDowngradeSentinel(serverHello)
+  ) {
+    return { ok: false, description: 'illegal_parameter' };
+  }
+  const misplaced = misplacedExtensionAlert(
+    isHelloRetryRequest ? 'helloRetryRequest' : 'tls13ServerHello',
+    extensions,
+    // The cookie is the server's own to start, so it answers no offer.
+    new Set([...clientHello.offeredExtensionCodes, EXTENSION_TYPES.cookie]),
+  );
+  if (misplaced !== null) return { ok: false, description: misplaced };
+  const suite = tls13SuiteFromCode(cipherSuite);
+  return suite === undefined
+    ? { ok: false, description: 'illegal_parameter' }
+    : { ok: true, suite };
+};
+
+/** The key share and session behind the ClientHello the server is now answering. */
+type OfferedKeys = {
+  readonly shareGroup: NamedGroup;
+  readonly clientShare: KeySharePair | undefined;
+  readonly offeredSession: TlsSession | undefined;
+};
+
+const answerHelloRetryRequest = async ({
+  peer,
+  clientHello,
+  retryRequest: { bytes, serverHello },
+  suite,
+  transcript,
+  serverName,
+  now,
+  replay,
+}: {
+  readonly peer: HandshakePeer;
+  readonly clientHello: SentClientHello;
+  readonly retryRequest: ReceivedServerHello;
+  readonly suite: CipherSuite;
+  readonly transcript: Transcript;
+  readonly serverName: string;
+  readonly now: () => Temporal.Instant;
+  readonly replay?: ReplayClientHelloHooks;
+}): Promise<({ readonly ok: true } & OfferedKeys) | HandshakeFailure> => {
+  // It ends the server's flight; bytes behind it would be spliced onto the real ServerHello.
+  if (peer.hasBufferedHandshakeBytes()) return peer.failAlert('unexpected_message');
+  const keyShare = findExtension(serverHello.extensions, 'key_share');
+  const cookie = findExtension(serverHello.extensions, 'cookie')?.cookie;
+  // RFC 9846 §4.2.4: a retry that changes nothing.
+  if (keyShare === undefined && cookie === undefined) return peer.failAlert('illegal_parameter');
+  if (cookie !== undefined && cookie.length > MAX_COOKIE_LENGTH) {
+    return peer.failAlert('illegal_parameter');
+  }
+  // §4.3.8: a group we offered and have not already shared.
+  const selectedCode =
+    keyShare?.message === 'hello_retry_request' ? keyShare.selectedGroup : undefined;
+  const newShareGroup = selectedCode === undefined ? undefined : namedGroupFromCode(selectedCode);
+  if (
+    keyShare !== undefined &&
+    (selectedCode === undefined ||
+      !clientHello.offeredGroupCodes.has(selectedCode) ||
+      newShareGroup === undefined ||
+      newShareGroup === clientHello.shareGroup)
+  ) {
+    return peer.failAlert('illegal_parameter');
+  }
+  // §4.2.4: no PSK under a hash other than the selected suite's.
+  const offeredSession =
+    clientHello.offeredSession !== undefined && isSameHash(clientHello.offeredSession, suite)
+      ? clientHello.offeredSession
+      : undefined;
+
+  await transcript.replaceClientHello1WithMessageHash();
+  transcript.add(bytes);
+  const sent = await sendRetriedClientHello({
+    peer,
+    transcript,
+    clientHello,
+    serverName,
+    newShareGroup,
+    cookie,
+    offeredSession,
+    now,
+    replay,
+  });
+  return sent.ok ? { ...sent, offeredSession } : sent;
+};
+
+const acceptTls13ServerHello = async ({
+  peer,
+  received: { bytes, serverHello },
+  suite,
+  transcript,
+  offeredKeys: { shareGroup, clientShare, offeredSession },
+  isHelloRetryRequested,
+}: {
+  readonly peer: HandshakePeer;
+  readonly received: ReceivedServerHello;
+  readonly suite: CipherSuite;
+  readonly transcript: Transcript;
+  readonly offeredKeys: OfferedKeys;
+  readonly isHelloRetryRequested: boolean;
+}): Promise<
+  | { readonly ok: true; readonly version: 'TLS 1.3'; readonly value: NegotiatedTls13 }
+  | HandshakeFailure
+> => {
+  // RFC 9846 §4.3.11: we offer one identity, and its PSK belongs to its suite's hash.
+  const preSharedKey = findExtension(serverHello.extensions, 'pre_shared_key');
+  if (preSharedKey !== undefined) {
+    if (offeredSession === undefined) return peer.failAlert('unsupported_extension');
+    const isOurIdentity =
+      preSharedKey.message === 'server_hello' && preSharedKey.selectedIdentity === 0;
+    if (!isOurIdentity || !isSameHash(offeredSession, suite)) {
+      return peer.failAlert('illegal_parameter');
     }
-  | {
-      readonly ok: true;
-      readonly version: 'TLS 1.2';
-      readonly value: NegotiatedTls12ServerHello;
+  }
+  const resumedSession = preSharedKey === undefined ? undefined : offeredSession;
+  // §4.3.11: only `psk_dhe_ke` was offered, so a PSK without a share is `illegal_parameter`; with no
+  // PSK either, §9.2 calls the share missing.
+  const keyShare = findExtension(serverHello.extensions, 'key_share');
+  if (keyShare === undefined) {
+    return peer.failAlert(resumedSession === undefined ? 'missing_extension' : 'illegal_parameter');
+  }
+  if (
+    keyShare.message !== 'server_hello' ||
+    keyShare.serverShare.group !== NAMED_GROUPS[shareGroup]
+  ) {
+    return peer.failAlert('illegal_parameter');
+  }
+  const { serverShare } = keyShare;
+  // RFC 9846 §5.1: a handshake message may not span a key change.
+  if (peer.hasBufferedHandshakeBytes()) return peer.failAlert('unexpected_message');
+  if (!isWellFormedPublicKey(shareGroup, serverShare.keyExchange)) {
+    return peer.failAlert('illegal_parameter');
+  }
+  if (clientShare === undefined) throw new Error('TLS 1.3 ClientHello sent no key share');
+  transcript.add(bytes);
+  try {
+    const sharedSecret = await deriveSharedSecret(
+      shareGroup,
+      clientShare.privateKey,
+      serverShare.keyExchange,
+    );
+    return {
+      ok: true,
+      version: 'TLS 1.3',
+      value: {
+        suite,
+        negotiatedGroup: shareGroup,
+        isHelloRetryRequested,
+        resumedSession,
+        sharedSecret,
+        transcript,
+      },
     };
+  } catch {
+    return peer.failAlert('illegal_parameter');
+  }
+};
 
+/** Reads the ServerHello, answering one HelloRetryRequest on the way if the server sends it. */
 export const receiveServerHello = async ({
   peer,
   initialTranscript,
@@ -118,431 +335,51 @@ export const receiveServerHello = async ({
   readonly serverName: string;
   readonly now: () => Temporal.Instant;
   readonly replay?: ReplayClientHelloHooks;
-}): Promise<NegotiatedServerHello | HandshakeFailure> => {
-  let transcript = initialTranscript;
-  let clientShare = clientHello.clientShare;
-  /** Reassigned only by a HelloRetryRequest. */
-  let effectiveGroupName = clientHello.effectiveGroupName;
-  /** The session the ClientHello on the wire carries; a HelloRetryRequest onto another hash unsets it. */
-  let offeredSession = clientHello.offeredSession;
-
-  let hasSeenHrr = false;
-  let warningAlertsSeen = 0;
-  let negotiatedSuite: CipherSuite | undefined;
-  let hrrSelectedSuite: CipherSuite | undefined;
-  let serverShareKeyExchange: Uint8Array | undefined;
-  let realServerHelloBytes: Uint8Array | undefined;
-  /** The offered session, once the server has said it took it. */
-  let resumedSession: TlsSession | undefined;
-
-  while (realServerHelloBytes === undefined) {
-    let extracted = peer.extractNextHandshakeMessage();
-    while (extracted.kind === 'need-more') {
-      const recResult = await peer.reader.readRecord();
-      if (!recResult.ok) {
-        if (recResult.kind === 'truncated') {
-          return { ok: false, reason: { kind: 'truncated' } };
-        }
-        return peer.failAlert(recResult.description);
-      }
-
-      if (recResult.kind === 'eof') {
-        return { ok: false, reason: { kind: 'truncated' } };
-      }
-
-      const record = recResult.record;
-      // Middlebox compatibility ChangeCipherSpec is TLS 1.3 only (RFC 9846 D.4).
-      if (record[0] === 0x14 && clientHello.maxVersion === 'TLS 1.3') {
-        continue;
-      }
-
-      if (record[0] === 0x17) {
-        return peer.failAlert('unexpected_message');
-      }
-
-      const plainRes = openPlain(record);
-      if (!plainRes.ok) {
-        return peer.failAlert(plainRes.description);
-      }
-
-      // A cleartext alert is the server's reason (`protocol_version`, `handshake_failure`): reported,
-      // not answered. Before the version is known (and while TLS 1.2 is still on the table), RFC
-      // 5246 §7.2.2 / RFC 6066 §3 allow a server to send a non-fatal warning alert such as
-      // `unrecognized_name` before ServerHello.
-      if (plainRes.type === 'alert') {
-        if (clientHello.minVersion === 'TLS 1.2' && !hasSeenHrr) {
-          const alertRes = decodeAlert(plainRes.payload);
-          if (
-            alertRes.ok &&
-            alertRes.alert.level === 'warning' &&
-            alertRes.alert.description !== 'close_notify'
-          ) {
-            warningAlertsSeen += 1;
-            if (warningAlertsSeen > MAX_WARNING_ALERTS) {
-              return peer.failAlert('unexpected_message');
-            }
-            continue;
-          }
-        }
-        return peer.failAlertPayload(plainRes.payload);
-      }
-
-      // RFC 5246 §6.2.1 / RFC 9846 §5.1: zero-length handshake fragments are forbidden.
-      if (plainRes.type !== 'handshake' || plainRes.payload.length === 0) {
-        return peer.failAlert('unexpected_message');
-      }
-
-      peer.pushHandshakeBytes(plainRes.payload);
-      extracted = peer.extractNextHandshakeMessage();
-    }
-
-    if (extracted.kind === 'overflow') {
-      return peer.failAlert('decode_error');
-    }
-
-    const shBytes = extracted.bytes;
-    const decoded = decodeHandshakeMessage(shBytes);
-    if (!decoded.ok) {
-      return peer.failAlert(decoded.description);
-    }
-
-    const msg = decoded.value;
-    if (msg.kind !== 'server_hello') {
-      return peer.failAlert('unexpected_message');
-    }
-
-    // legacy_version is checked in the decoder (0x0303 -> protocol_version otherwise).
-    if (msg.legacyCompressionMethod !== 0) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    const versionsExt = msg.extensions.find(e => e.kind === 'supported_versions');
-    const isHrr = isSameBytes(msg.random, HRR_MAGIC_RANDOM);
-
-    // TLS 1.2 candidate: no `supported_versions` extension.
-    if (versionsExt === undefined) {
-      // RFC 9846 §4.2.3 / §4.2.4: an HRR-magic random requires TLS 1.3 `supported_versions`, and a
-      // server cannot drop from a TLS 1.3 HelloRetryRequest to TLS 1.2.
-      if (isHrr || hasSeenHrr) {
-        return peer.failAlert('illegal_parameter');
-      }
-      if (clientHello.minVersion === 'TLS 1.3') {
-        return peer.failAlert('protocol_version');
-      }
-      // RFC 9846 §4.2.3: enforce the downgrade sentinel only when TLS 1.3 was offered; a TLS 1.3
-      // server talking to a TLS 1.2-only client legitimately writes DOWNGRADE_SENTINEL_TLS_1_2.
-      if (clientHello.maxVersion === 'TLS 1.3') {
-        const randomSuffix = msg.random.subarray(24);
-        if (
-          isSameBytes(randomSuffix, DOWNGRADE_SENTINEL_TLS_1_2) ||
-          isSameBytes(randomSuffix, DOWNGRADE_SENTINEL_TLS_1_1)
-        ) {
-          return peer.failAlert('illegal_parameter');
-        }
-      }
-      // RFC 5246 §7.4.1.2: `opaque SessionID<0..32>`.
-      if (msg.legacySessionIdEcho.length > 32) {
-        return peer.failAlert('decode_error');
-      }
-      // TLS 1.2 session resumption is unsupported: refuse a server echoing our middlebox-compat ID.
-      if (
-        clientHello.sentSessionId.length > 0 &&
-        isSameBytes(msg.legacySessionIdEcho, clientHello.sentSessionId)
-      ) {
-        return peer.failAlert('illegal_parameter');
-      }
-
-      peer.setCompatibilityCcsPending(false);
-
-      const selectedTls12Suite = tls12SuiteFromCode(msg.cipherSuite);
-      if (selectedTls12Suite === undefined) {
-        return peer.failAlert('illegal_parameter');
-      }
-
-      const tls12ExtensionAlert = misplacedExtensionAlert(
-        msg.extensions,
-        clientHello.offeredExtensionCodes,
-        PERMITTED_IN_TLS_1_2_SERVER_HELLO,
-      );
-      if (tls12ExtensionAlert !== null) {
-        return peer.failAlert(tls12ExtensionAlert);
-      }
-
-      const sniExt = msg.extensions.find(e => e.kind === 'server_name');
-      if (
-        sniExt !== undefined &&
-        sniExt.kind === 'server_name' &&
-        sniExt.serverNames.length !== 0
-      ) {
-        return peer.failAlert('decode_error');
-      }
-
-      const ecPointFormatsExt = msg.extensions.find(e => e.kind === 'ec_point_formats');
-      if (
-        ecPointFormatsExt !== undefined &&
-        ecPointFormatsExt.kind === 'ec_point_formats' &&
-        !ecPointFormatsExt.formats.includes(0)
-      ) {
-        return peer.failAlert('illegal_parameter');
-      }
-
-      // RFC 5746 §3.5: non-empty `renegotiated_connection` on an initial handshake is `handshake_failure`.
-      const renegExt = msg.extensions.find(e => e.kind === 'renegotiation_info');
-      if (
-        renegExt !== undefined &&
-        renegExt.kind === 'renegotiation_info' &&
-        renegExt.renegotiatedConnection.length !== 0
-      ) {
-        return peer.failAlert('handshake_failure');
-      }
-
-      const hasExtendedMasterSecret = msg.extensions.some(e => e.kind === 'extended_master_secret');
-
-      // TLS 1.2 servers routinely coalesce ServerHello + Certificate + SKE + SHD into one record,
-      // so buffered handshake bytes stay in the buffer for the TLS 1.2 flight.
-      return {
-        ok: true,
-        version: 'TLS 1.2',
-        value: {
-          suite: selectedTls12Suite,
-          serverRandom: msg.random,
-          hasExtendedMasterSecret,
-          transcriptMessages: [...transcript.getMessages(), shBytes],
-        },
-      };
-    }
-
-    // `supported_versions` was present: we only offered it when TLS 1.3 was enabled.
-    if (clientHello.maxVersion !== 'TLS 1.3') {
-      return peer.failAlert('unsupported_extension');
-    }
-
-    // RFC 9846 §4.2.1: if `supported_versions` in ServerHello carries a version not offered or a
-    // version prior to TLS 1.3 (and §4.2.4 after HRR), abort with `illegal_parameter`.
-    if (versionsExt.kind !== 'supported_versions' || versionsExt.versions[0] !== TLS_VERSION.V1_3) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    if (!isSameBytes(msg.legacySessionIdEcho, clientHello.sentSessionId)) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    const randomSuffix = msg.random.subarray(24);
-    if (
-      isSameBytes(randomSuffix, DOWNGRADE_SENTINEL_TLS_1_2) ||
-      isSameBytes(randomSuffix, DOWNGRADE_SENTINEL_TLS_1_1)
-    ) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    const serverHelloExtensionAlert = misplacedExtensionAlert(
-      msg.extensions,
-      // The cookie is the server's own, so it counts as offered.
-      new Set([...clientHello.offeredExtensionCodes, COOKIE]),
-      isHrr ? PERMITTED_IN_HELLO_RETRY_REQUEST : PERMITTED_IN_SERVER_HELLO,
-    );
-    if (serverHelloExtensionAlert !== null) {
-      return peer.failAlert(serverHelloExtensionAlert);
-    }
-
-    const selectedSuite = suiteFromCode(msg.cipherSuite);
-    if (selectedSuite === undefined) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    // §4.2.4: the suite the HelloRetryRequest selected.
-    if (hrrSelectedSuite !== undefined && selectedSuite !== hrrSelectedSuite) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    negotiatedSuite = selectedSuite;
-    transcript = rebindTranscript(negotiatedSuite, transcript);
-
-    const keyShareExt = msg.extensions.find(e => e.kind === 'key_share');
-    const cookieExt = msg.extensions.find(e => e.kind === 'cookie');
-
-    if (isHrr) {
-      if (hasSeenHrr) {
-        return peer.failAlert('unexpected_message');
-      }
-      // RFC 9846 §4.2.4: a retry that changes nothing is `illegal_parameter`.
-      if (keyShareExt === undefined && cookieExt === undefined) {
-        return peer.failAlert('illegal_parameter');
-      }
-      // An HRR ends the server's flight; bytes buffered behind it would be spliced onto the real ServerHello (§5.1).
-      if (peer.hasBufferedHandshakeBytes()) {
-        return peer.failAlert('unexpected_message');
-      }
-      hasSeenHrr = true;
-      hrrSelectedSuite = negotiatedSuite;
-
-      // RFC 9846 §4.2.4: no PSK under a hash other than the selected suite's.
-      if (
-        offeredSession !== undefined &&
-        CIPHER_SUITES[offeredSession.suite].hash !== CIPHER_SUITES[negotiatedSuite].hash
-      ) {
-        offeredSession = undefined;
-      }
-
-      if (keyShareExt !== undefined) {
-        // RFC 9846 §4.3.8: the retried group must be one we offered and not the one we already shared.
-        const selectedCode = keyShareExt.selectedGroup;
-        const selectedGroup =
-          selectedCode === undefined ? undefined : namedGroupFromCode(selectedCode);
-        if (
-          selectedCode === undefined ||
-          !clientHello.offeredGroupCodes.has(selectedCode) ||
-          selectedGroup === undefined ||
-          selectedGroup === effectiveGroupName
-        ) {
-          return peer.failAlert('illegal_parameter');
-        }
-        effectiveGroupName = selectedGroup;
-      }
-
-      await transcript.replaceClientHello1WithMessageHash();
-      transcript.add(shBytes);
-
-      const ch2MessageBytes = await (async (): Promise<Uint8Array | HandshakeFailure> => {
-        if (replay !== undefined) {
-          const ch2 = replay.clientHelloMessages[1];
-          const priv2 = replay.clientEphemeralPrivateKeys[1];
-          if (ch2 === undefined || priv2 === undefined) {
-            throw new Error('Replay missing ClientHello2 or private key for HRR');
-          }
-          clientShare = await importPrivateShare(effectiveGroupName, priv2);
-          return ch2;
-        }
-        // §4.2.2: a cookie-only retry keeps the same key share.
-        if (keyShareExt !== undefined) {
-          clientShare = await generateKeyShare(effectiveGroupName);
-        }
-        if (clientShare === undefined) {
-          throw new Error('TLS 1.3 ClientHello2 missing key share');
-        }
-        const cookie = cookieExt?.kind === 'cookie' ? cookieExt.cookie : undefined;
-        if (cookie !== undefined && cookie.length > MAX_ECHOED_COOKIE_BYTES) {
-          return peer.failAlert('illegal_parameter');
-        }
-        const rawCh2 = encodeProductionClientHello({
-          serverName,
-          minVersion: clientHello.minVersion,
-          maxVersion: 'TLS 1.3',
-          keySharePublicKey: clientShare.publicKey,
-          group: effectiveGroupName,
-          supportedGroups: clientHello.offeredGroups,
-          signatureSchemes: clientHello.offeredSchemes,
-          legacySessionId: clientHello.sentSessionId,
-          random: clientHello.ch1Random,
-          cookie,
-          // §4.2.2: the retried ClientHello recomputes `obfuscated_ticket_age`.
-          psk: pskOffer(offeredSession, now()),
-        });
-        if (offeredSession === undefined) return rawCh2;
-        // §4.3.11.2: the binder covers the rebuilt transcript.
-        return bindClientHello(offeredSession, rawCh2, transcript.getMessages());
-      })();
-      if (!(ch2MessageBytes instanceof Uint8Array)) {
-        return ch2MessageBytes;
-      }
-
-      // RFC 9846 D.4: the second flight is this message when the server retried.
-      await peer.sendCompatibilityCcsIfPending();
-
-      transcript.add(ch2MessageBytes);
-      for (const record of clientHelloRecords(ch2MessageBytes, LEGACY_RECORD_VERSION.STANDARD)) {
-        if (!(await peer.writeToPeer(record))) {
-          return { ok: false, reason: { kind: 'truncated' } };
-        }
-      }
-      continue;
-    }
-
-    // RFC 9846 §4.3.11: a PSK answer we did not send is a response to nothing; `selected_identity`
-    // must be 0 (one identity offered); the suite must carry the PSK's hash.
-    const serverPskExt = msg.extensions.find(e => e.kind === 'pre_shared_key');
-    if (serverPskExt !== undefined) {
-      if (offeredSession === undefined) {
-        return peer.failAlert('unsupported_extension');
-      }
-      if (serverPskExt.kind !== 'pre_shared_key' || serverPskExt.selectedIdentity !== 0) {
-        return peer.failAlert('illegal_parameter');
-      }
-      if (CIPHER_SUITES[offeredSession.suite].hash !== CIPHER_SUITES[selectedSuite].hash) {
-        return peer.failAlert('illegal_parameter');
-      }
-      resumedSession = offeredSession;
-    }
-
-    // §4.3.11: with a PSK selected a missing share is `illegal_parameter` (only `psk_dhe_ke` is
-    // offered); without one it is §9.2's `missing_extension`.
-    if (keyShareExt === undefined) {
-      return peer.failAlert(
-        resumedSession !== undefined ? 'illegal_parameter' : 'missing_extension',
-      );
-    }
-
-    if (keyShareExt.serverShare === undefined) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    if (keyShareExt.serverShare.group !== NAMED_GROUPS[effectiveGroupName]) {
-      return peer.failAlert('illegal_parameter');
-    }
-
-    serverShareKeyExchange = keyShareExt.serverShare.keyExchange;
-    realServerHelloBytes = shBytes;
+}) => {
+  const first = await readServerHello(peer, clientHello, false);
+  if (!first.ok) return first;
+  if (findExtension(first.serverHello.extensions, 'supported_versions') === undefined) {
+    return acceptTls12ServerHello(peer, clientHello, first, initialTranscript);
   }
-
-  if (
-    negotiatedSuite === undefined ||
-    serverShareKeyExchange === undefined ||
-    clientShare === undefined
-  ) {
-    throw new Error('ServerHello negotiation incomplete');
-  }
-
-  // RFC 9846 §5.1: a handshake message may not span a key change.
-  if (peer.hasBufferedHandshakeBytes()) {
-    return peer.failAlert('unexpected_message');
-  }
-
-  transcript.add(realServerHelloBytes);
-
-  // Checked before WebCrypto, so a bad share is a typed failure rather than a throw.
-  const shareLen = expectedKeyShareLength(effectiveGroupName);
-  if (
-    serverShareKeyExchange.length !== shareLen ||
-    (effectiveGroupName !== 'x25519' && serverShareKeyExchange[0] !== 0x04)
-  ) {
-    return peer.failAlert('illegal_parameter');
-  }
-
-  const sharedSecret = await (async () => {
-    try {
-      return await deriveSharedSecret(
-        effectiveGroupName,
-        clientShare.privateKey,
-        serverShareKeyExchange,
-      );
-    } catch {
-      return undefined;
-    }
-  })();
-  if (sharedSecret === undefined) {
-    return peer.failAlert('illegal_parameter');
-  }
-
-  return {
-    ok: true,
-    version: 'TLS 1.3',
-    value: {
-      suite: negotiatedSuite,
-      negotiatedGroup: effectiveGroupName,
-      isHelloRetryRequested: hasSeenHrr,
-      resumedSession,
-      sharedSecret,
+  const selected = selectTls13Suite(clientHello, first);
+  if (!selected.ok) return peer.failAlert(selected.description);
+  const { suite } = selected;
+  const transcript = initialTranscript.withSuite(suite);
+  if (!first.isHelloRetryRequest) {
+    return acceptTls13ServerHello({
+      peer,
+      received: first,
+      suite,
       transcript,
-    },
-  };
+      offeredKeys: clientHello,
+      isHelloRetryRequested: false,
+    });
+  }
+
+  const retried = await answerHelloRetryRequest({
+    peer,
+    clientHello,
+    retryRequest: first,
+    suite,
+    transcript,
+    serverName,
+    now,
+    replay,
+  });
+  if (!retried.ok) return retried;
+  const second = await readServerHello(peer, clientHello, true);
+  if (!second.ok) return second;
+  // RFC 9846 §4.2.4: the retry settled the version and the suite, and there is only one.
+  const reselected = selectTls13Suite(clientHello, second);
+  if (!reselected.ok) return peer.failAlert(reselected.description);
+  if (reselected.suite !== suite) return peer.failAlert('illegal_parameter');
+  if (second.isHelloRetryRequest) return peer.failAlert('unexpected_message');
+  return acceptTls13ServerHello({
+    peer,
+    received: second,
+    suite,
+    transcript,
+    offeredKeys: retried,
+    isHelloRetryRequested: true,
+  });
 };

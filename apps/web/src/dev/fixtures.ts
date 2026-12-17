@@ -4,7 +4,7 @@
  */
 
 import type { AddressRecord } from '@yozz.app/mail/addresses/record';
-import { MailAutoconfigSchema } from '@yozz.app/vault-contract';
+import { MailAutoconfigSchema } from '@yozz.app/vault-contract/autoconfig';
 import beachDog from '../../fixtures/attachments/beach-dog-01.jpg?inline';
 import beachDogStick from '../../fixtures/attachments/beach-dog-stick.jpg?inline';
 import buildLog from '../../fixtures/attachments/build-4471-step14.log?raw';

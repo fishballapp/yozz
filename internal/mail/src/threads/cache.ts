@@ -18,6 +18,14 @@ export type FolderSync = {
   readonly hasAttachmentNames?: boolean;
 };
 
+export type FolderPreview = { readonly uid: number; readonly paragraphs: readonly string[] };
+
+export type MailboxSnapshot = {
+  readonly syncs: Partial<Record<Folder, FolderSync>>;
+  readonly summaries: Partial<Record<Folder, readonly ImapMessageSummary[]>>;
+  readonly previews: Partial<Record<Folder, readonly FolderPreview[]>>;
+};
+
 export type FolderCache = {
   readonly getSync: () => Promise<FolderSync | null>;
   readonly putSync: (sync: FolderSync) => Promise<void>;
@@ -33,9 +41,7 @@ export type FolderCache = {
   /** The uids of every cached body in the folder. */
   readonly listBodyUids: () => Promise<ReadonlySet<number>>;
   /** The text of every cached body in the folder, without the bodies themselves. */
-  readonly listPreviews: () => Promise<
-    readonly { readonly uid: number; readonly paragraphs: readonly string[] }[]
-  >;
+  readonly listPreviews: () => Promise<readonly FolderPreview[]>;
   /** The body and its preview together, so neither exists without the other. */
   readonly putBody: (uid: number, body: FetchedBody) => Promise<void>;
 };
@@ -50,4 +56,6 @@ export type MailCache = {
   readonly putSnapshotDigest: (digest: string) => Promise<void>;
   /** Every folder at once, or a reused uid could resolve to a stale body. */
   readonly clear: () => Promise<void>;
+  /** Every folder in one read, from a client whose store can; the folders are read one by one otherwise. */
+  readonly readMailbox?: () => Promise<MailboxSnapshot>;
 };

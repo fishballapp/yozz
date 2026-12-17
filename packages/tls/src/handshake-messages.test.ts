@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { RFC_8448_TRACES, type Rfc8448Trace } from '../vectors/rfc8448.ts';
 import { concat, writeUint16, writeUint24 } from './bytes.ts';
+import { encodeProductionClientHello, paddingFor } from './client-hello-encode.ts';
+import type { Extension } from './handshake-extensions.ts';
 import {
   decodeHandshakeMessage,
-  decodeTls12HandshakeMessage,
-  type Extension,
   encodeHandshakeMessage,
-  encodeProductionClientHello,
-  encodeTls12HandshakeMessage,
   type HandshakeMessage,
-  paddingFor,
-  type Tls12HandshakeMessage,
 } from './handshake-messages.ts';
+import {
+  decodeTls12HandshakeMessage,
+  encodeTls12HandshakeMessage,
+  type Tls12HandshakeMessage,
+} from './tls12-handshake-messages.ts';
 import {
   NAMED_GROUPS,
   SIGNATURE_SCHEMES,
@@ -111,6 +112,7 @@ describe('Stage 3: Handshake message codec', () => {
       const ks = decoded.value.extensions.find(e => e.kind === 'key_share');
       expect(ks).toEqual({
         kind: 'key_share',
+        message: 'client_hello',
         clientShares: [{ group: NAMED_GROUPS.x25519, keyExchange: keyShare }],
       });
 
@@ -168,7 +170,9 @@ describe('Stage 3: Handshake message codec', () => {
       });
       // The share sits on `group`, which is not required to be the first offer.
       const ks = decoded.value.extensions.find(e => e.kind === 'key_share');
-      expect(ks?.kind === 'key_share' && ks.clientShares?.[0]?.group).toBe(NAMED_GROUPS.secp384r1);
+      expect(
+        ks?.kind === 'key_share' && ks.message === 'client_hello' && ks.clientShares[0]?.group,
+      ).toBe(NAMED_GROUPS.secp384r1);
     });
 
     it('offers exactly the signature schemes it was given, in order', () => {
@@ -232,7 +236,11 @@ describe('Stage 3: Handshake message codec', () => {
         cipherSuite: 0x1301,
         legacyCompressionMethod: 0,
         extensions: [
-          { kind: 'key_share', serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) } },
+          {
+            kind: 'key_share',
+            message: 'server_hello',
+            serverShare: { group: 0x001d, keyExchange: new Uint8Array(32) },
+          },
         ],
       };
       const encoded = encodeHandshakeMessage(rawSh12);

@@ -1,10 +1,10 @@
 import type { EncryptedRecord } from '@yozz.app/vault';
+import type { ApiErrorCode } from '@yozz.app/vault-contract';
 import type {
-  ApiErrorCode,
   ListFilesResponse,
   PutPrecondition,
   VaultRecordEnvelope,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/records';
 
 /** What every implementation of `VaultApi` throws, so a refused compare-and-swap reads the same in each client. */
 export class VaultApiError extends Error {

@@ -1,3 +1,4 @@
+export { encodeAttachmentBody } from './attachment-body.ts';
 export {
   createSmtpClient,
   DATA_END_TIMEOUT_MS,
@@ -6,13 +7,10 @@ export {
   type SmtpClient,
   type SmtpEnvelope,
 } from './client.ts';
+export { encodeHeaderText, formatDate, formatMailbox } from './headers.ts';
 export {
   buildMessage,
   buildMessageParts,
-  encodeAttachmentBody,
-  encodeHeaderText,
-  formatDate,
-  formatMailbox,
   type MessageAttachment,
   type MessageAttachmentHead,
   type MessageInput,

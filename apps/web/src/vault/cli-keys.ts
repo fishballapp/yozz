@@ -1,105 +1,70 @@
 import { VaultApiError } from '@yozz.app/mail/vault/api';
-import { deriveApprovalKeys, pairingCode, rewrapDek, sealCliLogin } from '@yozz.app/vault';
+import * as V from '@yozz.app/vault';
 import {
   type CliApproveQuery,
   CliApproveQuerySchema,
   type CliKeySummary,
   type CliLoginCallback,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/cli-keys';
 import { type VaultApiClient, vaultApi } from './api';
 import { type SessionEnded, UnlockError, type UnlockedVaultSession } from './unlock';
 
-/**
- * The approve link's query, read from the raw search string rather than the router's parse, which
- * turns a name like `1234` into a number. `null` for a link `yozz login` did not make.
- */
-export const parseCliApproveQuery = (search: string): CliApproveQuery | null => {
-  const parsed = CliApproveQuerySchema.safeParse(Object.fromEntries(new URLSearchParams(search)));
-  return parsed.success ? parsed.data : null;
-};
+export type AccountCliKey = CliKeySummary & { readonly pairingCode: string };
 
-/** The CLI's one-shot listener. Always the loopback address: the port is the only part a link names. */
+export const parseCliApproveQuery = (search: string): CliApproveQuery | null =>
+  CliApproveQuerySchema.safeParse(Object.fromEntries(new URLSearchParams(search))).data ?? null;
+
 export const cliCallbackUrl = (port: number, callback: CliLoginCallback): string =>
   `http://127.0.0.1:${port}/callback?${new URLSearchParams(callback)}`;
 
-/**
- * Wraps the DEK to the CLI's key, mints its bearer and seals the login to it, so the callback URL the
- * browser's history keeps opens for that CLI and that login only. Needs a fresh session.
- */
-export const approveCliLogin = async ({
-  session,
-  query: { port, state, publicKey, name },
-  isCurrent,
-  api = vaultApi,
-}: {
-  readonly session: UnlockedVaultSession;
-  readonly query: CliApproveQuery;
-  readonly isCurrent: () => boolean;
-  readonly api?: VaultApiClient;
-}): Promise<{ readonly outcome: 'approved'; readonly callbackUrl: string } | SessionEnded> => {
-  const { userId, email } = session;
-  const keys = await deriveApprovalKeys(publicKey);
-  const wrappedDek = await rewrapDek(session, keys, session.wrappedDek);
-  if (!isCurrent()) return { outcome: 'ended' };
+const onApiCode = <T>(p: Promise<T>, code: VaultApiError['code'], msg: string) =>
+  p.catch((err: unknown) => {
+    if (err instanceof VaultApiError && err.code === code) throw new UnlockError(msg);
+    throw err;
+  });
 
-  const { token } = await api
-    .forAccount(userId)
-    .createCliKey({ name, publicKey, ephemeralPublicKey: keys.ephemeralPublicKey, wrappedDek })
-    .catch((error: unknown) => {
-      if (error instanceof VaultApiError && error.code === 'CONFLICT') {
-        throw new UnlockError('This account has no vault to open. Reload the page and try again.');
-      }
-      throw error;
-    });
-  // Past this point the key exists, so the CLI gets it even if the tab locked meanwhile: the person
-  // asked for it, and it is listed in Settings to revoke.
-  const sealedLogin = await sealCliLogin(keys.tokenKey, {
+type ApproveCliOpts = {
+  session: UnlockedVaultSession;
+  query: CliApproveQuery;
+  isCurrent: () => boolean;
+  api?: VaultApiClient;
+};
+
+export const approveCliLogin = async (o: ApproveCliOpts) => {
+  const { session: s, query, isCurrent, api = vaultApi } = o;
+  const { port, state, publicKey, name } = query;
+  const { userId, email } = s;
+  const keys = await V.deriveApprovalKeys(publicKey);
+  const wrappedDek = await V.rewrapDek(s, keys, s.wrappedDek);
+  if (!isCurrent()) return { outcome: 'ended' as const } satisfies SessionEnded;
+  const eph = keys.ephemeralPublicKey;
+  const body = { name, publicKey, ephemeralPublicKey: eph, wrappedDek };
+  const { token } = await onApiCode(
+    api.forAccount(userId).createCliKey(body),
+    'CONFLICT',
+    'This account has no vault to open. Reload the page and try again.',
+  );
+  const sealedLogin = await V.sealCliLogin(keys.tokenKey, {
     state,
     payload: { token, userId, email },
   });
-  return {
-    outcome: 'approved',
-    callbackUrl: cliCallbackUrl(port, {
-      state,
-      ephemeralPublicKey: keys.ephemeralPublicKey,
-      sealedLogin,
-    }),
-  };
+  const callbackUrl = cliCallbackUrl(port, { state, ephemeralPublicKey: eph, sealedLogin });
+  return { outcome: 'approved' as const, callbackUrl };
 };
 
-/** One of this account's CLI keys, as Settings lists it. */
-export type AccountCliKey = CliKeySummary & {
-  /** What the terminal showed when it was approved. */
-  readonly pairingCode: string;
-};
-
-/** Oldest first, as the Worker lists them and as the passkeys read. */
 export const listCliKeys = async (
   userId: string,
-  api: VaultApiClient = vaultApi,
+  api = vaultApi,
 ): Promise<readonly AccountCliKey[]> => {
-  const keys = await api.forAccount(userId).listCliKeys();
+  const list = await api.forAccount(userId).listCliKeys();
   return Promise.all(
-    keys.map(async key => ({ ...key, pairingCode: await pairingCode(key.publicKey) })),
+    list.map(async k => ({ ...k, pairingCode: await V.pairingCode(k.publicKey) })),
   );
 };
 
-/** Needs a fresh session. A key already gone is refused, so the list can be read again. */
-export const revokeCliKey = async ({
-  userId,
-  keyId,
-  api = vaultApi,
-}: {
-  readonly userId: string;
-  readonly keyId: string;
-  readonly api?: VaultApiClient;
-}): Promise<void> => {
-  try {
-    await api.forAccount(userId).revokeCliKey(keyId);
-  } catch (error) {
-    if (error instanceof VaultApiError && error.code === 'NOT_FOUND') {
-      throw new UnlockError('That key is already revoked.');
-    }
-    throw error;
-  }
-};
+export const revokeCliKey = (o: { userId: string; keyId: string; api?: VaultApiClient }) =>
+  onApiCode(
+    (o.api ?? vaultApi).forAccount(o.userId).revokeCliKey(o.keyId),
+    'NOT_FOUND',
+    'That key is already revoked.',
+  );

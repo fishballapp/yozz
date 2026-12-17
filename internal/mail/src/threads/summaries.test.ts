@@ -594,6 +594,42 @@ describe('threads that span mailboxes', () => {
     expect(thread.messages[0]?.locations?.map(l => l.mailbox)).toContain('alias@example.com');
   });
 
+  it('threads a message by its leading copy when the one read first names no conversation', () => {
+    const messageId = '<answer@yozz.app>';
+    const date = 'Sun, 23 Aug 2026 11:00:00 +0000';
+    const serverCopy = summaryOf({
+      uid: 2,
+      internalDate: '23-Aug-2026 10:59:59 +0000',
+      envelope: envelope({
+        messageId,
+        date,
+        subject: 'Re: Important update',
+        from: [{ name: null, mailbox: 'me', host: 'yozz.app' }],
+        inReplyTo: '<msg-1@example.com>',
+      }),
+    });
+    const threads = threadsFromMailboxes(
+      { 'me@yozz.app': read({ inbox: [summaryOf()], sent: [serverCopy] }) },
+      [
+        {
+          messageId,
+          at: 0,
+          date,
+          from: 'me@yozz.app',
+          to: 'alice@example.com',
+          cc: '',
+          subject: 'Re: Important update',
+          body: 'Done.',
+        },
+      ],
+    );
+    expect(only(threads).messages.map(({ id }) => id)).toEqual([
+      'mid/<msg-1@example.com>',
+      `mid/${messageId}`,
+    ]);
+    expect(threads).toHaveLength(1);
+  });
+
   it('shows a draft in the conversation it replies to, and alone when it replies to nothing', () => {
     const threads = threadsFromMailboxes({ [work]: read({ inbox: [summaryOf({ uid: 1 })] }) });
     const draft = (over: Record<string, unknown>) => ({

@@ -3,18 +3,10 @@ import { ToggleGroup } from '@base-ui/react/toggle-group';
 import type { Icon } from '@phosphor-icons/react';
 import { cn } from 'cn';
 
-/**
- * Base UI's Toggle Group, so the row is one labelled control with arrow-key movement. Ruled as one
- * box, cell from cell, so it reads as a choice of one rather than a row of separate buttons. The
- * pressed cell takes the rail's active ground, not a list row's inversion.
- */
-export const IconSwitch = <T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  cellClassName = 'size-7',
-}: {
+const CELL =
+  'flex items-center justify-center -outline-offset-2 text-paper-faint transition-colors hover:bg-ink-hover/60 hover:text-paper data-[pressed]:bg-ink-hover data-[pressed]:text-paper';
+
+export const IconSwitch = <T extends string>(p: {
   label: string;
   options: readonly { id: T; Icon: Icon; label: string }[];
   value: T;
@@ -22,27 +14,21 @@ export const IconSwitch = <T extends string>({
   cellClassName?: string;
 }) => (
   <ToggleGroup
-    aria-label={label}
-    value={[value]}
+    aria-label={p.label}
+    value={[p.value]}
     onValueChange={([next]) => {
-      // Pressing the active cell again would empty the group.
-      const chosen = options.find(option => option.id === next);
-      if (chosen !== undefined) onChange(chosen.id);
+      const chosen = p.options.find(o => o.id === next);
+      if (chosen !== undefined) p.onChange(chosen.id);
     }}
     className="flex shrink-0 items-center divide-x divide-rule border border-rule"
   >
-    {options.map(({ id, Icon, label: optionLabel }) => (
+    {p.options.map(({ id, Icon, label }) => (
       <Toggle
         key={id}
         value={id}
-        aria-label={optionLabel}
-        title={optionLabel}
-        className={cn(
-          'flex items-center justify-center -outline-offset-2 transition-colors',
-          'text-paper-faint hover:bg-ink-hover/60 hover:text-paper',
-          'data-[pressed]:bg-ink-hover data-[pressed]:text-paper',
-          cellClassName,
-        )}
+        aria-label={label}
+        title={label}
+        className={cn(CELL, p.cellClassName ?? 'size-7')}
       >
         <Icon size={13} />
       </Toggle>

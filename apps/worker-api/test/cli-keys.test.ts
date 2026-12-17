@@ -9,15 +9,16 @@ import {
   type VaultKey,
 } from '@yozz.app/vault';
 import {
-  ACCOUNT_HEADER,
   CliKeyWrapResponseSchema,
   CreateCliKeyResponseSchema,
   ListCliKeysResponseSchema,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/cli-keys';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
 import { createCliKey } from '../src/db/cli-keys.ts';
+import { createQueryDb } from '../src/db/sql.ts';
 import { changePasswordUnlock } from '../src/db/unlock.ts';
 import { applyMigrations } from './apply-migrations.ts';
 import { settledRequest } from './settled-request.ts';
@@ -462,8 +463,9 @@ describe('CLI keys', () => {
 
     const bob = await signUp('bob@example.com');
     expect(
-      await createCliKey(env.DB, bob.userId, {
+      await createCliKey(createQueryDb(env.DB), {
         ...body,
+        userId: bob.userId,
         keyId: crypto.randomUUID(),
         tokenHash: 'hash',
         sessionId: 'a-session-signed-out-in-flight',
@@ -647,7 +649,7 @@ describe('CLI keys', () => {
         },
       });
       // The batch itself, raced by another change that moved the hash first.
-      const raced = await changePasswordUnlock(env.DB, alice.userId, {
+      const raced = await changePasswordUnlock(createQueryDb(env.DB), alice.userId, {
         currentHash: 'a-hash-that-moved-on',
         newHash: 'new-hash',
         wrappedDek: alice.wrappedDek,

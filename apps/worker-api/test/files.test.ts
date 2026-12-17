@@ -1,10 +1,10 @@
 import { createExecutionContext, env } from 'cloudflare:test';
 import {
   ACCOUNT_HEADER,
-  ListFilesResponseSchema,
   MAX_FILE_CIPHERTEXT_BYTES,
   MAX_STORED_BYTES_PER_USER,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/constants';
+import { ListFilesResponseSchema } from '@yozz.app/vault-contract/records';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { mintCliToken } from '../src/cli-token.ts';

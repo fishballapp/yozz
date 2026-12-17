@@ -10,6 +10,7 @@ import {
   deriveAccountKeys,
   deriveCliKeys,
   derivePasskeyEncKey,
+  estimateSealedRecordBytes,
   openCliLogin,
   openVault,
   pairingCode,
@@ -76,6 +77,20 @@ describe('openCliLogin', () => {
           sealedLogin: await sealAnything(tokenKey, { state: fixture.state, payload }),
         }),
       ).rejects.toThrow('the sealed login authenticated but is not a login');
+    }
+  });
+});
+
+describe('estimateSealedRecordBytes', () => {
+  it('matches the exact base64 ciphertext length produced by encryptRecord', async () => {
+    const vault = await openVault(await passkey(), fixture.passkeyWrappedDek);
+    for (const sample of [
+      { naturalKey: 'k', plaintext: '', revision: 0 },
+      { naturalKey: 'draft-key-1', plaintext: 'Hello 🌍 café "quoted"', revision: 42 },
+      { naturalKey: 'long-key', plaintext: 'x'.repeat(1_000), revision: Number.MAX_SAFE_INTEGER },
+    ]) {
+      const encrypted = await vault.encryptRecord({ type: 'draft', ...sample });
+      expect(estimateSealedRecordBytes(sample)).toBe(encrypted.ciphertext.length);
     }
   });
 });

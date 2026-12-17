@@ -11,30 +11,42 @@ pnpm -F @internal/zk-vault test         # 79. The key schedule, record crypto, t
                                     #   box. No network, no storage. The OpenSSL control lives here:
                                     #   node:crypto re-derives the whole schedule and opens a real
                                     #   record, and the CLI key's from RFC 7748's vector
-pnpm -F @yozz.app/vault test            # 4. YOZZ's namespace over it: a vault, a record, a file and a CLI
-                                    #   login sealed by an earlier build still open (compat.fixture.json)
-pnpm -F @yozz.app/vault-contract test   # 24. The wire schemas, incl. the strict refusal of
-                                    #   `revision`, `deviceId`, plaintext and secrets, plus passkeyRpIdOf
-pnpm -F @yozz.app/worker-api test       # 270. Against an ISOLATED LOCAL D1 with every migration
+pnpm -F @yozz.app/vault test            # 6. YOZZ's namespace over it: a vault, a record, a file and a CLI
+                                    #   login sealed by an earlier build still open (compat.fixture.json),
+                                    #   exact sealed-record size estimation, and architecture.test.ts
+pnpm -F @yozz.app/vault-contract test   # 27. The wire schemas, incl. the strict refusal of
+                                    #   `revision`, `deviceId`, plaintext and secrets, passkeyRpIdOf,
+                                    #   and architecture.test.ts (zero-Zod constants)
+pnpm -F @yozz.app/worker-api test       # 279. Against an ISOLATED LOCAL D1 with every migration
                                     #   applied; migrations.test.ts pins the vault tables' exact
-                                    #   column lists, so a new plaintext column is a red test
-pnpm -F @yozz.app/mail test             # 814. Threading, sync over a fake IMAP client, MIME and the
-                                    #   HTML-to-text reduction (in Node), draft records under CAS,
+                                    #   column lists, so a new plaintext column is a red test, and
+                                    #   architecture.test.ts pins db/ isolation and secureTransport: 'off'
+pnpm -F @yozz.app/mail test             # 924. Threading, sync over a fake IMAP client, MIME and the
+                                    #   HTML-to-text reduction (Node parse5 + jsdom adapter parity),
+                                    #   draft records under CAS,
                                     #   the send state machine (a lost SMTP answer is recorded unconfirmed),
                                     #   the draft mirror, reply seeding, the record store's marks,
                                     #   the cache snapshot (restored, laid over an older cache, and synced
                                     #   on against a fake server),
                                     #   DKIM verification (RFC 8463's vectors, a mailauth-signed message),
-                                    #   the sanitizer policy and the served page (under jsdom)
-pnpm -F @yozz.app/web test              # 602. Vault client + unlock (WebAuthn mocked), the IndexedDB
+                                    #   the sanitizer policy, the served page (under jsdom), and
+                                    #   architecture.test.ts
+pnpm -F @yozz.app/web test              # 656. Vault client + unlock (WebAuthn mocked), the IndexedDB
                                     #   cache, the live connection, the WebMCP tools over a fake
                                     #   port + their mount, ceilings, the frame script's pin in
                                     #   public/_headers, image consent, the screens, and architecture.test.ts
-pnpm -F @yozz.app/x509 test             # 190 (plus 4 skipped without `.limbo/` / `.anchors/`), incl.
-                                    #   end-to-end chains signed at test time and the two
-                                    #   authentication bypasses as regressions
-pnpm -F @yozz.app/tls test              # 622. RFC 8448 byte-exact on all five traces; TLS 1.3 and
-                                    #   modern TLS 1.2 OpenSSL interop rows open loopback sockets
+pnpm -F @yozz.app/cli test              # 245. In-process against fake Worker, IMAP and SMTP servers,
+                                    #   binary encrypted cache frames, and architecture.test.ts (lazy startup)
+pnpm -F @yozz.app/imap test             # 131. Transcripts, fast-path FETCH drain, IDLE state machine,
+                                    #   and architecture.test.ts
+pnpm -F @yozz.app/smtp test             # 55. Total reply parsing, dot-stuffing, RFC 5322 builder,
+                                    #   and architecture.test.ts
+pnpm -F @yozz.app/x509 test             # 214 (plus 1 skipped without `.anchors/`), incl.
+                                    #   end-to-end chains signed at test time, the two authentication
+                                    #   bypasses as regressions, and architecture.test.ts
+pnpm -F @yozz.app/tls test              # 630. RFC 8448 byte-exact on all five traces; TLS 1.3 and
+                                    #   modern TLS 1.2 OpenSSL interop rows open loopback sockets;
+                                    #   and architecture.test.ts
 pnpm -F @yozz.app/worker-api db:check-auth   # fails if the generated Better Auth migration has
                                     #   drifted from the plugin set. Run after any auth.ts change
 ```
@@ -123,8 +135,11 @@ pnpm -F @yozz.app/web attachments:drive  # the real Worker under `wrangler dev` 
 ## Received HTML in real browsers
 
 ```bash
-pnpm -F @yozz.app/web html:security     # Chromium + Firefox + WebKit: loads the real sanitizer module
-                                    #   under public/_headers' host CSP, then proves the srcdoc CSP,
+pnpm -F @yozz.app/web html:security     # Chromium + Firefox + WebKit: loads the real DOMParser
+                                    #   html-text/bodies and sanitizer modules under public/_headers'
+                                    #   host CSP, verifies DOM clobbering, template/nesting bombs,
+                                    #   zero-fetch resource probes and browser parity, then proves
+                                    #   the srcdoc CSP,
                                     #   positive frame auto-sizing, opaque sandbox, script stripping,
                                     #   URL-bearing CSS removal, outward-link isolation and
                                     #   referrer-free image opt-in; direct DOM probes prove the

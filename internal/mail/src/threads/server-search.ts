@@ -1,4 +1,4 @@
-import type { MailConnectionFailure, Result } from '../connection.ts';
+import { errFail, type MailConnectionFailure, type Result } from '../connection.ts';
 import { type FolderMatches, matchesFrontier } from './found.ts';
 import { hasCriteria, parseQuery, resolveScope, type SearchQuery } from './query.ts';
 import type { Folder } from './thread.ts';
@@ -9,17 +9,14 @@ import { viewOfQuery } from './views.ts';
  * across six mailboxes, so a keystroke that lands inside the pause costs nothing.
  */
 export const SEARCH_PAUSE_MS = 1000;
-
 export type ServerSearchAnswer = {
   readonly address: string;
   readonly matches: readonly FolderMatches[];
 };
-
 export type ServerSearchFailure = {
   readonly address: string;
   readonly failure: MailConnectionFailure;
 };
-
 /** What the servers have been asked, and how far they have got. */
 export type ServerSearch = {
   readonly query: string;
@@ -29,7 +26,6 @@ export type ServerSearch = {
   readonly answers: readonly ServerSearchAnswer[];
   readonly failed: readonly ServerSearchFailure[];
 };
-
 /** One address's search: `onMatches` hears each folder as it answers. */
 export type SearchOn<T> = (
   mailbox: T,
@@ -40,13 +36,11 @@ export type SearchOn<T> = (
     readonly onMatches: (matches: FolderMatches) => void;
   },
 ) => Promise<Result<unknown, MailConnectionFailure>>;
-
 /** The next page of what one folder matched, read without searching again. */
 export type MoreOn<T> = (
   mailbox: T,
   request: { readonly previous: FolderMatches; readonly signal: AbortSignal },
 ) => Promise<Result<FolderMatches, MailConnectionFailure>>;
-
 type Plan<T> = {
   readonly query: SearchQuery;
   readonly folders: readonly Folder[];
@@ -63,23 +57,21 @@ export const planOf = <T extends { readonly address: string }>(
 ): Plan<T> | null => {
   if (viewOfQuery(text, mailboxes) !== null) return null;
   const query = parseQuery(text);
-  if (!hasCriteria(query)) return null;
-  const scope = resolveScope(query, mailboxes);
-  if (!scope.ok) return null;
+  const scope = hasCriteria(query) ? resolveScope(query, mailboxes) : null;
+  if (!scope?.ok) return null;
   const folders = scope.value.folders.filter(folder => folder !== 'drafts');
-  if (folders.length === 0 || scope.value.mailboxes.length === 0) return null;
-  return { query, folders, mailboxes: scope.value.mailboxes };
+  return folders.length && scope.value.mailboxes.length
+    ? { query, folders, mailboxes: scope.value.mailboxes }
+    : null;
 };
 
-const asFailure = (error: unknown): Result<never, MailConnectionFailure> => ({
-  ok: false,
-  error: { kind: 'error', detail: error instanceof Error ? error.message : String(error) },
-});
+const asFailure = (error: unknown) =>
+  errFail(error instanceof Error ? error.message : String(error));
 
 /**
- * One search at a time, for a person typing. Typing waits for a pause; anything newer aborts what is
- * running, so its queued tasks and unsent commands never go out, and what it already found never
- * reaches the state. One address failing leaves the others' answers standing.
+ * One search at a time, for a person typing. Anything newer aborts what is running, so its queued
+ * tasks and unsent commands never go out, and what it already found never reaches the state. One
+ * address failing leaves the others' answers standing.
  */
 export const createServerSearch = <T extends { readonly address: string }>({
   mailboxes,
@@ -109,44 +101,41 @@ export const createServerSearch = <T extends { readonly address: string }>({
     current = next;
     onChange(next);
   };
-
   const halt = () => {
     if (timer !== null) clearTimer(timer);
     timer = null;
     controller?.abort();
     controller = null;
   };
-
-  const ask = (plan: Plan<T>, signal: AbortSignal, targets: readonly T[]) => {
-    for (const mailbox of targets) {
-      void (async () => {
-        const done = await searchOn(mailbox, {
-          folders: plan.folders,
-          query: plan.query,
-          signal,
-          onMatches: matches => {
-            if (signal.aborted || current === null) return;
-            onMatches?.(mailbox.address, matches);
-            publish({
-              ...current,
-              answers: [...current.answers, { address: mailbox.address, matches: [matches] }],
-            });
-          },
-        }).catch(asFailure);
-        if (signal.aborted || current === null) return;
-        const asking = current.asking.filter(address => address !== mailbox.address);
-        publish({
-          ...current,
-          phase: asking.length === 0 ? 'settled' : 'asking',
-          asking,
-          failed: done.ok
-            ? current.failed
-            : [...current.failed, { address: mailbox.address, failure: done.error }],
-        });
-      })();
-    }
+  const appendMatch = (address: string, matches: FolderMatches) => {
+    if (!current) return;
+    onMatches?.(address, matches);
+    publish({ ...current, answers: [...current.answers, { address, matches: [matches] }] });
   };
-
+  const askOne = async ({ folders, query }: Plan<T>, signal: AbortSignal, mailbox: T) => {
+    const { address } = mailbox;
+    const outcome = await searchOn(mailbox, {
+      folders,
+      query,
+      signal,
+      onMatches: matches => {
+        if (!signal.aborted) appendMatch(address, matches);
+      },
+    }).catch(asFailure);
+    if (signal.aborted || !current) return;
+    const asking = current.asking.filter(askedAddress => askedAddress !== address);
+    publish({
+      ...current,
+      phase: asking.length === 0 ? 'settled' : 'asking',
+      asking,
+      failed: outcome.ok
+        ? current.failed
+        : [...current.failed, { address, failure: outcome.error }],
+    });
+  };
+  const ask = (plan: Plan<T>, signal: AbortSignal, targets: readonly T[]) => {
+    for (const mailbox of targets) void askOne(plan, signal, mailbox);
+  };
   const begin = (query: string, plan: Plan<T>) => {
     halt();
     controller = new AbortController();
@@ -159,6 +148,10 @@ export const createServerSearch = <T extends { readonly address: string }>({
     });
     ask(plan, controller.signal, plan.mailboxes);
   };
+  const stop = () => {
+    halt();
+    publish(null);
+  };
 
   return {
     /** What the search in hand asks, typed or asked for. */
@@ -169,10 +162,7 @@ export const createServerSearch = <T extends { readonly address: string }>({
       if (query === current?.query) return;
       halt();
       const plan = planOf(query, mailboxes());
-      if (plan === null) {
-        publish(null);
-        return;
-      }
+      if (!plan) return publish(null);
       publish({ query, phase: 'waiting', asking: [], answers: [], failed: [] });
       timer = setTimer(() => {
         timer = null;
@@ -184,21 +174,16 @@ export const createServerSearch = <T extends { readonly address: string }>({
       const query = text.trim();
       if (query === current?.query && current.phase !== 'waiting') return;
       const plan = planOf(query, mailboxes());
-      if (plan === null) {
-        halt();
-        publish(null);
-        return;
-      }
+      if (!plan) return stop();
       begin(query, plan);
     },
     /** Asks again only the addresses that failed, keeping what the others answered. */
     retry: () => {
-      if (current === null || controller === null) return;
+      if (!current || !controller) return;
       const plan = planOf(current.query, mailboxes());
-      if (plan === null) return;
-      const failed = new Set(current.failed.map(({ address }) => address));
-      const targets = plan.mailboxes.filter(({ address }) => failed.has(address));
-      if (targets.length === 0) return;
+      const failedAddresses = new Set(current.failed.map(({ address }) => address));
+      const targets = plan?.mailboxes.filter(({ address }) => failedAddresses.has(address)) ?? [];
+      if (!plan || targets.length === 0) return;
       publish({
         ...current,
         phase: 'asking',
@@ -208,35 +193,21 @@ export const createServerSearch = <T extends { readonly address: string }>({
       ask(plan, controller.signal, targets);
     },
     /**
-     * The next page of the folder that stops soonest, once every address has answered, or null with
-     * none read. Superseded, what it read goes the way of the search's other answers, and the matches
-     * it named go too. One that fails is no failed search: what every server answered stands, the
-     * caller hears of it, and the same page can be asked for again.
+     * The next page of the folder that stops soonest, or null with none read. One that fails is no
+     * failed search: what every server answered stands, and the same page can be asked for again.
      */
-    more: async (): Promise<{
-      readonly mailbox: T;
-      readonly result: Result<unknown, MailConnectionFailure>;
-    } | null> => {
-      if (current === null || controller === null || current.phase !== 'settled') return null;
+    more: async () => {
+      if (!current || !controller || current.phase !== 'settled') return null;
       const frontier = matchesFrontier(current.answers);
       const mailbox = mailboxes().find(({ address }) => address === frontier?.mailbox);
-      if (frontier === null || mailbox === undefined) return null;
+      if (!frontier || !mailbox) return null;
       const { signal } = controller;
-      const read = await moreOn(mailbox, { previous: frontier.matches, signal }).catch(asFailure);
-      if (signal.aborted || current === null) return null;
-      if (!read.ok) return { mailbox, result: read };
-      onMatches?.(mailbox.address, read.value);
-      publish({
-        ...current,
-        answers: [...current.answers, { address: mailbox.address, matches: [read.value] }],
-      });
-      return { mailbox, result: read };
+      const result = await moreOn(mailbox, { previous: frontier.matches, signal }).catch(asFailure);
+      if (signal.aborted || !current) return null;
+      if (result.ok) appendMatch(mailbox.address, result.value);
+      return { mailbox, result };
     },
-    /** Nothing is being searched any more. */
-    stop: () => {
-      halt();
-      publish(null);
-    },
+    stop,
   };
 };
 
@@ -256,16 +227,17 @@ export const askServers = async <T extends { readonly address: string }>({
   const failed: ServerSearchFailure[] = [];
   await Promise.all(
     plan.mailboxes.map(async mailbox => {
-      const done = await searchOn(mailbox, {
+      const { address } = mailbox;
+      const outcome = await searchOn(mailbox, {
         folders: plan.folders,
         query: plan.query,
         signal,
         onMatches: matches => {
-          answers.push({ address: mailbox.address, matches: [matches] });
-          onMatches?.(mailbox.address, matches);
+          answers.push({ address, matches: [matches] });
+          onMatches?.(address, matches);
         },
       });
-      if (!done.ok) failed.push({ address: mailbox.address, failure: done.error });
+      if (!outcome.ok) failed.push({ address, failure: outcome.error });
     }),
   );
   return { answers, failed };

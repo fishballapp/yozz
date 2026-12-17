@@ -1,5 +1,5 @@
-import { decodeDer, decodeInteger } from '@yozz.app/x509';
-import { concat } from './bytes.ts';
+import { type DerNode, decodeDer, decodeOid, ecdsaDerToP1363 } from '@yozz.app/x509';
+import { concat, toBufferSource, utf8Encoder } from './bytes.ts';
 import {
   type AlertDescription,
   type NamedGroup,
@@ -7,325 +7,97 @@ import {
   TLS_1_2_SIGNATURE_SCHEMES,
 } from './wire.ts';
 
-const nonShared = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
+export const PUBLIC_KEY_OIDS = {
+  rsa: '1.2.840.113549.1.1.1',
+  ec: '1.2.840.10045.2.1',
+  ed25519: '1.3.101.112',
+} as const;
+const P256_CURVE_OID = '1.2.840.10045.3.1.7';
+const P384_CURVE_OID = '1.3.132.0.34';
 
-const parseOid = (bytes: Uint8Array): string => {
-  if (bytes.length === 0) return '';
-  const first = bytes[0];
-  if (first === undefined) return '';
-  const firstArc = Math.floor(first / 40);
-  const secondArc = first % 40;
-  const arcs = [firstArc, secondArc];
-  let currentArc = 0;
-  for (let i = 1; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    if (b === undefined) break;
-    currentArc = (currentArc << 7) | (b & 0x7f);
-    if ((b & 0x80) === 0) {
-      arcs.push(currentArc);
-      currentArc = 0;
-    }
-  }
-  return arcs.join('.');
-};
+/** RFC 9846 §4.5.2: what a CertificateVerify signs, ahead of the transcript hash. */
+const CERTIFICATE_VERIFY_PREFIX = concat(
+  new Uint8Array(64).fill(0x20),
+  utf8Encoder.encode('TLS 1.3, server CertificateVerify'),
+  Uint8Array.of(0),
+);
 
-/** RFC 9846 §4.5.2: an ECDSA scheme names its curve, and a mismatch is `illegal_parameter`, not a failed import. */
-type SpkiAlgorithm = { readonly oid: string; readonly curveOid: string | undefined };
+const SEQUENCE_TAG = 16;
+const OID_TAG = 6;
+const isSequence = (node: DerNode): node is Extract<DerNode, { readonly isConstructed: true }> =>
+  node.tagClass === 'universal' && node.tagNumber === SEQUENCE_TAG && node.isConstructed;
 
-const SCHEME_CURVE_OIDS: Readonly<Record<number, string>> = {
-  [SIGNATURE_SCHEMES.ecdsa_secp256r1_sha256]: '1.2.840.10045.3.1.7',
-  [SIGNATURE_SCHEMES.ecdsa_secp384r1_sha384]: '1.3.132.0.34',
-};
-
-const getSpkiAlgorithm = (spkiDer: Uint8Array): SpkiAlgorithm | undefined => {
+/** `undefined` for an SPKI that does not parse, down to the content of its OIDs. */
+const readSpkiAlgorithm = (spkiDer: Uint8Array) => {
   try {
-    const tree = decodeDer(spkiDer);
-    if (tree.tagClass !== 'universal' || tree.tagNumber !== 16 || !tree.isConstructed) {
-      return undefined;
-    }
-    const algId = tree.children[0];
-    if (algId === undefined || algId.tagNumber !== 16 || !algId.isConstructed) {
-      return undefined;
-    }
-    const oidNode = algId.children[0];
-    if (oidNode === undefined || oidNode.tagNumber !== 6) {
-      return undefined;
-    }
-    const parameters = algId.children[1];
-    return {
-      oid: parseOid(oidNode.content),
-      curveOid:
-        parameters !== undefined && parameters.tagNumber === 6
-          ? parseOid(parameters.content)
-          : undefined,
-    };
+    const spki = decodeDer(spkiDer);
+    const algorithm = isSequence(spki) ? spki.children[0] : undefined;
+    if (algorithm === undefined || !isSequence(algorithm)) return undefined;
+    const [oid, parameters] = algorithm.children;
+    if (oid === undefined) return undefined;
+    const isNamedCurve = parameters?.tagClass === 'universal' && parameters.tagNumber === OID_TAG;
+    return { oid: decodeOid(oid), curveOid: isNamedCurve ? decodeOid(parameters) : undefined };
   } catch {
     return undefined;
   }
 };
 
-const bigIntToBytes = (value: bigint, byteLength: number): Uint8Array<ArrayBuffer> => {
-  if (value <= 0n || value >= 1n << BigInt(byteLength * 8)) {
-    throw new Error('ECDSA signature scalar out of range');
-  }
-  let hex = value.toString(16);
-  if (hex.length % 2 !== 0) hex = `0${hex}`;
-  const targetHex = hex.padStart(byteLength * 2, '0');
-  const bytes = new Uint8Array(byteLength);
-  for (let i = 0; i < byteLength; i += 1) {
-    const byteHex = targetHex.slice(i * 2, i * 2 + 2);
-    bytes[i] = Number.parseInt(byteHex, 16);
-  }
-  return bytes;
+type SchemeSpec = {
+  readonly requiredOid: string;
+  readonly requiredCurveOid?: string;
+  readonly importParams: RsaHashedImportParams | EcKeyImportParams | AlgorithmIdentifier;
+  readonly verifyParams: RsaPssParams | EcdsaParams | AlgorithmIdentifier;
+  readonly ecdsaScalarLength?: 32 | 48;
+  readonly tls13Allowed?: true;
 };
 
-const derToP1363 = (derSignature: Uint8Array, scalarLength: number): Uint8Array<ArrayBuffer> => {
-  const tree = decodeDer(derSignature);
-  if (tree.tagClass !== 'universal' || tree.tagNumber !== 16 || !tree.isConstructed) {
-    throw new Error('malformed ECDSA signature DER SEQUENCE');
-  }
-  if (tree.children.length !== 2) {
-    throw new Error('ECDSA signature SEQUENCE must have exactly 2 integers');
-  }
-  const rNode = tree.children[0];
-  const sNode = tree.children[1];
-  if (rNode === undefined || sNode === undefined) {
-    throw new Error('ECDSA signature missing r or s');
-  }
-  const rBigInt = decodeInteger(rNode);
-  const sBigInt = decodeInteger(sNode);
+const rsaPss = (hash: string, saltLength: number): SchemeSpec => ({
+  requiredOid: PUBLIC_KEY_OIDS.rsa,
+  importParams: { name: 'RSA-PSS', hash },
+  verifyParams: { name: 'RSA-PSS', saltLength },
+  tls13Allowed: true,
+});
+const rsaPkcs1 = (hash: string): SchemeSpec => ({
+  requiredOid: PUBLIC_KEY_OIDS.rsa,
+  importParams: { name: 'RSASSA-PKCS1-v1_5', hash },
+  verifyParams: { name: 'RSASSA-PKCS1-v1_5' },
+});
+const ecdsa = (
+  requiredCurveOid: string,
+  namedCurve: string,
+  hash: string,
+  ecdsaScalarLength: 32 | 48,
+): SchemeSpec => ({
+  requiredOid: PUBLIC_KEY_OIDS.ec,
+  requiredCurveOid,
+  importParams: { name: 'ECDSA', namedCurve },
+  verifyParams: { name: 'ECDSA', hash },
+  ecdsaScalarLength,
+  tls13Allowed: true,
+});
 
-  const rBytes = bigIntToBytes(rBigInt, scalarLength);
-  const sBytes = bigIntToBytes(sBigInt, scalarLength);
-  return concat(rBytes, sBytes);
+/**
+ * An ECDSA row's curve binds TLS 1.3 alone: under TLS 1.2 the code names a hash only (RFC 5246
+ * §7.4.1.4.1). An id-RSASSA-PSS key belongs to `rsa_pss_pss_*`, which is not offered.
+ */
+const SCHEME_SPECS: Readonly<Record<number, SchemeSpec>> = {
+  [SIGNATURE_SCHEMES.rsa_pss_rsae_sha256]: rsaPss('SHA-256', 32),
+  [SIGNATURE_SCHEMES.rsa_pss_rsae_sha384]: rsaPss('SHA-384', 48),
+  [SIGNATURE_SCHEMES.rsa_pss_rsae_sha512]: rsaPss('SHA-512', 64),
+  [SIGNATURE_SCHEMES.ecdsa_secp256r1_sha256]: ecdsa(P256_CURVE_OID, 'P-256', 'SHA-256', 32),
+  [SIGNATURE_SCHEMES.ecdsa_secp384r1_sha384]: ecdsa(P384_CURVE_OID, 'P-384', 'SHA-384', 48),
+  [SIGNATURE_SCHEMES.ed25519]: {
+    requiredOid: PUBLIC_KEY_OIDS.ed25519,
+    importParams: { name: 'Ed25519' },
+    verifyParams: { name: 'Ed25519' },
+    tls13Allowed: true,
+  },
+  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha256]: rsaPkcs1('SHA-256'),
+  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha384]: rsaPkcs1('SHA-384'),
+  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha512]: rsaPkcs1('SHA-512'),
 };
 
-export type ImportKeyResult =
-  | { readonly ok: true; readonly key: CryptoKey }
-  | { readonly ok: false; readonly description: AlertDescription };
-
-export const importLeafKey = async (
-  spkiDer: Uint8Array,
-  scheme: number,
-  algorithmOid?: string,
-): Promise<ImportKeyResult> => {
-  const algorithm = getSpkiAlgorithm(spkiDer);
-  const oid = algorithmOid ?? algorithm?.oid;
-  if (oid === undefined) {
-    return { ok: false, description: 'bad_certificate' };
-  }
-
-  // §4.3.3: `rsa_pss_rsae_*` keys carry OID rsaEncryption; an id-RSASSA-PSS key belongs to
-  // `rsa_pss_pss_*`, which is not offered.
-  const requiredCurveOid = SCHEME_CURVE_OIDS[scheme];
-  if (
-    requiredCurveOid !== undefined &&
-    algorithm !== undefined &&
-    algorithm.curveOid !== requiredCurveOid
-  ) {
-    return { ok: false, description: 'illegal_parameter' };
-  }
-
-  try {
-    switch (scheme) {
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha256: {
-        if (oid !== '1.2.840.113549.1.1.1') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'RSA-PSS', hash: 'SHA-256' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha384: {
-        if (oid !== '1.2.840.113549.1.1.1') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'RSA-PSS', hash: 'SHA-384' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha512: {
-        if (oid !== '1.2.840.113549.1.1.1') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'RSA-PSS', hash: 'SHA-512' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      case SIGNATURE_SCHEMES.ecdsa_secp256r1_sha256: {
-        if (oid !== '1.2.840.10045.2.1') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'ECDSA', namedCurve: 'P-256' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      case SIGNATURE_SCHEMES.ecdsa_secp384r1_sha384: {
-        if (oid !== '1.2.840.10045.2.1') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'ECDSA', namedCurve: 'P-384' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      case SIGNATURE_SCHEMES.ed25519: {
-        if (oid !== '1.3.101.112') {
-          return { ok: false, description: 'illegal_parameter' };
-        }
-        const key = await crypto.subtle.importKey(
-          'spki',
-          nonShared(spkiDer),
-          { name: 'Ed25519' },
-          false,
-          ['verify'],
-        );
-        return { ok: true, key };
-      }
-      default:
-        return { ok: false, description: 'illegal_parameter' };
-    }
-  } catch {
-    return { ok: false, description: 'bad_certificate' };
-  }
-};
-
-export type VerifyCertificateVerifyOptions = {
-  readonly scheme: number;
-  readonly signature: Uint8Array;
-  readonly spkiDer: Uint8Array;
-  readonly algorithmOid?: string;
-  readonly transcriptHash: Uint8Array;
-};
-
-export type VerifyCertificateVerifyResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly description: AlertDescription };
-
-export const verifyCertificateVerify = async (
-  options: VerifyCertificateVerifyOptions,
-): Promise<VerifyCertificateVerifyResult> => {
-  const keyRes = await importLeafKey(options.spkiDer, options.scheme, options.algorithmOid);
-  if (!keyRes.ok) return keyRes;
-
-  const prefix = new Uint8Array(64).fill(0x20);
-  const context = new TextEncoder().encode('TLS 1.3, server CertificateVerify');
-  const signedData = concat(prefix, context, Uint8Array.of(0x00), options.transcriptHash);
-
-  let isValid = false;
-  try {
-    switch (options.scheme) {
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha256: {
-        isValid = await crypto.subtle.verify(
-          { name: 'RSA-PSS', saltLength: 32 },
-          keyRes.key,
-          nonShared(options.signature),
-          nonShared(signedData),
-        );
-        break;
-      }
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha384: {
-        isValid = await crypto.subtle.verify(
-          { name: 'RSA-PSS', saltLength: 48 },
-          keyRes.key,
-          nonShared(options.signature),
-          nonShared(signedData),
-        );
-        break;
-      }
-      case SIGNATURE_SCHEMES.rsa_pss_rsae_sha512: {
-        isValid = await crypto.subtle.verify(
-          { name: 'RSA-PSS', saltLength: 64 },
-          keyRes.key,
-          nonShared(options.signature),
-          nonShared(signedData),
-        );
-        break;
-      }
-      case SIGNATURE_SCHEMES.ecdsa_secp256r1_sha256: {
-        const p1363Sig = derToP1363(options.signature, 32);
-        isValid = await crypto.subtle.verify(
-          { name: 'ECDSA', hash: 'SHA-256' },
-          keyRes.key,
-          nonShared(p1363Sig),
-          nonShared(signedData),
-        );
-        break;
-      }
-      case SIGNATURE_SCHEMES.ecdsa_secp384r1_sha384: {
-        const p1363Sig = derToP1363(options.signature, 48);
-        isValid = await crypto.subtle.verify(
-          { name: 'ECDSA', hash: 'SHA-384' },
-          keyRes.key,
-          nonShared(p1363Sig),
-          nonShared(signedData),
-        );
-        break;
-      }
-      case SIGNATURE_SCHEMES.ed25519: {
-        isValid = await crypto.subtle.verify(
-          { name: 'Ed25519' },
-          keyRes.key,
-          nonShared(options.signature),
-          nonShared(signedData),
-        );
-        break;
-      }
-      default:
-        return { ok: false, description: 'illegal_parameter' };
-    }
-  } catch {
-    return { ok: false, description: 'decrypt_error' };
-  }
-
-  if (!isValid) {
-    return { ok: false, description: 'decrypt_error' };
-  }
-
-  return { ok: true };
-};
-
-export type VerifyServerKeyExchangeOptions = {
-  readonly scheme: number;
-  readonly signature: Uint8Array;
-  readonly spkiDer: Uint8Array;
-  readonly algorithmOid?: string;
-  readonly clientRandom: Uint8Array;
-  readonly serverRandom: Uint8Array;
-  /** The `ServerECDHParams` exactly as received: curve type, named curve, public point. */
-  readonly serverParams: Uint8Array;
-};
-
-const RSA_ENCRYPTION_OID = '1.2.840.113549.1.1.1';
-const EC_PUBLIC_KEY_OID = '1.2.840.10045.2.1';
-const ED25519_OID = '1.3.101.112';
-
-/** The curves an ECDSA ServerKeyExchange key may sit on, with each one's scalar length. */
-const TLS_1_2_ECDSA_CURVES: Readonly<
+const ECDSA_CURVES: Readonly<
   Record<
     string,
     {
@@ -335,155 +107,157 @@ const TLS_1_2_ECDSA_CURVES: Readonly<
     }
   >
 > = {
-  '1.2.840.10045.3.1.7': { group: 'secp256r1', namedCurve: 'P-256', scalarLength: 32 },
-  '1.3.132.0.34': { group: 'secp384r1', namedCurve: 'P-384', scalarLength: 48 },
+  [P256_CURVE_OID]: { group: 'secp256r1', namedCurve: 'P-256', scalarLength: 32 },
+  [P384_CURVE_OID]: { group: 'secp384r1', namedCurve: 'P-384', scalarLength: 48 },
 };
 
-/** RFC 8422 §5.1.1: the TLS `NamedGroup` of an EC SPKI's curve, or `undefined` if unsupported. */
 export const spkiEcNamedGroup = (spkiDer: Uint8Array): NamedGroup | undefined => {
-  const algorithm = getSpkiAlgorithm(spkiDer);
-  if (algorithm?.oid !== EC_PUBLIC_KEY_OID || algorithm.curveOid === undefined) {
-    return undefined;
-  }
-  return TLS_1_2_ECDSA_CURVES[algorithm.curveOid]?.group;
+  const algorithm = readSpkiAlgorithm(spkiDer);
+  return algorithm?.oid === PUBLIC_KEY_OIDS.ec && algorithm.curveOid !== undefined
+    ? ECDSA_CURVES[algorithm.curveOid]?.group
+    : undefined;
 };
 
-/** How to verify each TLS 1.2 scheme. The ECDSA rows name a hash only (RFC 5246 §7.4.1.4.1). */
-type Tls12Verifier =
-  | {
-      readonly family: 'rsa';
-      readonly importParams: RsaHashedImportParams;
-      readonly verifyParams: AlgorithmIdentifier | RsaPssParams;
-    }
-  | { readonly family: 'ecdsa'; readonly hash: 'SHA-256' | 'SHA-384' }
-  | { readonly family: 'ed25519' };
+export type ImportKeyResult =
+  | { readonly ok: true; readonly key: CryptoKey }
+  | { readonly ok: false; readonly description: AlertDescription };
+export type VerifyCertificateVerifyResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly description: AlertDescription };
 
-const TLS_1_2_VERIFIERS: Readonly<Record<number, Tls12Verifier>> = {
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pss_rsae_sha256]: {
-    family: 'rsa',
-    importParams: { name: 'RSA-PSS', hash: 'SHA-256' },
-    verifyParams: { name: 'RSA-PSS', saltLength: 32 },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pss_rsae_sha384]: {
-    family: 'rsa',
-    importParams: { name: 'RSA-PSS', hash: 'SHA-384' },
-    verifyParams: { name: 'RSA-PSS', saltLength: 48 },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pss_rsae_sha512]: {
-    family: 'rsa',
-    importParams: { name: 'RSA-PSS', hash: 'SHA-512' },
-    verifyParams: { name: 'RSA-PSS', saltLength: 64 },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha256]: {
-    family: 'rsa',
-    importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    verifyParams: { name: 'RSASSA-PKCS1-v1_5' },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha384]: {
-    family: 'rsa',
-    importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-384' },
-    verifyParams: { name: 'RSASSA-PKCS1-v1_5' },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.rsa_pkcs1_sha512]: {
-    family: 'rsa',
-    importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-512' },
-    verifyParams: { name: 'RSASSA-PKCS1-v1_5' },
-  },
-  [TLS_1_2_SIGNATURE_SCHEMES.ecdsa_secp256r1_sha256]: { family: 'ecdsa', hash: 'SHA-256' },
-  [TLS_1_2_SIGNATURE_SCHEMES.ecdsa_secp384r1_sha384]: { family: 'ecdsa', hash: 'SHA-384' },
-  [TLS_1_2_SIGNATURE_SCHEMES.ed25519]: { family: 'ed25519' },
-};
-
-type PreparedVerification = {
-  readonly key: CryptoKey;
-  readonly params: AlgorithmIdentifier | RsaPssParams | EcdsaParams;
-  readonly ecdsaScalarLength: number | null;
-};
-
-const prepareTls12Verification = async (
-  verifier: Tls12Verifier,
+const importKey = async (
   spkiDer: Uint8Array,
-  algorithm: SpkiAlgorithm,
-): Promise<PreparedVerification | null> => {
-  const importVerifyKey = (
-    params: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams,
-  ) => crypto.subtle.importKey('spki', nonShared(spkiDer), params, false, ['verify']);
+  params: RsaHashedImportParams | EcKeyImportParams | AlgorithmIdentifier,
+): Promise<ImportKeyResult> => {
+  try {
+    return {
+      ok: true,
+      key: await crypto.subtle.importKey('spki', toBufferSource(spkiDer), params, false, [
+        'verify',
+      ]),
+    };
+  } catch {
+    return { ok: false, description: 'bad_certificate' };
+  }
+};
 
-  if (verifier.family === 'rsa') {
-    if (algorithm.oid !== RSA_ENCRYPTION_OID) return null;
-    return {
-      key: await importVerifyKey(verifier.importParams),
-      params: verifier.verifyParams,
-      ecdsaScalarLength: null,
-    };
+export const importLeafKey = async (
+  spkiDer: Uint8Array,
+  scheme: number,
+  algorithmOid?: string,
+): Promise<ImportKeyResult> => {
+  const algorithm = readSpkiAlgorithm(spkiDer);
+  const oid = algorithmOid ?? algorithm?.oid;
+  if (oid === undefined) return { ok: false, description: 'bad_certificate' };
+  const spec = SCHEME_SPECS[scheme];
+  // RFC 9846 §4.5.2: an ECDSA scheme names its curve, so a mismatch is the peer's `illegal_parameter`
+  // rather than a failed import.
+  if (
+    spec === undefined ||
+    !spec.tls13Allowed ||
+    oid !== spec.requiredOid ||
+    (spec.requiredCurveOid !== undefined &&
+      algorithm !== undefined &&
+      algorithm.curveOid !== spec.requiredCurveOid)
+  ) {
+    return { ok: false, description: 'illegal_parameter' };
   }
-  if (verifier.family === 'ed25519') {
-    if (algorithm.oid !== ED25519_OID) return null;
-    return {
-      key: await importVerifyKey({ name: 'Ed25519' }),
-      params: { name: 'Ed25519' },
-      ecdsaScalarLength: null,
-    };
+  return importKey(spkiDer, spec.importParams);
+};
+
+const verifySignature = async (
+  key: CryptoKey,
+  verifyParams: RsaPssParams | EcdsaParams | AlgorithmIdentifier,
+  signature: Uint8Array,
+  signedData: Uint8Array,
+  ecdsaScalarLength?: number,
+): Promise<VerifyCertificateVerifyResult> => {
+  try {
+    const webCryptoSignature =
+      ecdsaScalarLength === undefined ? signature : ecdsaDerToP1363(signature, ecdsaScalarLength);
+    const isValid = await crypto.subtle.verify(
+      verifyParams,
+      key,
+      toBufferSource(webCryptoSignature),
+      toBufferSource(signedData),
+    );
+    return isValid ? { ok: true } : { ok: false, description: 'decrypt_error' };
+  } catch {
+    return { ok: false, description: 'decrypt_error' };
   }
-  const curve =
-    algorithm.curveOid === undefined ? undefined : TLS_1_2_ECDSA_CURVES[algorithm.curveOid];
-  if (algorithm.oid !== EC_PUBLIC_KEY_OID || curve === undefined) return null;
-  return {
-    key: await importVerifyKey({ name: 'ECDSA', namedCurve: curve.namedCurve }),
-    params: { name: 'ECDSA', hash: verifier.hash },
-    ecdsaScalarLength: curve.scalarLength,
-  };
+};
+
+export const verifyCertificateVerify = async ({
+  scheme,
+  signature,
+  spkiDer,
+  algorithmOid,
+  transcriptHash,
+}: {
+  readonly scheme: number;
+  readonly signature: Uint8Array;
+  readonly spkiDer: Uint8Array;
+  readonly algorithmOid?: string;
+  readonly transcriptHash: Uint8Array;
+}): Promise<VerifyCertificateVerifyResult> => {
+  const importedKey = await importLeafKey(spkiDer, scheme, algorithmOid);
+  if (!importedKey.ok) return importedKey;
+  const spec = SCHEME_SPECS[scheme];
+  return spec === undefined
+    ? { ok: false, description: 'illegal_parameter' }
+    : verifySignature(
+        importedKey.key,
+        spec.verifyParams,
+        signature,
+        concat(CERTIFICATE_VERIFY_PREFIX, transcriptHash),
+        spec.ecdsaScalarLength,
+      );
 };
 
 /**
- * RFC 5246 §7.4.3 / RFC 8422 §5.4: the signature over `client_random || server_random ||
- * ServerECDHParams`. Unlike `verifyCertificateVerify`, RSA-PKCS1 is allowed and an ECDSA scheme
- * does not fix the key's curve; neither relaxation may reach TLS 1.3.
+ * RFC 5246 §7.4.3, RFC 8422 §5.4. Unlike `verifyCertificateVerify`, RSA-PKCS1 is allowed and an ECDSA
+ * scheme does not fix the key's curve; neither relaxation may reach TLS 1.3.
  */
-export const verifyServerKeyExchange = async (
-  options: VerifyServerKeyExchangeOptions,
-): Promise<VerifyCertificateVerifyResult> => {
-  const verifier = TLS_1_2_VERIFIERS[options.scheme];
-  if (verifier === undefined) {
+export const verifyServerKeyExchange = async ({
+  scheme,
+  signature,
+  spkiDer,
+  algorithmOid,
+  clientRandom,
+  serverRandom,
+  serverParams,
+}: {
+  readonly scheme: number;
+  readonly signature: Uint8Array;
+  readonly spkiDer: Uint8Array;
+  readonly algorithmOid?: string;
+  readonly clientRandom: Uint8Array;
+  readonly serverRandom: Uint8Array;
+  readonly serverParams: Uint8Array;
+}): Promise<VerifyCertificateVerifyResult> => {
+  const spec = SCHEME_SPECS[scheme];
+  if (spec === undefined) return { ok: false, description: 'illegal_parameter' };
+  const parsed = readSpkiAlgorithm(spkiDer);
+  if (parsed === undefined) return { ok: false, description: 'bad_certificate' };
+  if ((algorithmOid ?? parsed.oid) !== spec.requiredOid) {
     return { ok: false, description: 'illegal_parameter' };
   }
-  const parsed = getSpkiAlgorithm(options.spkiDer);
-  if (parsed === undefined) {
-    return { ok: false, description: 'bad_certificate' };
+  let importParams = spec.importParams;
+  let ecdsaScalarLength = spec.ecdsaScalarLength;
+  if (spec.requiredOid === PUBLIC_KEY_OIDS.ec) {
+    const curve = parsed.curveOid === undefined ? undefined : ECDSA_CURVES[parsed.curveOid];
+    if (curve === undefined) return { ok: false, description: 'illegal_parameter' };
+    importParams = { name: 'ECDSA', namedCurve: curve.namedCurve };
+    ecdsaScalarLength = curve.scalarLength;
   }
-  const algorithm = { oid: options.algorithmOid ?? parsed.oid, curveOid: parsed.curveOid };
-
-  const prepared = await (async () => {
-    try {
-      return await prepareTls12Verification(verifier, options.spkiDer, algorithm);
-    } catch {
-      return 'unimportable' as const;
-    }
-  })();
-  if (prepared === 'unimportable') {
-    return { ok: false, description: 'bad_certificate' };
-  }
-  if (prepared === null) {
-    return { ok: false, description: 'illegal_parameter' };
-  }
-
-  const signedData = concat(options.clientRandom, options.serverRandom, options.serverParams);
-  const isValid = await (async () => {
-    try {
-      const signature =
-        prepared.ecdsaScalarLength === null
-          ? options.signature
-          : derToP1363(options.signature, prepared.ecdsaScalarLength);
-      return await crypto.subtle.verify(
-        prepared.params,
-        prepared.key,
-        nonShared(signature),
-        nonShared(signedData),
-      );
-    } catch {
-      return false;
-    }
-  })();
-
-  return isValid ? { ok: true } : { ok: false, description: 'decrypt_error' };
+  const importedKey = await importKey(spkiDer, importParams);
+  return importedKey.ok
+    ? verifySignature(
+        importedKey.key,
+        spec.verifyParams,
+        signature,
+        concat(clientRandom, serverRandom, serverParams),
+        ecdsaScalarLength,
+      )
+    : importedKey;
 };

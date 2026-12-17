@@ -1,78 +1,32 @@
 /** Certificates nest about ten deep; this fires long before V8's own stack does. */
-const MAXIMUM_DEPTH = 32;
-
+const MAX_DEPTH = 32;
+/** Depth does not bound this: a shallow value can hold a million empty TLVs. */
+const MAX_NODES = 50_000;
 /** Keeps every length sum inside a safe integer. */
-const MAXIMUM_LENGTH_OCTETS = 4;
-
-/** Nothing in X.509 exceeds tag 30. */
-const MAXIMUM_TAG_OCTETS = 4;
-
-/** Depth does not bound this: a shallow value of a million empty TLVs allocates a million nodes before any schema rejects it. */
-const MAXIMUM_NODES = 50_000;
-
-/** No real arc exceeds five octets; an unbounded one grows a bigint. */
-const MAXIMUM_SUBIDENTIFIER_OCTETS = 16;
-
-/** X.690 §10.2: the form DER requires of each universal type. A tag absent here is rejected. */
-const UNIVERSAL_TYPES = {
-  BOOLEAN: { tag: 1, form: 'primitive' },
-  INTEGER: { tag: 2, form: 'primitive' },
-  BIT_STRING: { tag: 3, form: 'primitive' },
-  OCTET_STRING: { tag: 4, form: 'primitive' },
-  NULL: { tag: 5, form: 'primitive' },
-  OID: { tag: 6, form: 'primitive' },
-  UTF8_STRING: { tag: 12, form: 'primitive' },
-  SEQUENCE: { tag: 16, form: 'constructed' },
-  SET: { tag: 17, form: 'constructed' },
-  PRINTABLE_STRING: { tag: 19, form: 'primitive' },
-  TELETEX_STRING: { tag: 20, form: 'primitive' },
-  IA5_STRING: { tag: 22, form: 'primitive' },
-  UTC_TIME: { tag: 23, form: 'primitive' },
-  GENERALIZED_TIME: { tag: 24, form: 'primitive' },
-  UNIVERSAL_STRING: { tag: 28, form: 'primitive' },
-  BMP_STRING: { tag: 30, form: 'primitive' },
-} as const satisfies Record<string, { tag: number; form: 'primitive' | 'constructed' }>;
-
-const REQUIRED_FORM_BY_UNIVERSAL_TAG = new Map<number, 'primitive' | 'constructed'>(
-  Object.values(UNIVERSAL_TYPES).map(({ tag, form }) => [tag, form]),
-);
+const MAX_LENGTH_OCTETS = 4;
+const MAX_TAG_OCTETS = 4;
+/** No real arc comes close; an unbounded one grows a bigint. */
+const MAX_OID_ARC_OCTETS = 16;
 
 export type DerFailureCode =
-  /** A header or a declared length runs past its enclosing bound. */
   | 'truncated'
-  /** Length octet `0x80`. BER's indefinite form, which DER forbids outright. */
   | 'indefinite-length'
-  /** Length octet `0xFF`, reserved by X.690 s8.1.3.5(c). */
   | 'reserved-length'
-  /** Long form for a length under 128, or long form carrying a leading zero octet. */
   | 'non-minimal-length'
-  /** More length octets than a safe integer holds. */
   | 'length-too-large'
-  /** High-tag-number form for a tag under 31, or a leading `0x80` in its base-128 digits. */
   | 'non-minimal-tag'
-  /** More base-128 tag octets than any real tag needs. */
   | 'tag-too-large'
-  /** Constructed where DER demands primitive (a segmented OCTET STRING), or the reverse. */
   | 'wrong-form'
-  /** A universal tag number outside the X.509 type universe. */
   | 'unsupported-universal-tag'
-  /** Nesting past `MAXIMUM_DEPTH`, or more than `MAXIMUM_NODES`. */
   | 'depth-exceeded'
-  /** Bytes after the one top-level TLV. */
   | 'trailing-data'
-  /** A value decoder was handed a node of the wrong type. */
   | 'unexpected-tag'
-  /** The TLVs are well-formed and do not spell the structure they should. */
   | 'malformed-structure'
-  /** The tag is right and the content breaks the type's own DER rules. */
   | 'malformed-value';
 
-/** The only thing this module throws. */
 export class DerError extends Error {
   readonly code: DerFailureCode;
-  /** Offset into the input the node was decoded from. */
   readonly offset: number;
-
   constructor(code: DerFailureCode, offset: number, detail: string) {
     super(`${code} at offset ${offset}: ${detail}`);
     this.name = 'DerError';
@@ -81,347 +35,450 @@ export class DerError extends Error {
   }
 }
 
+const fail = (code: DerFailureCode, offset: number, detail: string): never => {
+  throw new DerError(code, offset, detail);
+};
+export const failStructure = (offset: number, detail: string): never =>
+  fail('malformed-structure', offset, detail);
+
+export const UNIVERSAL_TAG = {
+  boolean: 1,
+  integer: 2,
+  bitString: 3,
+  octetString: 4,
+  null: 5,
+  oid: 6,
+  utf8String: 12,
+  sequence: 16,
+  set: 17,
+  printableString: 19,
+  teletexString: 20,
+  ia5String: 22,
+  utcTime: 23,
+  generalizedTime: 24,
+  universalString: 28,
+  bmpString: 30,
+} as const;
+
+const PRIMITIVE_FORM = 1;
+const CONSTRUCTED_FORM = 2;
+/** X.690 §10.2: the form DER requires of each universal tag. A tag left at zero is refused. */
+const REQUIRED_FORM = new Uint8Array(32);
+for (const tagNumber of Object.values(UNIVERSAL_TAG)) REQUIRED_FORM[tagNumber] = PRIMITIVE_FORM;
+REQUIRED_FORM[UNIVERSAL_TAG.sequence] = CONSTRUCTED_FORM;
+REQUIRED_FORM[UNIVERSAL_TAG.set] = CONSTRUCTED_FORM;
+
+const UNIVERSAL_CLASS = 0;
+const CONTEXT_CLASS = 2;
+
+const byteAt = (buffer: Uint8Array, position: number, end: number): number =>
+  position >= end ? fail('truncated', position, 'unexpected EOF') : (buffer[position] ?? 0);
+
+/**
+ * Walks one encoding, holding the header of the last TLV scanned and what is left of the node
+ * budget. One scanner serves a whole top-level parse, so walking a certificate allocates nothing
+ * per TLV, and no parse can disturb another. That sets the two rules every parser here follows:
+ *
+ * - **Reading:** a field holds only until the next scan, by this code or by any parser it calls.
+ *   Copy what must outlive one into a local first, above all the enclosing `contentEnd`.
+ * - **Returning:** a parser that consumes a TLV leaves `contentEnd` at that TLV's end, through
+ *   `endAt` if it scanned inside, so its caller resumes from `scanner.contentEnd`.
+ */
+export class DerScanner {
+  readonly buffer: Uint8Array;
+  /** The two class bits as encoded; `isAtUniversal` and `isAtContext` name the ones X.509 uses. */
+  classBits: number = UNIVERSAL_CLASS;
+  tagNumber = 0;
+  isConstructed = false;
+  /** Of the identifier octet. */
+  offset = 0;
+  contentStart = 0;
+  contentEnd = 0;
+  private remainingNodes = MAX_NODES;
+
+  constructor(buffer: Uint8Array) {
+    this.buffer = buffer;
+  }
+
+  endAt(position: number): void {
+    this.contentEnd = position;
+  }
+  isAtUniversal(tagNumber: number): boolean {
+    return this.classBits === UNIVERSAL_CLASS && this.tagNumber === tagNumber;
+  }
+  isAtContext(tagNumber: number): boolean {
+    return this.classBits === CONTEXT_CLASS && this.tagNumber === tagNumber;
+  }
+  isAtContextClass(): boolean {
+    return this.classBits === CONTEXT_CLASS;
+  }
+
+  /** Reads one header. `end` is the enclosing bound: no length may run past it. */
+  scanTlv(offset: number, end: number, depth: number): void {
+    const { buffer } = this;
+    if (depth > MAX_DEPTH) fail('depth-exceeded', offset, `depth > ${MAX_DEPTH}`);
+    if (--this.remainingNodes < 0) fail('depth-exceeded', offset, `over ${MAX_NODES} nodes`);
+    const identifier = byteAt(buffer, offset, end);
+    const classBits = identifier >> 6;
+    const isConstructed = (identifier & 0x20) !== 0;
+    let tagNumber = identifier & 0x1f;
+    let position = offset + 1;
+    if (tagNumber === 0x1f) {
+      tagNumber = 0;
+      for (;;) {
+        const tagOctet = byteAt(buffer, position, end);
+        if (position === offset + 1 && tagOctet === 0x80) {
+          fail('non-minimal-tag', offset, 'leading 0x80');
+        }
+        if (position - offset > MAX_TAG_OCTETS) {
+          fail('tag-too-large', offset, `over ${MAX_TAG_OCTETS} tag octets`);
+        }
+        tagNumber = tagNumber * 128 + (tagOctet & 0x7f);
+        position++;
+        if ((tagOctet & 0x80) === 0) break;
+      }
+      if (tagNumber < 0x1f) fail('non-minimal-tag', offset, 'fits short form');
+    }
+    const lengthOffset = position;
+    const firstLengthOctet = byteAt(buffer, position++, end);
+    let length = firstLengthOctet;
+    if (firstLengthOctet >= 0x80) {
+      if (firstLengthOctet === 0x80) fail('indefinite-length', lengthOffset, 'indefinite length');
+      if (firstLengthOctet === 0xff) fail('reserved-length', lengthOffset, 'reserved length');
+      const lengthOctets = firstLengthOctet & 0x7f;
+      if (lengthOctets > MAX_LENGTH_OCTETS) {
+        fail('length-too-large', lengthOffset, `${lengthOctets} length octets`);
+      }
+      length = 0;
+      for (let i = 0; i < lengthOctets; i++) {
+        const lengthOctet = byteAt(buffer, position++, end);
+        if (i === 0 && lengthOctet === 0) fail('non-minimal-length', lengthOffset, 'leading zero');
+        length = length * 256 + lengthOctet;
+      }
+      if (length < 0x80) fail('non-minimal-length', lengthOffset, 'fits short form');
+    }
+    const contentEnd = position + length;
+    if (contentEnd > end) fail('truncated', offset, `needs ${length}, ${end - position} remain`);
+    if (classBits === UNIVERSAL_CLASS) {
+      const requiredForm = REQUIRED_FORM[tagNumber] ?? 0;
+      if (requiredForm === 0) fail('unsupported-universal-tag', offset, `tag ${tagNumber}`);
+      if ((requiredForm === CONSTRUCTED_FORM) !== isConstructed) {
+        fail('wrong-form', offset, `tag ${tagNumber}`);
+      }
+    }
+    this.classBits = classBits;
+    this.tagNumber = tagNumber;
+    this.isConstructed = isConstructed;
+    this.offset = offset;
+    this.contentStart = position;
+    this.contentEnd = contentEnd;
+  }
+
+  /** Checks a TLV and everything nested in it; returns its end, where the scanner is left too. */
+  validateTlv(offset: number, end: number, depth: number): number {
+    this.scanTlv(offset, end, depth);
+    const { isConstructed, contentStart, contentEnd } = this;
+    if (!isConstructed) return contentEnd;
+    for (let position = contentStart; position < contentEnd; ) {
+      position = this.validateTlv(position, contentEnd, depth + 1);
+    }
+    this.endAt(contentEnd);
+    return contentEnd;
+  }
+
+  expectUniversal(
+    position: number,
+    end: number,
+    depth: number,
+    tagNumber: number,
+    what: string,
+  ): void {
+    if (position >= end) failStructure(position, `missing ${what}`);
+    this.scanTlv(position, end, depth);
+    if (!this.isAtUniversal(tagNumber)) fail('unexpected-tag', this.offset, `expected ${what}`);
+  }
+
+  /**
+   * `expectUniversal` for a complete encoding filling `[start, end)`: the whole input, or one an
+   * OCTET STRING wraps. Depth starts again inside it, but its nodes come out of the same budget.
+   */
+  expectContained(start: number, end: number, tagNumber: number, what: string): void {
+    this.expectUniversal(start, end, 0, tagNumber, what);
+    if (this.contentEnd !== end) fail('trailing-data', this.contentEnd, 'trailing bytes');
+  }
+
+  readBoolean(): boolean {
+    return readBoolean(this.buffer, this.contentStart, this.contentEnd, this.offset);
+  }
+  readInteger(): bigint {
+    return readInteger(this.buffer, this.contentStart, this.contentEnd, this.offset);
+  }
+  readOid(): string {
+    return readOid(this.buffer, this.contentStart, this.contentEnd, this.offset);
+  }
+  readBitString(): BitString {
+    return readBitString(this.buffer, this.contentStart, this.contentEnd, this.offset);
+  }
+  readTime(): Temporal.Instant {
+    if (this.classBits !== UNIVERSAL_CLASS) fail('unexpected-tag', this.offset, 'expected time');
+    return readTime(this.buffer, this.contentStart, this.contentEnd, this.tagNumber, this.offset);
+  }
+}
+
 export type TagClass = 'universal' | 'application' | 'context' | 'private';
+const TAG_CLASSES: readonly TagClass[] = ['universal', 'application', 'context', 'private'];
 
 type DerNodeBase = {
   readonly tagClass: TagClass;
   readonly tagNumber: number;
-  /** Offset of the identifier octet, relative to the input `decodeDer` was given. */
   readonly offset: number;
-  /** Identifier + length + content, verbatim. A view. */
   readonly bytes: Uint8Array;
-  /** Content only. A view. */
   readonly content: Uint8Array;
 };
-
 export type DerNode =
   | (DerNodeBase & { readonly isConstructed: false })
   | (DerNodeBase & { readonly isConstructed: true; readonly children: readonly DerNode[] });
 
-/** `end` is the enclosing bound: the input's length at the top level, a parent's content end inside one. */
-const byteAt = (input: Uint8Array, index: number, end: number, expected: string): number => {
-  const byte = index < end ? input[index] : undefined;
-  if (byte === undefined) throw new DerError('truncated', index, `expected ${expected}`);
-  return byte;
-};
-
-const tagClassOf = (identifier: number): TagClass => {
-  switch (identifier >> 6) {
-    case 0:
-      return 'universal';
-    case 1:
-      return 'application';
-    case 2:
-      return 'context';
-    default:
-      return 'private';
-  }
-};
-
-const HIGH_TAG_NUMBER_FORM = 0x1f;
-const CONSTRUCTED_BIT = 0x20;
-const CONTINUES = 0x80;
-
-const decodeIdentifier = (
-  input: Uint8Array,
-  offset: number,
-  end: number,
-): { tagClass: TagClass; tagNumber: number; isConstructed: boolean; nextOffset: number } => {
-  const identifier = byteAt(input, offset, end, 'an identifier octet');
-  const tagClass = tagClassOf(identifier);
-  const isConstructed = (identifier & CONSTRUCTED_BIT) !== 0;
-  const low = identifier & HIGH_TAG_NUMBER_FORM;
-  if (low !== HIGH_TAG_NUMBER_FORM) {
-    return { tagClass, tagNumber: low, isConstructed, nextOffset: offset + 1 };
-  }
-
-  // Base-128, most significant digit first, high bit set on every octet but the last.
-  let tagNumber = 0;
-  let index = offset + 1;
-  for (;;) {
-    const digit = byteAt(input, index, end, 'a tag-number octet');
-    if (index === offset + 1 && digit === CONTINUES) {
-      throw new DerError('non-minimal-tag', offset, 'a leading 0x80 pads the base-128 tag number');
-    }
-    if (index - offset > MAXIMUM_TAG_OCTETS) {
-      throw new DerError('tag-too-large', offset, `over ${MAXIMUM_TAG_OCTETS} base-128 tag octets`);
-    }
-    tagNumber = tagNumber * 128 + (digit & ~CONTINUES);
-    index += 1;
-    if ((digit & CONTINUES) === 0) break;
-  }
-  if (tagNumber < HIGH_TAG_NUMBER_FORM) {
-    throw new DerError('non-minimal-tag', offset, `tag ${tagNumber} fits the short form`);
-  }
-  return { tagClass, tagNumber, isConstructed, nextOffset: index };
-};
-
-const decodeLength = (
-  input: Uint8Array,
-  offset: number,
-  end: number,
-): { length: number; nextOffset: number } => {
-  const first = byteAt(input, offset, end, 'a length octet');
-  if (first === 0x80) throw new DerError('indefinite-length', offset, "BER's indefinite form");
-  if (first === 0xff) throw new DerError('reserved-length', offset, 'X.690 s8.1.3.5(c)');
-  if (first < 0x80) return { length: first, nextOffset: offset + 1 };
-
-  const octetCount = first & ~CONTINUES;
-  if (octetCount > MAXIMUM_LENGTH_OCTETS) {
-    throw new DerError('length-too-large', offset, `${octetCount} length octets`);
-  }
-  const octets = Array.from({ length: octetCount }, (_, index) =>
-    byteAt(input, offset + 1 + index, end, 'a long-form length octet'),
-  );
-  if (octets[0] === 0) {
-    throw new DerError('non-minimal-length', offset, 'a leading zero octet');
-  }
-  const length = octets.reduce((total, octet) => total * 256 + octet, 0);
-  if (length < 0x80) {
-    throw new DerError('non-minimal-length', offset, `${length} fits the short form`);
-  }
-  return { length, nextOffset: offset + 1 + octetCount };
-};
-
-const decodeNode = (
-  input: Uint8Array,
-  offset: number,
-  end: number,
-  depth: number,
-  budget: { remaining: number },
-): DerNode => {
-  if (depth > MAXIMUM_DEPTH) {
-    throw new DerError('depth-exceeded', offset, `nesting deeper than ${MAXIMUM_DEPTH}`);
-  }
-  budget.remaining -= 1;
-  if (budget.remaining < 0) {
-    throw new DerError('depth-exceeded', offset, `over ${MAXIMUM_NODES} nodes in one input`);
-  }
-
-  const { tagClass, tagNumber, isConstructed, nextOffset } = decodeIdentifier(input, offset, end);
-  const { length, nextOffset: contentStart } = decodeLength(input, nextOffset, end);
-  const contentEnd = contentStart + length;
-  if (contentEnd > end) {
-    throw new DerError(
-      'truncated',
-      offset,
-      `declares ${length} content bytes, ${end - contentStart} remain`,
-    );
-  }
-
-  if (tagClass === 'universal') {
-    const requiredForm = REQUIRED_FORM_BY_UNIVERSAL_TAG.get(tagNumber);
-    if (requiredForm === undefined) {
-      throw new DerError('unsupported-universal-tag', offset, `universal tag ${tagNumber}`);
-    }
-    if ((requiredForm === 'constructed') !== isConstructed) {
-      throw new DerError(
-        'wrong-form',
-        offset,
-        `universal tag ${tagNumber} must be ${requiredForm}`,
-      );
-    }
-  }
-
+const decodeNode = (scanner: DerScanner, offset: number, end: number, depth: number): DerNode => {
+  scanner.scanTlv(offset, end, depth);
+  const { buffer, classBits, tagNumber, isConstructed, contentStart, contentEnd } = scanner;
   const base = {
-    tagClass,
+    tagClass: TAG_CLASSES[classBits] ?? 'private',
     tagNumber,
     offset,
-    bytes: input.subarray(offset, contentEnd),
-    content: input.subarray(contentStart, contentEnd),
+    bytes: buffer.subarray(offset, contentEnd),
+    content: buffer.subarray(contentStart, contentEnd),
   };
   if (!isConstructed) return { ...base, isConstructed: false };
-
   const children: DerNode[] = [];
-  let childOffset = contentStart;
-  while (childOffset < contentEnd) {
-    const child = decodeNode(input, childOffset, contentEnd, depth + 1, budget);
+  for (let position = contentStart; position < contentEnd; ) {
+    const child = decodeNode(scanner, position, contentEnd, depth + 1);
     children.push(child);
-    childOffset += child.bytes.length;
+    position += child.bytes.length;
   }
   return { ...base, isConstructed: true, children };
 };
 
 /** Exactly one TLV; re-enter a nested value with `decodeDer(node.content)`. */
 export const decodeDer = (input: Uint8Array): DerNode => {
-  const node = decodeNode(input, 0, input.length, 0, { remaining: MAXIMUM_NODES });
+  const node = decodeNode(new DerScanner(input), 0, input.length, 0);
   if (node.bytes.length !== input.length) {
-    throw new DerError(
-      'trailing-data',
-      node.bytes.length,
-      `${input.length - node.bytes.length} bytes follow the top-level TLV`,
-    );
+    fail('trailing-data', node.bytes.length, 'trailing bytes');
   }
   return node;
 };
 
-const contentOf = (node: DerNode, type: keyof typeof UNIVERSAL_TYPES): Uint8Array => {
-  if (node.tagClass !== 'universal' || node.tagNumber !== UNIVERSAL_TYPES[type].tag) {
-    throw new DerError(
-      'unexpected-tag',
-      node.offset,
-      `expected ${type}, got ${node.tagClass} ${node.tagNumber}`,
-    );
+/** Reads the content octets `[start, end)` of the TLV at `offset`, which is only for errors. */
+type ContentReader<T> = (buffer: Uint8Array, start: number, end: number, offset: number) => T;
+
+const decodeUniversal = <T>(
+  node: DerNode,
+  tagNumber: number,
+  what: string,
+  readContent: ContentReader<T>,
+): T => {
+  if (node.tagClass !== 'universal' || node.tagNumber !== tagNumber) {
+    fail('unexpected-tag', node.offset, what);
   }
-  return node.content;
+  return readContent(node.content, 0, node.content.length, node.offset);
 };
 
-/** DER admits `0x00` and `0xFF` only; `0x01` is BER. */
-export const decodeBoolean = (node: DerNode): boolean => {
-  const content = contentOf(node, 'BOOLEAN');
-  const [octet] = content;
-  if (content.length !== 1 || octet === undefined) {
-    throw new DerError(
-      'malformed-value',
-      node.offset,
-      `a BOOLEAN is one octet, got ${content.length}`,
-    );
-  }
+const readBoolean: ContentReader<boolean> = (buffer, start, end, offset) => {
+  if (end - start !== 1) fail('malformed-value', offset, 'BOOLEAN is 1 octet');
+  const octet = buffer[start];
   if (octet === 0x00) return false;
   if (octet === 0xff) return true;
-  throw new DerError(
-    'malformed-value',
-    node.offset,
-    `DER's true is 0xFF, got 0x${octet.toString(16)}`,
+  return fail('malformed-value', offset, `invalid BOOLEAN 0x${octet?.toString(16)}`);
+};
+export const decodeBoolean = (node: DerNode) =>
+  decodeUniversal(node, UNIVERSAL_TAG.boolean, 'BOOLEAN', readBoolean);
+
+const readInteger: ContentReader<bigint> = (buffer, start, end, offset) => {
+  const length = end - start;
+  if (length <= 0) fail('malformed-value', offset, 'empty INTEGER');
+  const first = buffer[start] ?? 0;
+  const second = length > 1 ? buffer[start + 1] : undefined;
+  // X.690 §8.3.2: the leading nine bits may be neither all zero nor all one.
+  if (
+    (first === 0x00 && second !== undefined && second < 0x80) ||
+    (first === 0xff && second !== undefined && second >= 0x80)
+  ) {
+    fail('malformed-value', offset, 'non-minimal INTEGER');
+  }
+  const isNegative = first >= 0x80;
+  if (length <= 6) {
+    let value = isNegative ? first - 256 : first;
+    for (let i = start + 1; i < end; i++) value = value * 256 + (buffer[i] ?? 0);
+    return BigInt(value);
+  }
+  let magnitude = 0n;
+  let position = start;
+  for (; position + 4 <= end; position += 4) {
+    const word =
+      (((buffer[position] ?? 0) << 24) |
+        ((buffer[position + 1] ?? 0) << 16) |
+        ((buffer[position + 2] ?? 0) << 8) |
+        (buffer[position + 3] ?? 0)) >>>
+      0;
+    magnitude = (magnitude << 32n) | BigInt(word);
+  }
+  for (; position < end; position++) magnitude = (magnitude << 8n) | BigInt(buffer[position] ?? 0);
+  return isNegative ? magnitude - (1n << BigInt(8 * length)) : magnitude;
+};
+export const decodeInteger = (node: DerNode) =>
+  decodeUniversal(node, UNIVERSAL_TAG.integer, 'INTEGER', readInteger);
+
+/** The arcs nearly every OID in a certificate sits under, prebuilt so those cost no string work. */
+const ATTRIBUTE_TYPE_OIDS = Array.from({ length: 128 }, (_, arc) => `2.5.4.${arc}`);
+const CERTIFICATE_EXTENSION_OIDS = Array.from({ length: 128 }, (_, arc) => `2.5.29.${arc}`);
+const PKCS1_OIDS = Array.from({ length: 32 }, (_, arc) => `1.2.840.113549.1.1.${arc}`);
+const PKCS1_PREFIX = Uint8Array.of(0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01);
+
+const prebuiltOid = (buffer: Uint8Array, start: number, length: number): string | undefined => {
+  const lastArc = buffer[start + length - 1] ?? 0x80;
+  if (length === 3 && buffer[start] === 0x55) {
+    const secondOctet = buffer[start + 1];
+    if (secondOctet === 0x04) return ATTRIBUTE_TYPE_OIDS[lastArc];
+    return secondOctet === 0x1d ? CERTIFICATE_EXTENSION_OIDS[lastArc] : undefined;
+  }
+  if (length !== PKCS1_PREFIX.length + 1) return undefined;
+  for (let i = 0; i < PKCS1_PREFIX.length; i++) {
+    if (buffer[start + i] !== PKCS1_PREFIX[i]) return undefined;
+  }
+  return PKCS1_OIDS[lastArc];
+};
+
+/** The first subidentifier packs `40 * arc1 + arc2`; from 80 up only the second arc keeps growing. */
+const firstTwoArcs = (packed: number | bigint): string => {
+  if (typeof packed === 'bigint') return `2.${packed - 80n}`;
+  const firstArc = Math.min(2, Math.floor(packed / 40));
+  return `${firstArc}.${packed - firstArc * 40}`;
+};
+
+const readOid: ContentReader<string> = (buffer, start, end, offset) => {
+  const length = end - start;
+  if (length <= 0) fail('malformed-value', offset, 'empty OID');
+  const prebuilt = prebuiltOid(buffer, start, length);
+  if (prebuilt !== undefined) return prebuilt;
+
+  let dotted = '';
+  let arcOctets = 0;
+  let smallArc = 0;
+  // From the fifth octet on: a double would round a long arc into a different OID.
+  let bigArc: bigint | null = null;
+  for (let i = start; i < end; i++) {
+    const octet = buffer[i] ?? 0;
+    if (arcOctets === 0 && octet === 0x80) fail('malformed-value', offset, 'leading 0x80 in OID');
+    if (++arcOctets > MAX_OID_ARC_OCTETS) fail('malformed-value', offset, 'OID arc too long');
+    const digit = octet & 0x7f;
+    if (arcOctets <= 4) {
+      smallArc = smallArc * 128 + digit;
+    } else {
+      bigArc = ((bigArc ?? BigInt(smallArc)) << 7n) | BigInt(digit);
+    }
+    if ((octet & 0x80) !== 0) continue;
+    const arc = bigArc ?? smallArc;
+    dotted = dotted === '' ? firstTwoArcs(arc) : `${dotted}.${arc}`;
+    arcOctets = 0;
+    smallArc = 0;
+    bigArc = null;
+  }
+  if (arcOctets !== 0) fail('malformed-value', offset, 'unterminated OID');
+  return dotted;
+};
+export const decodeOid = (node: DerNode) =>
+  decodeUniversal(node, UNIVERSAL_TAG.oid, 'OID', readOid);
+
+type BitString = { readonly bytes: Uint8Array; readonly unusedBits: number };
+const readBitString: ContentReader<BitString> = (buffer, start, end, offset) => {
+  const unusedBits = end > start ? (buffer[start] ?? 8) : 8;
+  if (unusedBits > 7) fail('malformed-value', offset, 'unused bits');
+  const bitsStart = start + 1;
+  if (unusedBits > 0 && bitsStart === end) {
+    fail('malformed-value', offset, 'unused bits over empty');
+  }
+  if (bitsStart < end && ((buffer[end - 1] ?? 0) & ((1 << unusedBits) - 1)) !== 0) {
+    fail('malformed-value', offset, 'non-zero trailing bits');
+  }
+  return { bytes: buffer.subarray(bitsStart, end), unusedBits };
+};
+export const decodeBitString = (node: DerNode) =>
+  decodeUniversal(node, UNIVERSAL_TAG.bitString, 'BIT_STRING', readBitString);
+
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const daysInMonth = (year: number, month: number): number => {
+  const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return month === 2 && isLeapYear ? 29 : (DAYS_IN_MONTH[month] ?? 0);
+};
+/** Days from 1970-01-01, counting years from March so a leap day falls last (Hinnant's algorithm). */
+const daysFromEpoch = (year: number, month: number, day: number): number => {
+  const marchYear = month <= 2 ? year - 1 : year;
+  const marchMonth = month > 2 ? month - 3 : month + 9;
+  const era = Math.floor(marchYear / 400);
+  const yearOfEra = marchYear - era * 400;
+  const dayOfYear = Math.floor((153 * marchMonth + 2) / 5) + day - 1;
+  return (
+    era * 146_097 +
+    yearOfEra * 365 +
+    Math.floor(yearOfEra / 4) -
+    Math.floor(yearOfEra / 100) +
+    dayOfYear -
+    719_468
   );
 };
 
-/** `bigint` because serial numbers are 20 octets. */
-export const decodeInteger = (node: DerNode): bigint => {
-  const content = contentOf(node, 'INTEGER');
-  const [first, second] = content;
-  if (first === undefined) {
-    throw new DerError('malformed-value', node.offset, 'an INTEGER has no empty encoding');
+const twoDigitsAt = (buffer: Uint8Array, position: number, offset: number): number => {
+  const tens = (buffer[position] ?? 0) - 0x30;
+  const units = (buffer[position + 1] ?? 0) - 0x30;
+  if (tens < 0 || tens > 9 || units < 0 || units > 9) {
+    fail('malformed-value', offset, 'invalid time');
   }
-  // X.690 s8.3.2: the leading nine bits may be neither all zero nor all one.
-  const isRedundantZeroPad = first === 0x00 && second !== undefined && second < 0x80;
-  const isRedundantSignPad = first === 0xff && second !== undefined && second >= 0x80;
-  if (isRedundantZeroPad || isRedundantSignPad) {
-    throw new DerError(
-      'malformed-value',
-      node.offset,
-      'non-minimal: the leading octet is redundant',
-    );
-  }
-  const magnitude = content.reduce((total, octet) => (total << 8n) | BigInt(octet), 0n);
-  return first < 0x80 ? magnitude : magnitude - (1n << BigInt(8 * content.length));
+  return tens * 10 + units;
 };
 
-export const decodeOid = (node: DerNode): string => {
-  const content = contentOf(node, 'OID');
-  const malformed = (detail: string): DerError =>
-    new DerError('malformed-value', node.offset, detail);
-  if (content.length === 0) throw malformed('an OID has at least one subidentifier');
-
-  // bigint: ten continuation octets encode a 70-bit arc, which a double would round into a different OID.
-  const subidentifiers: bigint[] = [];
-  let value = 0n;
-  let isStartOfSubidentifier = true;
-  let octetsInSubidentifier = 0;
-  for (const octet of content) {
-    if (isStartOfSubidentifier && octet === CONTINUES) {
-      throw malformed('a leading 0x80 pads a base-128 subidentifier');
-    }
-    octetsInSubidentifier += 1;
-    if (octetsInSubidentifier > MAXIMUM_SUBIDENTIFIER_OCTETS) {
-      throw malformed(`a subidentifier over ${MAXIMUM_SUBIDENTIFIER_OCTETS} octets`);
-    }
-    value = (value << 7n) | BigInt(octet & ~CONTINUES);
-    const isLastOctet = (octet & CONTINUES) === 0;
-    if (isLastOctet) {
-      subidentifiers.push(value);
-      value = 0n;
-      octetsInSubidentifier = 0;
-    }
-    isStartOfSubidentifier = isLastOctet;
+/** RFC 5280 §4.1.2.5: fixed width, seconds mandatory, `Z` only. */
+const readTime = (
+  buffer: Uint8Array,
+  start: number,
+  end: number,
+  tagNumber: number,
+  offset: number,
+): Temporal.Instant => {
+  const isUtcTime = tagNumber === UNIVERSAL_TAG.utcTime;
+  if (!isUtcTime && tagNumber !== UNIVERSAL_TAG.generalizedTime) {
+    fail('unexpected-tag', offset, 'expected time');
   }
-  if (!isStartOfSubidentifier) throw malformed('the final subidentifier never terminates');
-
-  const [first, ...rest] = subidentifiers;
-  if (first === undefined) throw malformed('an OID has at least one subidentifier');
-  // The first octet packs `40 * arc1 + arc2`, but arc1 is only ever 0, 1 or 2: above 119 the second arc keeps growing.
-  const firstArc = (() => {
-    if (first < 40n) return 0n;
-    if (first < 80n) return 1n;
-    return 2n;
+  if (end - start !== (isUtcTime ? 13 : 15) || buffer[end - 1] !== 0x5a) {
+    fail('malformed-value', offset, 'time');
+  }
+  const leadingDigits = twoDigitsAt(buffer, start, offset);
+  const monthStart = start + (isUtcTime ? 2 : 4);
+  const year = (() => {
+    if (!isUtcTime) return leadingDigits * 100 + twoDigitsAt(buffer, start + 2, offset);
+    // RFC 5280 §4.1.2.5.1: 49 is 2049, 50 is 1950.
+    return leadingDigits + (leadingDigits < 50 ? 2000 : 1900);
   })();
-  return [firstArc, first - firstArc * 40n, ...rest].join('.');
-};
-
-/** DER requires the unused trailing bits to be zero. */
-export const decodeBitString = (
-  node: DerNode,
-): { readonly bytes: Uint8Array; readonly unusedBits: number } => {
-  const content = contentOf(node, 'BIT_STRING');
-  const [unusedBits] = content;
-  if (unusedBits === undefined) {
-    throw new DerError('malformed-value', node.offset, 'a BIT STRING carries an unused-bits octet');
-  }
-  if (unusedBits > 7) {
-    throw new DerError('malformed-value', node.offset, `${unusedBits} unused bits, at most 7`);
-  }
-  const bytes = content.subarray(1);
-  if (unusedBits > 0 && bytes.length === 0) {
-    throw new DerError('malformed-value', node.offset, 'unused bits declared over no content');
-  }
-  const last = bytes.at(-1);
-  if (last !== undefined && (last & ((1 << unusedBits) - 1)) !== 0) {
-    throw new DerError('malformed-value', node.offset, 'the unused trailing bits are not zero');
-  }
-  return { bytes, unusedBits };
-};
-
-/** RFC 5280 §4.1.2.5: fixed-width, seconds mandatory, Z only. */
-const UTC_TIME_SHAPE = /^\d{12}Z$/;
-const GENERALIZED_TIME_SHAPE = /^\d{14}Z$/;
-
-export const decodeTime = (node: DerNode): Temporal.Instant => {
-  const isUtcTime = node.tagNumber === UNIVERSAL_TYPES.UTC_TIME.tag;
+  const month = twoDigitsAt(buffer, monthStart, offset);
+  const day = twoDigitsAt(buffer, monthStart + 2, offset);
+  const hour = twoDigitsAt(buffer, monthStart + 4, offset);
+  const minute = twoDigitsAt(buffer, monthStart + 6, offset);
+  const second = twoDigitsAt(buffer, monthStart + 8, offset);
   if (
-    node.tagClass !== 'universal' ||
-    (!isUtcTime && node.tagNumber !== UNIVERSAL_TYPES.GENERALIZED_TIME.tag)
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
   ) {
-    throw new DerError('unexpected-tag', node.offset, 'expected UTC_TIME or GENERALIZED_TIME');
+    fail('malformed-value', offset, 'out-of-range time');
   }
-
-  const text = new TextDecoder().decode(node.content);
-  if (!(isUtcTime ? UTC_TIME_SHAPE : GENERALIZED_TIME_SHAPE).test(text)) {
-    throw new DerError(
-      'malformed-value',
-      node.offset,
-      `not RFC 5280 ${isUtcTime ? 'UTCTime' : 'GeneralizedTime'}: ${JSON.stringify(text)}`,
-    );
-  }
-
-  const digitsAt = (start: number): number => Number(text.slice(start, start + 2));
-  const twoDigitYear = digitsAt(0);
-  // RFC 5280 §4.1.2.5.1: 49 is 2049, 50 is 1950.
-  const year = isUtcTime
-    ? (twoDigitYear < 50 ? 2000 : 1900) + twoDigitYear
-    : Number(text.slice(0, 4));
-  const rest = isUtcTime ? 2 : 4;
-  const month = digitsAt(rest);
-  const day = digitsAt(rest + 2);
-  const hour = digitsAt(rest + 4);
-  const minute = digitsAt(rest + 6);
-  const second = digitsAt(rest + 8);
-
-  const malformed = (detail: string): DerError =>
-    new DerError('malformed-value', node.offset, `${detail} in ${JSON.stringify(text)}`);
-  if (month < 1 || month > 12) throw malformed(`month ${month}`);
-  if (day < 1 || day > Temporal.PlainYearMonth.from({ year, month }).daysInMonth) {
-    throw malformed(`day ${day} of month ${month}`);
-  }
-  // RFC 5280 admits no leap second.
-  if (hour > 23 || minute > 59 || second > 59) throw malformed('time of day');
-
-  return Temporal.ZonedDateTime.from({
-    timeZone: 'UTC',
-    year,
-    month,
-    day,
-    hour,
-    minute,
-    second,
-  }).toInstant();
+  return Temporal.Instant.fromEpochMilliseconds(
+    (daysFromEpoch(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second) * 1000,
+  );
+};
+export const decodeTime = (node: DerNode): Temporal.Instant => {
+  if (node.tagClass !== 'universal') fail('unexpected-tag', node.offset, 'expected time');
+  return readTime(node.content, 0, node.content.length, node.tagNumber, node.offset);
 };

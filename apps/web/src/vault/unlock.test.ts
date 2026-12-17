@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import { deriveAccountKeys } from '@yozz.app/vault';
-import type { UnlockStatusV2Response } from '@yozz.app/vault-contract';
+import type { UnlockStatusV2Response } from '@yozz.app/vault-contract/unlock';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountVaultApi, VaultApiClient } from './api';

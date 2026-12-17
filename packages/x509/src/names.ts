@@ -1,327 +1,244 @@
-import type {
-  AttributeTypeAndValue,
-  GeneralName,
-  GeneralSubtree,
-  Name,
-  NameConstraints,
-} from './certificate.ts';
-import { decodeDer } from './der.ts';
+import { sameBytes } from './bytes.ts';
+import { DerScanner, UNIVERSAL_TAG } from './der.ts';
+import type { AttributeTypeAndValue, Name } from './distinguished-name.ts';
+import type { GeneralName, GeneralSubtree, NameConstraints } from './extensions.ts';
 import type { PeerName } from './validator.ts';
 
-/** For hostnames, which are LDH by definition. Directory strings use `prepareForComparison`. */
-export const asciiLower = (text: string): string =>
-  text.replace(/[A-Z]/g, letter => String.fromCharCode(letter.charCodeAt(0) + 0x20));
+/** Whether a name falls in a subtree; `null` when the two cannot be compared, which fails closed. */
+type Verdict = boolean | null;
+export type ConstraintState = {
+  readonly permittedLevels: readonly (readonly GeneralSubtree[])[];
+  readonly excluded: readonly GeneralSubtree[];
+};
+export const EMPTY_CONSTRAINTS: ConstraintState = { permittedLevels: [], excluded: [] };
 
-/** Refused rather than normalised: an embedded NUL, a trailing dot, an empty label, a non-LDH byte. */
-const isComparableHostname = (host: string): boolean => {
-  if (host.length === 0 || host.length > 253) return false;
-  const labels = host.split('.');
-  return labels.every(
-    label =>
-      label.length > 0 &&
-      label.length <= 63 &&
-      /^[a-z0-9-]+$/.test(asciiLower(label)) &&
-      !label.startsWith('-') &&
-      !label.endsWith('-'),
-  );
+const asciiDecoder = new TextDecoder('ascii', { fatal: true });
+const STRING_DECODERS: Readonly<Record<number, TextDecoder>> = {
+  [UNIVERSAL_TAG.utf8String]: new TextDecoder('utf-8', { fatal: true }),
+  [UNIVERSAL_TAG.printableString]: asciiDecoder,
+  [UNIVERSAL_TAG.teletexString]: asciiDecoder,
+  [UNIVERSAL_TAG.ia5String]: asciiDecoder,
+  [UNIVERSAL_TAG.bmpString]: new TextDecoder('utf-16be', { fatal: true }),
 };
 
-/** RFC 6125 as WebPKI narrows it: a wildcard is the whole leftmost label, matches one label, never an A-label, and needs two labels to its right. */
+export const asciiLower = (text: string): string =>
+  text.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x20));
+
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const isHost = (host: string): boolean =>
+  host.length > 0 &&
+  host.length <= 253 &&
+  host.split('.').every(label => label.length > 0 && label.length <= 63 && DNS_LABEL.test(label));
+
 export const matchesDnsName = (presented: string, host: string): boolean => {
   const name = asciiLower(presented);
   const target = asciiLower(host);
-  if (!isComparableHostname(target)) return false;
-  if (!name.startsWith('*.')) return isComparableHostname(name) && name === target;
-
+  if (!isHost(target)) return false;
+  if (!name.startsWith('*.')) return isHost(name) && name === target;
   const suffix = name.slice(2);
-  if (!isComparableHostname(suffix) || suffix.split('.').length < 2) return false;
-  if (suffix.startsWith('xn--')) return false;
-  const [firstLabel, ...rest] = target.split('.');
-  return firstLabel !== undefined && !firstLabel.startsWith('xn--') && rest.join('.') === suffix;
+  if (!isHost(suffix) || !suffix.includes('.') || suffix.startsWith('xn--')) return false;
+  const firstDot = target.indexOf('.');
+  return firstDot > 0 && !target.startsWith('xn--') && target.slice(firstDot + 1) === suffix;
 };
 
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const HEX_WORD = /^[0-9a-fA-F]{1,4}$/;
+const parseIpv4Address = (text: string): Uint8Array | null => {
+  const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (quad === null || /(^|\.)0\d/.test(text)) return null;
+  const octets = quad.slice(1).map(Number);
+  return octets.every(octet => octet <= 255) ? Uint8Array.from(octets) : null;
+};
 
-/** Dotted-quad, or IPv6 including the IPv4-tail form. Every form is exact or refused. */
+/** One side of an IPv6 address's `::` as octets; a dotted quad may close it. */
+const parseIpv6Side = (side: string): readonly number[] | null => {
+  if (side === '') return [];
+  const groups = side.split(':');
+  const lastGroup = groups.at(-1) ?? '';
+  const isEndingInQuad = lastGroup.includes('.');
+  const hexGroups = isEndingInQuad ? groups.slice(0, -1) : groups;
+  if (!hexGroups.every(group => /^[0-9a-fA-F]{1,4}$/.test(group))) return null;
+  const quad = isEndingInQuad ? parseIpv4Address(lastGroup) : [];
+  if (quad === null) return null;
+  return [
+    ...hexGroups.flatMap(group => {
+      const word = Number.parseInt(group, 16);
+      return [word >> 8, word & 0xff];
+    }),
+    ...quad,
+  ];
+};
+
 export const parseIpAddress = (text: string): Uint8Array | null => {
-  const quad = IPV4.exec(text);
-  if (quad !== null) {
-    // `010` is not `10` in an address literal.
-    if (/(^|\.)0\d/.test(text)) return null;
-    const parts = quad.slice(1).map(Number);
-    return parts.every(part => part <= 255) ? Uint8Array.from(parts) : null;
-  }
-  if (!text.includes(':')) return null;
-
-  const sections = text.split('::');
-  if (sections.length > 2) return null;
-  const [head = '', tail] = sections;
-
-  const toWords = (section: string): number[] | null => {
-    if (section === '') return [];
-    const parts = section.split(':');
-    const last = parts.at(-1) ?? '';
-    if (!last.includes('.')) {
-      return parts.every(part => HEX_WORD.test(part))
-        ? parts.map(part => Number.parseInt(part, 16))
-        : null;
-    }
-    const embedded = parseIpAddress(last);
-    const hexParts = parts.slice(0, -1);
-    if (embedded === null || embedded.length !== 4) return null;
-    if (!hexParts.every(part => HEX_WORD.test(part))) return null;
-    return [
-      ...hexParts.map(part => Number.parseInt(part, 16)),
-      ((embedded[0] ?? 0) << 8) | (embedded[1] ?? 0),
-      ((embedded[2] ?? 0) << 8) | (embedded[3] ?? 0),
-    ];
-  };
-
-  const left = toWords(head);
-  const right = tail === undefined ? [] : toWords(tail);
+  if (!text.includes(':')) return parseIpv4Address(text);
+  const sides = text.split('::');
+  if (sides.length > 2) return null;
+  const [leftSide = '', rightSide] = sides;
+  const left = parseIpv6Side(leftSide);
+  const right = parseIpv6Side(rightSide ?? '');
   if (left === null || right === null) return null;
-  const total = left.length + right.length;
-  // `::` stands for at least one word.
-  if (tail === undefined ? total !== 8 : total >= 8) return null;
-  const words = [...left, ...Array.from({ length: 8 - total }, () => 0), ...right];
-  return Uint8Array.from(words.flatMap(word => [word >> 8, word & 0xff]));
+  const octetCount = left.length + right.length;
+  // `::` stands for at least one group.
+  if (rightSide === undefined ? octetCount !== 16 : octetCount > 14) return null;
+  const address = new Uint8Array(16);
+  address.set(left, 0);
+  address.set(right, 16 - right.length);
+  return address;
 };
 
-const isSameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
-  a.length === b.length && a.every((byte, index) => byte === b[index]);
-
-/** CN is never consulted, as in every browser. */
 export const matchesPeerName = (
   subjectAltNames: readonly GeneralName[],
   expected: PeerName,
 ): boolean => {
   if (expected.kind === 'ip') {
     const address = parseIpAddress(expected.value);
-    if (address === null) return false;
-    return subjectAltNames.some(name => name.kind === 'ip' && isSameBytes(name.bytes, address));
+    return (
+      address !== null &&
+      subjectAltNames.some(name => name.kind === 'ip' && sameBytes(name.bytes, address))
+    );
   }
   return subjectAltNames.some(
     name => name.kind === 'dns' && matchesDnsName(name.value, expected.value),
   );
 };
 
-/** `null`: the pair cannot be evaluated, which `violatesConstraints` treats as a refusal in both directions. */
-type SubtreeVerdict = boolean | null;
-
-/** `example.com` covers `example.com` and `a.example.com`, never `notexample.com`; an empty constraint covers everything. */
-const dnsWithinSubtree = (name: string, constraint: string): SubtreeVerdict => {
+const isDnsNameWithin = (name: string, constraint: string): Verdict => {
   const target = asciiLower(name);
   const base = asciiLower(constraint);
   if (base === '') return true;
-  // RFC 5280 §4.2.1.10 gives dNSName no leading-dot form.
   if (base.startsWith('.')) return null;
-  if (!isComparableHostname(target)) return false;
-  return target === base || target.endsWith(`.${base}`);
+  return isHost(target) && (target === base || target.endsWith(`.${base}`));
 };
 
-/**
- * Permitted asks whether everything a wildcard can authenticate is inside the subtree; excluded asks
- * whether it can authenticate anything inside it. Stripping the wildcard for both is CVE-2025-61727.
- */
-const dnsMatchesSubtree = (
-  name: string,
-  constraint: string,
-  isExclusion: boolean,
-): SubtreeVerdict => {
-  if (!name.startsWith('*.')) return dnsWithinSubtree(name, constraint);
-  const base = name.slice(2);
-  if (!isExclusion) return dnsWithinSubtree(base, constraint);
-  const covers = dnsWithinSubtree(base, constraint);
-  const reaches = dnsWithinSubtree(constraint, base);
-  if (covers === null || reaches === null) return null;
-  return covers || reaches;
-};
-
-const hostOfUri = (uri: string): string | null => {
-  const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(uri);
-  const authority = match?.[1];
+const isUriWithin = (uri: string, constraint: string): Verdict => {
+  const authority = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/([^/?#]*)/.exec(uri)?.[1];
   if (authority === undefined) return null;
-  const afterUserInfo = authority.split('@').at(-1) ?? '';
-  // A bracketed IPv6 literal keeps its own colons.
-  const bracketed = /^\[(.+)\]/.exec(afterUserInfo);
-  if (bracketed?.[1] !== undefined) return bracketed[1];
-  const host = afterUserInfo.split(':')[0];
-  return host === undefined || host === '' ? null : host;
-};
-
-/** RFC 5280 §4.2.1.10: without a leading period the constraint names one exact host; with one, proper subdomains only. */
-const uriWithinSubtree = (uri: string, constraint: string): SubtreeVerdict => {
-  const host = hostOfUri(uri);
-  if (host === null) return null;
-  if (parseIpAddress(host) !== null) return null;
+  const hostAndPort = authority.split('@').at(-1) ?? '';
+  const host = /^\[(.+)\]/.exec(hostAndPort)?.[1] ?? hostAndPort.split(':')[0];
+  if (!host || parseIpAddress(host) !== null) return null;
   const target = asciiLower(host);
-  if (!isComparableHostname(target)) return null;
   const base = asciiLower(constraint);
-  if (base === '') return null;
+  if (!isHost(target) || base === '') return null;
   return base.startsWith('.') ? target.endsWith(base) : target === base;
 };
 
-const emailWithinSubtree = (mailbox: string, constraint: string): SubtreeVerdict => {
+const isMailboxWithin = (mailbox: string, constraint: string): Verdict => {
   const host = mailbox.split('@').at(-1);
-  if (host === undefined || host === '') return null;
+  if (!host || constraint === '') return null;
+  const target = asciiLower(host);
   if (constraint.includes('@')) {
-    const [constraintLocal, constraintHost = ''] = constraint.split('@');
-    const [local] = mailbox.split('@');
-    return local === constraintLocal && asciiLower(host) === asciiLower(constraintHost);
+    const [constraintLocalPart, constraintHost = ''] = constraint.split('@');
+    return mailbox.split('@')[0] === constraintLocalPart && target === asciiLower(constraintHost);
   }
-  if (constraint === '') return null;
-  return constraint.startsWith('.')
-    ? asciiLower(host).endsWith(asciiLower(constraint))
-    : asciiLower(host) === asciiLower(constraint);
+  const base = asciiLower(constraint);
+  return base.startsWith('.') ? target.endsWith(base) : target === base;
 };
 
-/** Address followed by mask: 8 octets for v4, 32 for v6. */
-const ipWithinSubtree = (address: Uint8Array, constraint: Uint8Array): SubtreeVerdict => {
+/** An iPAddress constraint is the network address followed by its mask. */
+const isIpAddressWithin = (address: Uint8Array, constraint: Uint8Array): Verdict => {
   if (constraint.length !== address.length * 2) {
-    // The other family is a non-match; neither family cannot be applied.
     return constraint.length === 8 || constraint.length === 32 ? false : null;
   }
-  return address.every((byte, index) => {
-    const base = constraint[index] ?? 0;
-    const mask = constraint[address.length + index] ?? 0;
-    return (byte & mask) === (base & mask);
+  return address.every((octet, i) => {
+    const mask = constraint[address.length + i] ?? 0;
+    return (octet & mask) === ((constraint[i] ?? 0) & mask);
   });
 };
 
-/** A type absent here yields an unprocessable comparison rather than an invented key. */
-const STRING_ENCODINGS: Readonly<Record<number, string>> = {
-  12: 'utf-8',
-  19: 'ascii',
-  20: 'ascii',
-  22: 'ascii',
-  30: 'utf-16be',
-};
-
-/** RFC 4518. `toLowerCase` is locale-independent (`toLocaleLowerCase` is the one that maps Turkish dotted I). */
-const prepareForComparison = (text: string): string =>
-  text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
-
-/** Fatal decoding: a lenient decoder maps every invalid sequence to U+FFFD, collapsing distinct values. */
+/** The attribute as text to compare, or `null` for one with no text form we decode. */
 const canonicalAttribute = ({ oid, valueDer }: AttributeTypeAndValue): string | null => {
   try {
-    const value = decodeDer(valueDer);
-    const encoding = STRING_ENCODINGS[value.tagNumber];
-    if (encoding === undefined) return null;
-    return `${oid}=${prepareForComparison(new TextDecoder(encoding, { fatal: true }).decode(value.content))}`;
+    const scanner = new DerScanner(valueDer);
+    scanner.scanTlv(0, valueDer.length, 0);
+    const { tagNumber, contentStart, contentEnd } = scanner;
+    const decoder = contentEnd === valueDer.length ? STRING_DECODERS[tagNumber] : undefined;
+    if (decoder === undefined) return null;
+    const text = decoder.decode(valueDer.subarray(contentStart, contentEnd));
+    return `${oid}=${text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()}`;
   } catch {
     return null;
   }
 };
 
-/** An RDN is a SET, so its attributes have no order. */
-const isSameRelativeDistinguishedName = (
-  a: readonly AttributeTypeAndValue[],
-  b: readonly AttributeTypeAndValue[],
-): SubtreeVerdict => {
-  if (a.length !== b.length) return false;
-  const isPrepared = (value: string | null): value is string => value !== null;
-  const left = a.map(canonicalAttribute).filter(isPrepared);
-  const right = b.map(canonicalAttribute).filter(isPrepared);
-  if (left.length !== a.length || right.length !== b.length) return null;
-  const sortedLeft = [...left].sort();
-  const sortedRight = [...right].sort();
-  return sortedLeft.every((value, index) => value === sortedRight[index]);
-};
-
-/** Satisfied when the constraint's RDNs are a prefix of the subject's. */
-const directoryWithinSubtree = (subject: Name, constraint: Name): SubtreeVerdict => {
-  const base = constraint.relativeDistinguishedNames;
-  const target = subject.relativeDistinguishedNames;
-  if (base.length > target.length) return false;
-  for (const [index, rdn] of base.entries()) {
-    const candidate = target[index];
-    if (candidate === undefined) return false;
-    const isSame = isSameRelativeDistinguishedName(rdn, candidate);
-    if (isSame !== true) return isSame;
+const isDirectoryNameWithin = (subject: Name, constraint: Name): Verdict => {
+  const constraintRdns = constraint.relativeDistinguishedNames;
+  const subjectRdns = subject.relativeDistinguishedNames;
+  if (constraintRdns.length > subjectRdns.length) return false;
+  for (const [index, constraintRdn] of constraintRdns.entries()) {
+    const subjectRdn = subjectRdns[index];
+    if (subjectRdn === undefined || constraintRdn.length !== subjectRdn.length) return false;
+    const constraintAttributes = constraintRdn.map(canonicalAttribute).sort();
+    const subjectAttributes = subjectRdn.map(canonicalAttribute).sort();
+    if (constraintAttributes.includes(null) || subjectAttributes.includes(null)) return null;
+    if (constraintAttributes.some((attribute, i) => attribute !== subjectAttributes[i])) {
+      return false;
+    }
   }
   return true;
 };
 
-const withinSubtree = (
-  name: GeneralName,
-  base: GeneralName,
-  isExclusion: boolean,
-): SubtreeVerdict => {
+/** A wildcard stands for every name under its suffix: permitted needs all of them, excluded any. */
+const isWildcardWithin = (suffix: string, constraint: string, isExcluded: boolean): Verdict => {
+  const isSuffixWithin = isDnsNameWithin(suffix, constraint);
+  if (!isExcluded) return isSuffixWithin;
+  const isConstraintWithin = isDnsNameWithin(constraint, suffix);
+  return isSuffixWithin === null || isConstraintWithin === null
+    ? null
+    : isSuffixWithin || isConstraintWithin;
+};
+
+const isWithinSubtree = (name: GeneralName, base: GeneralName, isExcluded: boolean): Verdict => {
   if (name.kind !== base.kind) return false;
   if (name.kind === 'dns' && base.kind === 'dns') {
-    return dnsMatchesSubtree(name.value, base.value, isExclusion);
+    return name.value.startsWith('*.')
+      ? isWildcardWithin(name.value.slice(2), base.value, isExcluded)
+      : isDnsNameWithin(name.value, base.value);
   }
-  if (name.kind === 'ip' && base.kind === 'ip') return ipWithinSubtree(name.bytes, base.bytes);
+  if (name.kind === 'ip' && base.kind === 'ip') return isIpAddressWithin(name.bytes, base.bytes);
   if (name.kind === 'rfc822' && base.kind === 'rfc822') {
-    return emailWithinSubtree(name.value, base.value);
+    return isMailboxWithin(name.value, base.value);
   }
   if (name.kind === 'directory' && base.kind === 'directory') {
-    return directoryWithinSubtree(name.name, base.name);
+    return isDirectoryNameWithin(name.name, base.name);
   }
-  if (name.kind === 'uri' && base.kind === 'uri') return uriWithinSubtree(name.value, base.value);
+  if (name.kind === 'uri' && base.kind === 'uri') return isUriWithin(name.value, base.value);
   return null;
 };
 
-export type ConstraintState = {
-  /** One entry per certificate that stated permittedSubtrees; flattening them would turn intersection into union. */
-  readonly permittedLevels: readonly (readonly GeneralSubtree[])[];
-  readonly excluded: readonly GeneralSubtree[];
-};
-
-export const EMPTY_CONSTRAINTS: ConstraintState = { permittedLevels: [], excluded: [] };
-
-/** RFC 5280 §6.1.4(g): permitted subtrees intersect down the chain, excluded subtrees union. */
 export const addConstraints = (
   state: ConstraintState,
-  constraints: NameConstraints | null,
+  added: NameConstraints | null,
 ): ConstraintState =>
-  constraints === null
+  added === null
     ? state
     : {
         permittedLevels:
-          constraints.permitted.length === 0
+          added.permitted.length === 0
             ? state.permittedLevels
-            : [...state.permittedLevels, constraints.permitted],
-        excluded: [...state.excluded, ...constraints.excluded],
+            : [...state.permittedLevels, added.permitted],
+        excluded: [...state.excluded, ...added.excluded],
       };
 
-/** A security control, not a performance one: `pathological::nc-dos-1` is 8.4 million comparisons and limbo expects it refused. */
-const MAXIMUM_NAME_COMPARISONS = 250_000;
+/** Names times constraints is the issuer's to choose, so the comparisons are bounded. */
+const MAX_COMPARISONS = 250_000;
 
-/**
- * RFC 5280 §6.1.3(b)(c). A level that states no subtree of a name's form does not constrain it.
- * Exhausting the comparison budget is a refusal.
- */
 export const violatesConstraints = (
   names: readonly GeneralName[],
-  state: ConstraintState,
+  { excluded, permittedLevels }: ConstraintState,
 ): boolean => {
-  let budget = MAXIMUM_NAME_COMPARISONS;
-  // Grouped once: re-filtering per name is itself the denial of service.
-  const permittedByKind = state.permittedLevels.map(level =>
-    Map.groupBy(level, ({ base }) => base.kind),
-  );
-
+  if (excluded.length === 0 && permittedLevels.length === 0) return false;
+  let remainingComparisons = MAX_COMPARISONS;
+  const permittedByKind = permittedLevels.map(level => Map.groupBy(level, ({ base }) => base.kind));
   for (const name of names) {
-    for (const { base } of state.excluded) {
-      if (budget <= 0) return true;
-      budget -= 1;
-      if (withinSubtree(name, base, true) !== false) return true;
+    for (const { base } of excluded) {
+      if (remainingComparisons-- <= 0 || isWithinSubtree(name, base, true) !== false) return true;
     }
-
     for (const byKind of permittedByKind) {
-      const applicable = byKind.get(name.kind);
-      if (applicable === undefined) continue;
-      const isCovered = ((): boolean => {
-        for (const { base } of applicable) {
-          if (budget <= 0) return false;
-          budget -= 1;
-          if (withinSubtree(name, base, false) === true) return true;
-        }
-        return false;
-      })();
-      if (!isCovered) return true;
+      const isPermitted =
+        byKind
+          .get(name.kind)
+          ?.some(
+            ({ base }) => remainingComparisons-- > 0 && isWithinSubtree(name, base, false) === true,
+          ) ?? true;
+      if (!isPermitted) return true;
     }
   }
   return false;

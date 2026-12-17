@@ -1,5 +1,5 @@
 import { createVault, deriveAccountKeys, VaultError } from '@yozz.app/vault';
-import type { ListFilesResponse } from '@yozz.app/vault-contract';
+import type { ListFilesResponse } from '@yozz.app/vault-contract/records';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { VaultFileApi } from './api.ts';
 import { createFileStore } from './file-store.ts';

@@ -90,25 +90,27 @@ writeFileSync(
     ' */',
     "import type { AnchorIndexEntry } from './anchors.ts';",
     '',
-    'const decode = (base64: string): Uint8Array =>',
-    '  Uint8Array.from(atob(base64), character => character.charCodeAt(0));',
-    '',
-    'export const ROOT_BUNDLE: readonly AnchorIndexEntry[] = [',
-    ...entries.map(entry =>
-      [
-        '  {',
-        `    id: ${JSON.stringify(entry.id)},`,
-        `    der: decode(${JSON.stringify(base64(entry.der))}),`,
-        `    subjectDer: decode(${JSON.stringify(base64(entry.subjectDer))}),`,
-        `    serverDistrustAfter: ${
-          entry.serverDistrustAfter === null
-            ? 'null'
-            : `Temporal.Instant.from(${JSON.stringify(entry.serverDistrustAfter.toString())})`
-        },`,
-        '  },',
-      ].join('\n'),
-    ),
+    'const RAW: readonly (readonly [string, number, number, string?])[] = [',
+    ...entries.map(entry => {
+      const start = entry.subjectDer.byteOffset - entry.der.byteOffset;
+      const end = start + entry.subjectDer.byteLength;
+      const cutoff =
+        entry.serverDistrustAfter === null
+          ? ''
+          : `, ${JSON.stringify(entry.serverDistrustAfter.toString())}`;
+      return `  [${JSON.stringify(base64(entry.der))}, ${start}, ${end}${cutoff}],`;
+    }),
     '];',
+    '',
+    'export const ROOT_BUNDLE: readonly AnchorIndexEntry[] = RAW.map(([b64, s, e, cutoff], i) => {',
+    '  const der = Uint8Array.fromBase64(b64);',
+    '  return {',
+    "    id: 'cacert.pem#' + i,",
+    '    der,',
+    '    subjectDer: der.subarray(s, e),',
+    '    serverDistrustAfter: cutoff === undefined ? null : Temporal.Instant.from(cutoff),',
+    '  };',
+    '});',
   ].join('\n')}\n`,
 );
 

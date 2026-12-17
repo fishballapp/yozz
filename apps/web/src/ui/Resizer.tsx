@@ -1,29 +1,14 @@
-// biome-ignore-all lint/a11y/useSemanticElements: this file is the ARIA window-splitter widget — a focusable separator carrying a range — and no HTML element is one. `<hr>` is a thematic break in CONTENT, and a void element besides, so it can hold neither the grab zone nor a value.
+// biome-ignore-all lint/a11y/useSemanticElements: ARIA window-splitter widget; `<hr>` cannot hold a grab zone or range value.
 
 import { cn } from 'cn';
 import { useRef, useState } from 'react';
 import { useMediaQuery, usePaneWidth } from './chrome';
 
-/**
- * The pane's own `border-r`, made draggable: the affordance is the rule's colour, never its
- * size, and an invisible 9px grab zone straddles it outside the flow box. Desktop only.
- */
-
-/** Here rather than in either shell, because the view page and the page shell must agree on the rail. */
 export const RAIL_WIDTH = { min: 176, max: 320, base: 224 };
-
-/**
- * The designed list widths, and what double-clicking the hairline returns to. The list may grow
- * until the reader is down to its own floor: `max` leaves a 2560px screen's reader its `20rem`,
- * and on anything narrower CSS stops the drag there first.
- */
 export const LIST_WIDTH = { min: 320, max: 2048, wide: 608, base: 432 };
 
-/** The stored widths, read by the panes and by the startup skeleton that stands in for them. */
 export const useRailWidth = () =>
   usePaneWidth('yozz:rail-width', RAIL_WIDTH.base, RAIL_WIDTH.min, RAIL_WIDTH.max);
-
-/** The default still steps at `xl` and stays live; dragging replaces the step, double-click hands it back. */
 export const useListWidth = () =>
   usePaneWidth(
     'yozz:list-width',
@@ -32,88 +17,66 @@ export const useListWidth = () =>
     LIST_WIDTH.max,
   );
 
-export const Resizer = ({
-  label,
-  width,
-  min,
-  max,
-  onResize,
-  onReset,
-}: {
-  /** The control's whole label, e.g. "Mailbox list width". */
+const BASE =
+  'relative z-20 hidden w-px shrink-0 cursor-col-resize touch-none outline-none transition-colors lg:block';
+
+export const Resizer = (p: {
   label: string;
-  /** Used for the keyboard step and the announced value, not the drag. */
   width: number;
   min: number;
   max: number;
-  onResize: (width: number) => void;
-  /** Double-click returns the pane to its designed width. */
+  onResize: (w: number) => void;
   onReset: () => void;
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const start = useRef({ x: 0, width: 0 });
-
-  const clamp = (value: number) => Math.min(max, Math.max(min, Math.round(value)));
-
-  /** The rendered width, not the stored one: a keyboard step from a stored 720 on a 490px pane moves nothing visible for fifteen presses. */
-  const measure = (handle: HTMLElement) => {
-    const pane = handle.previousElementSibling;
-    return pane instanceof HTMLElement ? pane.getBoundingClientRect().width : width;
-  };
+  const clamp = (v: number) => Math.min(p.max, Math.max(p.min, Math.round(v)));
+  const measure = (el: HTMLElement) =>
+    el.previousElementSibling instanceof HTMLElement
+      ? el.previousElementSibling.getBoundingClientRect().width
+      : p.width;
 
   return (
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={label}
-      aria-valuenow={Math.round(width)}
-      aria-valuemin={min}
-      aria-valuemax={max}
+      aria-label={p.label}
+      aria-valuenow={Math.round(p.width)}
+      aria-valuemin={p.min}
+      aria-valuemax={p.max}
       tabIndex={0}
-      onPointerDown={event => {
-        // Primary button only: a middle-press would take the drag, and a right-press opens the context
-        // menu over it; on platforms that then withhold `lostpointercapture` the pane tracks a cursor
-        // with no button held. `isPrimary` covers a second finger the same way.
-        if (event.button !== 0 || !event.isPrimary) return;
-        // Suppresses drag-selection across both panes; focus is then moved by hand.
-        event.preventDefault();
-        const handle = event.currentTarget;
-        handle.focus();
-        handle.setPointerCapture(event.pointerId);
-        start.current = { x: event.clientX, width: measure(handle) };
+      onPointerDown={e => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        e.preventDefault();
+        e.currentTarget.focus();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, width: measure(e.currentTarget) };
         setIsDragging(true);
       }}
-      onPointerMove={event => {
-        if (!isDragging) return;
-        onResize(clamp(start.current.width + event.clientX - start.current.x));
+      onPointerMove={e => {
+        if (isDragging) p.onResize(clamp(start.current.width + e.clientX - start.current.x));
       }}
       onLostPointerCapture={() => setIsDragging(false)}
-      onDoubleClick={onReset}
-      onKeyDown={event => {
-        const step = event.shiftKey ? 64 : 16;
-        const from = measure(event.currentTarget);
-        if (event.key === 'ArrowLeft') {
-          onResize(clamp(from - step));
-        } else if (event.key === 'ArrowRight') {
-          onResize(clamp(from + step));
-        } else if (event.key === 'Home') {
-          onResize(min);
-        } else if (event.key === 'End') {
-          onResize(max);
-        } else {
-          return;
-        }
-        event.preventDefault();
+      onDoubleClick={p.onReset}
+      onKeyDown={e => {
+        const step = e.shiftKey ? 64 : 16;
+        const from = measure(e.currentTarget);
+        const map: Record<string, number> = {
+          ArrowLeft: clamp(from - step),
+          ArrowRight: clamp(from + step),
+          Home: p.min,
+          End: p.max,
+        };
+        const next = map[e.key];
+        if (next === undefined) return;
+        p.onResize(next);
+        e.preventDefault();
       }}
       className={cn(
-        'relative z-20 hidden w-px shrink-0 cursor-col-resize touch-none outline-none transition-colors lg:block',
+        BASE,
         isDragging ? 'bg-paper' : 'bg-rule-soft hover:bg-paper-faint focus-visible:bg-signal',
       )}
     >
-      {/* The grab zone extends only to the RIGHT of the line. Straddling it put 4px of the target
-          over the preceding pane's scrollbar track, which on classic (non-overlay) scrollbars means
-          grabbing the last few pixels of the list's scrollbar starts a pane drag instead of
-          scrolling. Invisible on macOS, broken on Windows and Linux. */}
       <span aria-hidden className="absolute inset-y-0 left-0 w-2.25" />
     </div>
   );

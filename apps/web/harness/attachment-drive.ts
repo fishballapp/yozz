@@ -26,11 +26,11 @@ import { createServer as createViteServer, type Plugin } from 'vite';
 
 type UnlockModule = typeof import('../src/vault/unlock');
 type AuthModule = typeof import('../src/vault/auth-client');
-type CollectModule = typeof import('@yozz.app/mail/vault/collect-files');
+type CollectModule = typeof import('@yozz.app/mail/collect-files');
 type SnapshotModule = typeof import('@yozz.app/mail/threads/cache-snapshot');
 const UNLOCK = '/src/vault/unlock.ts' as string;
 const AUTH = '/src/vault/auth-client.ts' as string;
-const COLLECT = `/@fs${fileURLToPath(import.meta.resolve('@yozz.app/mail/vault/collect-files'))}`;
+const COLLECT = `/@fs${fileURLToPath(import.meta.resolve('@yozz.app/mail/collect-files'))}`;
 const SNAPSHOT = `/@fs${fileURLToPath(import.meta.resolve('@yozz.app/mail/threads/cache-snapshot'))}`;
 
 const run = promisify(execFile);

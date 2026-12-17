@@ -1,49 +1,43 @@
-import { getIdbFactory, openDeviceDb, runTransaction, STORES } from './device-db';
+import { STORES, withDeviceStore } from './device-db';
 
-/** `encKey` is a non-extractable `CryptoKey`, and structured clone keeps it that way after a reload. */
 export type UnlockKeys = {
   readonly userId: string;
   readonly mode: 'password' | 'passkey';
   readonly encKey: CryptoKey;
   readonly wrappedDek: string;
-  /** `vaultStamp` when these keys were saved; a resume compares it against the server again. */
   readonly stamp: string;
-};
-
-const withDb = async <T>(
-  idbFactory: IDBFactory | undefined,
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore, done: (value: T) => void) => void,
-): Promise<T> => {
-  const db = await openDeviceDb(getIdbFactory(idbFactory));
-  try {
-    return await runTransaction<T>(db, STORES.unlockKeys.name, mode, body);
-  } finally {
-    db.close();
-  }
 };
 
 export const saveUnlockKeys = (
   { userId, mode, encKey, wrappedDek, stamp }: UnlockKeys,
   idbFactory?: IDBFactory,
-): Promise<void> =>
-  withDb<void>(idbFactory, 'readwrite', (store, done) => {
-    // Picked field by field: a session carries closures, which structured clone rejects.
-    store.put({ userId, mode, encKey, wrappedDek, stamp } satisfies UnlockKeys);
-    done();
-  });
+) =>
+  withDeviceStore<void>(
+    STORES.unlockKeys.name,
+    'readwrite',
+    store => {
+      store.put({ userId, mode, encKey, wrappedDek, stamp });
+    },
+    idbFactory,
+  );
 
-export const loadUnlockKeys = (
-  userId: string,
-  idbFactory?: IDBFactory,
-): Promise<UnlockKeys | null> =>
-  withDb<UnlockKeys | null>(idbFactory, 'readonly', (store, done) => {
-    const req = store.get(userId);
-    req.onsuccess = () => done((req.result as UnlockKeys | undefined) ?? null);
-  });
+export const loadUnlockKeys = (userId: string, idbFactory?: IDBFactory) =>
+  withDeviceStore<UnlockKeys | null>(
+    STORES.unlockKeys.name,
+    'readonly',
+    (store, done) => {
+      const request = store.get(userId);
+      request.onsuccess = () => done((request.result as UnlockKeys | undefined) ?? null);
+    },
+    idbFactory,
+  );
 
-export const forgetUnlockKeys = (userId: string, idbFactory?: IDBFactory): Promise<void> =>
-  withDb<void>(idbFactory, 'readwrite', (store, done) => {
-    store.delete(userId);
-    done();
-  });
+export const forgetUnlockKeys = (userId: string, idbFactory?: IDBFactory) =>
+  withDeviceStore<void>(
+    STORES.unlockKeys.name,
+    'readwrite',
+    store => {
+      store.delete(userId);
+    },
+    idbFactory,
+  );

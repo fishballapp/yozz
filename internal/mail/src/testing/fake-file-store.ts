@@ -1,4 +1,4 @@
-import { MAX_STORED_BYTES_PER_USER } from '@yozz.app/vault-contract';
+import { MAX_STORED_BYTES_PER_USER } from '@yozz.app/vault-contract/constants';
 import { VaultApiError } from '../vault/api.ts';
 import type { FileStore } from '../vault/file-store.ts';
 

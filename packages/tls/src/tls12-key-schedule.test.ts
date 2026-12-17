@@ -10,8 +10,9 @@ import { createServer as createTlsServer, connect as tlsConnect } from 'node:tls
 import { decodeCertificate, issueCertificate } from '@yozz.app/x509';
 import { describe, expect, it } from 'vitest';
 import { concat, readUint16, readUint24, writeUint16 } from './bytes.ts';
-import { decodeHandshakeMessage, decodeTls12HandshakeMessage } from './handshake-messages.ts';
+import { decodeHandshakeMessage } from './handshake-messages.ts';
 import { openTls12Aead } from './record.ts';
+import { decodeTls12HandshakeMessage } from './tls12-handshake-messages.ts';
 import {
   isTls12VerifyDataValid,
   tls12ExportKeyingMaterial,

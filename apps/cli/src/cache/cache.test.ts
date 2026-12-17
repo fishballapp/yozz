@@ -1,5 +1,6 @@
 import * as NodeServices from '@effect/platform-node/NodeServices';
 import { assert, describe, expect, layer } from '@effect/vitest';
+import type { FetchedBody } from '@yozz.app/mail/threads/bodies';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -425,6 +426,24 @@ layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
         ]);
         expect(yield* Effect.promise(() => inbox.listPreviews())).toEqual(old.previews);
 
+        // A body stored before the file has frames puts its preview there too.
+        yield* Effect.promise(() =>
+          inbox.putBody(2, {
+            paragraphs: ['Added.'],
+            hasTextPart: true,
+            htmlSaysMore: false,
+            inlineImagesTruncated: false,
+            attachments: [],
+            unsubscribe: null,
+            dkim: null,
+          }),
+        );
+        const upgraded = yield* mailboxCache({ dir, key, mailbox: ADDRESS });
+        expect(yield* Effect.promise(() => upgraded.mail.folder('inbox').listPreviews())).toEqual([
+          ...old.previews,
+          { uid: 2, paragraphs: ['Added.'] },
+        ]);
+
         // And what the upgrade writes reads back from the disk.
         yield* Effect.promise(() =>
           inbox.updateSummaries([1], summary => ({ ...summary, attachmentNames: ['a.pdf'] })),
@@ -438,6 +457,137 @@ layer(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto))(it => {
         expect(yield* Effect.promise(() => again.listSummaries())).toMatchObject([
           { attachmentNames: ['a.pdf'] },
         ]);
+      }),
+    );
+
+    it.effect(
+      'still opens a body from a cache with one body to a file, and adds others beside it',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped();
+          const key = yield* Effect.promise(() =>
+            crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+              'encrypt',
+              'decrypt',
+            ]),
+          );
+          const bodyOf = (text: string): FetchedBody => ({
+            paragraphs: [text],
+            hasTextPart: true,
+            htmlSaysMore: false,
+            inlineImagesTruncated: false,
+            attachments: [],
+            unsubscribe: null,
+            dkim: null,
+          });
+          yield* fs.makeDirectory(path.join(dir, 'bodies'));
+          const name = path.join('bodies', 'inbox-100-2.bin');
+          const content = yield* seal({
+            key,
+            additionalData: new TextEncoder().encode(
+              JSON.stringify(['yozz-cli-cache', ADDRESS, name]),
+            ),
+            plaintext: new TextEncoder().encode(JSON.stringify(bodyOf('Old.'))),
+          });
+          yield* writePrivateFile(path.join(dir, name), content);
+
+          const { mail: cache } = yield* mailboxCache({ dir, key, mailbox: ADDRESS });
+          const inbox = cache.folder('inbox');
+          yield* Effect.promise(() =>
+            inbox.putSync({ name: 'INBOX', uidValidity: 100, lastUid: 3, complete: true }),
+          );
+          expect(yield* Effect.promise(() => inbox.getBody(2))).toEqual(bodyOf('Old.'));
+          yield* Effect.promise(() => inbox.putBody(1, bodyOf('First.')));
+          yield* Effect.promise(() => inbox.putBody(3, bodyOf('Third.')));
+
+          const reopened = yield* mailboxCache({ dir, key, mailbox: ADDRESS });
+          const again = reopened.mail.folder('inbox');
+          expect(yield* Effect.promise(() => again.getBody(1))).toEqual(bodyOf('First.'));
+          expect(yield* Effect.promise(() => again.getBody(2))).toEqual(bodyOf('Old.'));
+          expect(yield* Effect.promise(() => again.getBody(3))).toEqual(bodyOf('Third.'));
+        }),
+    );
+
+    it.effect(
+      'keeps the preview of each body it stores, and lists them without reading a body',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped();
+          const key = yield* Effect.promise(() =>
+            crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, [
+              'encrypt',
+              'decrypt',
+            ]),
+          );
+          const attachment = new Uint8Array(1_000_000).fill(7);
+          const bodyOf = (text: string): FetchedBody => ({
+            paragraphs: [text],
+            hasTextPart: true,
+            htmlSaysMore: false,
+            inlineImagesTruncated: false,
+            attachments: [
+              { name: 'scan.pdf', size: attachment.length, kind: 'pdf', content: attachment },
+            ],
+            unsubscribe: null,
+            dkim: null,
+          });
+          const { mail: cache } = yield* mailboxCache({ dir, key, mailbox: ADDRESS });
+          const inbox = cache.folder('inbox');
+          yield* Effect.promise(() =>
+            inbox.putSync({ name: 'INBOX', uidValidity: 100, lastUid: 100, complete: true }),
+          );
+          yield* Effect.promise(() => inbox.putBody(1, bodyOf('First.')));
+          const folderSize = (yield* fs.stat(path.join(dir, 'inbox.bin'))).size;
+          assert.isBelow(Number(folderSize), 1_000);
+
+          // Two body files, and more bodies than the folder's file takes frames, one of them twice.
+          const uids = [2, 3, 4, 5, 6, 7, 8, 9, 70];
+          for (const uid of uids) {
+            yield* Effect.promise(() => inbox.putBody(uid, bodyOf(`Mail ${uid}.`)));
+          }
+          yield* Effect.promise(() => inbox.putBody(1, bodyOf('First, again.')));
+
+          // From here any read of a body file fails the command that makes it.
+          const bodies = path.join(dir, 'bodies');
+          const bodyFiles = yield* fs.readDirectory(bodies);
+          expect(bodyFiles.toSorted()).toEqual(['inbox-100-1.bin', 'inbox-100-65.bin']);
+          for (const file of bodyFiles) yield* fs.chmod(path.join(bodies, file), 0o000);
+
+          const reopened = yield* mailboxCache({ dir, key, mailbox: ADDRESS });
+          const again = reopened.mail.folder('inbox');
+          expect(yield* Effect.promise(() => again.listPreviews())).toEqual([
+            { uid: 1, paragraphs: ['First, again.'] },
+            ...uids.map(uid => ({ uid, paragraphs: [`Mail ${uid}.`] })),
+          ]);
+          expect(yield* Effect.promise(() => again.listBodyUids())).toEqual(new Set([1, ...uids]));
+          const readingBody = yield* Effect.promise(() => again.getBody(1).catch(error => error));
+          expect(readingBody).toMatchObject({ _tag: 'UsageError' });
+        }),
+    );
+
+    it.effect('empties and reads the mailbox again when the server renumbers a folder', () =>
+      Effect.gen(function* () {
+        const { world, homes, server, servers } = yield* makeMailWorld();
+        server.deliver('INBOX', mail(1));
+        server.deliver('INBOX', mail(2));
+        yield* runCli(['read', 'mid/<m1@stripe.com>'], { fetch: world.fetch, homes, servers });
+
+        const inbox = server.folders.get('INBOX');
+        if (inbox === undefined) throw new Error('no INBOX');
+        inbox.uidValidity += 1;
+        inbox.messages = inbox.messages.slice(1);
+        const { exit, stdout } = yield* runCli(['list', '--sync'], {
+          fetch: world.fetch,
+          homes,
+          servers,
+        });
+
+        assert.isTrue(Exit.isSuccess(exit));
+        expect(idsOf(stdout)).toEqual(['mid/<m2@stripe.com>']);
       }),
     );
 

@@ -1,13 +1,10 @@
 import { Link, useNavigate } from '@tanstack/react-router';
-import type { RecordStore } from '@yozz.app/mail/vault/record-store';
 import { cn } from 'cn';
-import { useState } from 'react';
 import { FEEDBACK_FALLBACK_EMAIL } from '../../feedback/config';
 import { useFeedback } from '../../feedback/FeedbackProvider';
 import { Button, buttonClass } from '../../ui/Button';
-import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { FieldRow, Input } from '../../ui/Field';
-import { PageSection, proseClass } from '../../ui/PageSection';
+import { Callout, PageSection, proseClass, StatusText } from '../../ui/PageSection';
 import { getApiBaseUrl, isApiConfigured } from '../../vault/api-base-url';
 import { signOut } from '../../vault/auth-client';
 import { useVault } from '../../vault/session';
@@ -16,59 +13,43 @@ import { CLI_KEY_FRESH_SIGN_IN, CliKeysSection } from './CliKeys';
 import { LINK_DEVICE_FRESH_SIGN_IN, LinkDeviceSection } from './LinkDeviceSection';
 import { PasskeysSection } from './Passkeys';
 import { SettingsPane } from './SettingsPane';
-import { usePasskeyOffer, useSignInChange } from './SignInChange';
+import * as S from './SignInChange';
 
-/** The sections that run an action here, each with its own place for a failure. */
 type Area = 'passkeys' | 'pairing' | 'cliKeys' | 'session' | 'delete';
-
-/** Typed to confirm: a word autofill cannot supply and a thumb will not type by accident. */
-const DELETE_WORD = 'DELETE';
-
-/** What **Confirm it's you** says when deleting the account asked for it. */
-const DELETE_FRESH_SIGN_IN =
-  'You logged in more than a day ago. Deleting your account needs a fresh login, so a session someone else got hold of cannot do it. It is deleted right after.';
-
-/**
- * The notice a change leaves behind, read from the URL the change returns to. Only an invisible
- * result gets one: a changed password shows nowhere, a switched method shows in the sentence above.
- */
 export type SignInNotice = 'changed';
-
-const NOTICE_TEXT: Record<SignInNotice, string> = {
-  changed: 'Password changed.',
-};
+const DELETE_WORD = 'DELETE';
+const NOTICE_TEXT: Record<SignInNotice, string> = { changed: 'Password changed.' };
+const SEC_BTN = buttonClass({ variant: 'secondary' });
+const EMAIL_LINK =
+  'font-mono text-2xs text-paper underline underline-offset-4 transition-colors hover:text-paper-dim';
 
 export const Account = ({ notice }: { notice?: SignInNotice }) => {
   const navigate = useNavigate();
   const { session, lock } = useVault();
-  const offer = usePasskeyOffer();
+  const offer = S.usePasskeyOffer();
   const { isEnabled: isFeedbackEnabled } = useFeedback();
-  const { busy, errors, run, confirmDialog } = useSignInChange<Area>({
+  const { busy, failures, run, confirmDialog } = S.useSignInChange<Area>({
     pairing: LINK_DEVICE_FRESH_SIGN_IN,
     cliKeys: CLI_KEY_FRESH_SIGN_IN,
-    delete: DELETE_FRESH_SIGN_IN,
+    delete: S.freshReason('Deleting your account', 'It is deleted'),
   });
-  // The delete question belongs to the session that opened it: a pane that outlives its session
-  // (a sign-in as someone else in this tab) finds it closed and empty, never ready to delete them.
-  const [deletion, setDeletion] = useState<{ store: RecordStore; typed: string } | null>(null);
+  const [typed, setTyped] = S.useStoreState<string | null>(session?.store, null);
 
   if (!isApiConfigured()) {
     return (
       <SettingsPane title="Account">
-        <div className="border-y border-rule bg-ink-raised px-4 py-3.5">
-          <p className="label-rule">No backend configured</p>
+        <Callout label="No backend configured">
           <p className={cn('mt-2 max-w-xl text-paper-dim', proseClass)}>
             The YOZZ API worker is needed to log in, and no address for it was supplied at build
             time. Set <span className="font-mono text-2xs text-paper">VITE_API_URL</span> before
             starting the app. Nothing on this screen will work until then.
           </p>
           <p className="mt-3 font-mono text-2xs text-paper-faint">Would call {getApiBaseUrl()}</p>
-        </div>
+        </Callout>
       </SettingsPane>
     );
   }
-
-  if (session === null) {
+  if (!session) {
     return (
       <SettingsPane title="Account">
         <PageSection
@@ -76,18 +57,10 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
           note="Your addresses and passwords are encrypted, and only you can open them. Your existing mail provider stays as it is. This device stays logged in while you use it, up to 7 days of inactivity."
         >
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/login"
-              search={previous => previous}
-              className={buttonClass({ variant: 'secondary' })}
-            >
+            <Link to="/login" search={p => p} className={SEC_BTN}>
               Log in
             </Link>
-            <Link
-              to="/welcome"
-              search={previous => previous}
-              className={buttonClass({ variant: 'ghost' })}
-            >
+            <Link to="/welcome" search={p => p} className={buttonClass({ variant: 'ghost' })}>
               Create an account
             </Link>
           </div>
@@ -97,8 +70,24 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
   }
 
   const canOfferPasskey = offer?.canOffer === true;
-  const openDeletion = deletion !== null && deletion.store === session.store ? deletion : null;
-  const typed = openDeletion?.typed ?? '';
+  const shared = { session, isBusy: busy !== null, run };
+  const deleteNote = (
+    <>
+      Deletes your YOZZ account, your saved addresses and their passwords, your drafts, and
+      everything else stored here. It cannot reach your mail: what is at your providers, including
+      the Sent copies and draft copies YOZZ put in your mailboxes, stays there.
+      {isFeedbackEnabled && (
+        <>
+          {' '}
+          Feedback you already sent is kept separately; email{' '}
+          <a href={`mailto:${FEEDBACK_FALLBACK_EMAIL}`} className={EMAIL_LINK}>
+            {FEEDBACK_FALLBACK_EMAIL}
+          </a>{' '}
+          to have it removed.
+        </>
+      )}
+    </>
+  );
 
   return (
     <SettingsPane title="Account" subline={session.email}>
@@ -106,68 +95,40 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
         <p className="text-base text-paper">
           You log in with a {session.mode === 'passkey' ? 'passkey' : 'password'}.
         </p>
-        {notice !== undefined && (
-          <p role="status" aria-live="polite" className="mt-1.5 text-base text-paper-dim">
-            {NOTICE_TEXT[notice]}
-          </p>
-        )}
+        <StatusText className="mt-1.5">{notice && NOTICE_TEXT[notice]}</StatusText>
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          {session.mode === 'password' && (
-            <Link
-              to="/settings/account/password"
-              search={previous => previous}
-              className={buttonClass({ variant: 'secondary' })}
-            >
-              Change password
-            </Link>
-          )}
-          {session.mode === 'password' && canOfferPasskey && (
-            <Link
-              to="/settings/account/passkey"
-              search={previous => previous}
-              className={buttonClass({ variant: 'secondary' })}
-            >
-              Switch to a passkey
-            </Link>
-          )}
-          {session.mode === 'passkey' && (
-            <Link
-              to="/settings/account/switch-to-password"
-              search={previous => previous}
-              className={buttonClass({ variant: 'secondary' })}
-            >
+          {session.mode === 'passkey' ? (
+            <Link to="/settings/account/switch-to-password" search={p => p} className={SEC_BTN}>
               Switch to a password
             </Link>
+          ) : (
+            <>
+              <Link to="/settings/account/password" search={p => p} className={SEC_BTN}>
+                Change password
+              </Link>
+              {canOfferPasskey && (
+                <Link to="/settings/account/passkey" search={p => p} className={SEC_BTN}>
+                  Switch to a passkey
+                </Link>
+              )}
+            </>
           )}
         </div>
-        {session.mode === 'password' &&
-          offer !== null &&
-          !canOfferPasskey &&
-          offer.note !== null && <p className="mt-3 text-2xs text-paper-faint">{offer.note}</p>}
+        {session.mode === 'password' && offer && !canOfferPasskey && offer.note && (
+          <p className="mt-3 text-2xs text-paper-faint">{offer.note}</p>
+        )}
       </PageSection>
 
       {session.mode === 'passkey' && canOfferPasskey && (
-        <PasskeysSection
-          session={session}
-          isBusy={busy !== null}
-          error={errors.passkeys}
-          run={run}
-        />
+        <PasskeysSection {...shared} error={failures.passkeys?.message} />
       )}
-
-      <LinkDeviceSection
-        session={session}
-        isBusy={busy !== null}
-        error={errors.pairing}
-        run={run}
-      />
-
-      <CliKeysSection session={session} isBusy={busy !== null} error={errors.cliKeys} run={run} />
+      <LinkDeviceSection {...shared} error={failures.pairing?.message} />
+      <CliKeysSection {...shared} error={failures.cliKeys?.message} />
 
       <PageSection
         label="This device"
         note="Logging out keeps your data as it is. Log in again to open it."
-        error={errors.session}
+        error={failures.session?.message}
       >
         <Button
           variant="secondary"
@@ -175,13 +136,11 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
           onClick={() =>
             void run('session', async isCurrent => {
               try {
-                // Better Auth reports a refused sign-out as `{ error }`; this device is locked either way.
                 const res = await signOut(session.userId);
                 if (!isCurrent()) return;
                 if (res.error) throw new Error(res.error.message || 'Logging out failed.');
-                void navigate({ to: '/login', search: previous => previous });
+                void navigate({ to: '/login', search: p => p });
               } finally {
-                // The session after this one is not this button's to lock.
                 if (isCurrent()) await lock();
               }
             })
@@ -193,82 +152,48 @@ export const Account = ({ notice }: { notice?: SignInNotice }) => {
 
       <PageSection
         label="Delete account"
-        note={
-          <>
-            Deletes your YOZZ account, your saved addresses and their passwords, your drafts, and
-            everything else stored here. It cannot reach your mail: what is at your providers,
-            including the Sent copies and draft copies YOZZ put in your mailboxes, stays there.
-            {isFeedbackEnabled && (
-              <>
-                {' '}
-                Feedback you already sent is kept separately; email{' '}
-                <a
-                  href={`mailto:${FEEDBACK_FALLBACK_EMAIL}`}
-                  className="font-mono text-2xs text-paper underline underline-offset-4 transition-colors hover:text-paper-dim"
-                >
-                  {FEEDBACK_FALLBACK_EMAIL}
-                </a>{' '}
-                to have it removed.
-              </>
-            )}
-          </>
-        }
-        error={openDeletion !== null ? null : errors.delete}
+        note={deleteNote}
+        error={typed !== null ? null : failures.delete?.message}
       >
-        <Button
-          variant="danger"
-          disabled={busy !== null}
-          onClick={() => {
-            setDeletion({ store: session.store, typed: '' });
-          }}
-        >
+        <Button variant="danger" disabled={busy !== null} onClick={() => setTyped('')}>
           Delete account
         </Button>
-        <ConfirmDialog
-          open={openDeletion !== null}
-          onOpenChange={isOpen => setDeletion(isOpen ? { store: session.store, typed: '' } : null)}
-          title="Delete your account?"
-          description={`This cannot be undone. ${session.email} and everything stored for it are deleted, and you are signed out.`}
-          confirmLabel="Delete account"
-          busyLabel="Deleting…"
-          isConfirmEnabled={typed.trim() === DELETE_WORD}
-          onConfirm={async () => {
-            // A dialog that closes on a refusal would hide it; one asking for a fresh sign-in closes.
-            const failure = await run('delete', async isCurrent => {
-              // Still the session the word was typed in.
-              if (!isCurrent()) return;
-              await deleteAccount(session.userId);
-              if (!isCurrent()) return;
-              // Navigating is last: locking drops the session and the shell sends a signed-out
-              // visitor to a bare Log in, which would take the notice's place if it came first.
-              await lock();
-              void navigate({ to: '/login', search: { deleted: true } });
-            });
-            if (failure !== null) throw new Error(failure);
-          }}
-        >
-          <div className="mt-4">
-            <FieldRow label={`Type ${DELETE_WORD} to confirm`} htmlFor="delete-account-confirm">
-              <Input
-                id="delete-account-confirm"
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                autoFocus
-                value={typed}
-                onChange={event => setDeletion({ store: session.store, typed: event.target.value })}
-                disabled={busy !== null}
-              />
-            </FieldRow>
-          </div>
-          {errors.delete !== undefined && (
-            <p role="alert" className="mt-3 text-base text-danger">
-              {errors.delete}
-            </p>
-          )}
-        </ConfirmDialog>
+        {typed !== null && (
+          <S.Modal
+            onClose={() => setTyped(null)}
+            title="Delete your account?"
+            description={`This cannot be undone. ${session.email} and everything stored for it are deleted, and you are signed out.`}
+            confirmLabel="Delete account"
+            busyLabel="Deleting…"
+            isConfirmEnabled={typed.trim() === DELETE_WORD}
+            error={failures.delete?.message}
+            onConfirm={() =>
+              S.runInDialog(run, 'delete', async isCurrent => {
+                if (!isCurrent()) return;
+                await deleteAccount(session.userId);
+                if (!isCurrent()) return;
+                await lock();
+                void navigate({ to: '/login', search: { deleted: true } });
+              })
+            }
+          >
+            <div className="mt-4">
+              <FieldRow label={`Type ${DELETE_WORD} to confirm`} htmlFor="delete-account-confirm">
+                <Input
+                  id="delete-account-confirm"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  autoFocus
+                  value={typed}
+                  onChange={e => setTyped(e.target.value)}
+                  disabled={busy !== null}
+                />
+              </FieldRow>
+            </div>
+          </S.Modal>
+        )}
       </PageSection>
-
       {confirmDialog}
     </SettingsPane>
   );

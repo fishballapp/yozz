@@ -6,15 +6,9 @@ import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as HttpClient from 'effect/http/HttpClient';
 import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
-import { loginCommand } from './account/login.ts';
-import { logoutCommand } from './account/logout.ts';
-import { whoamiCommand } from './account/whoami.ts';
-import { discardCommand } from './compose/discard.ts';
-import { draftCommand } from './compose/draft.ts';
-import { sendCommand } from './compose/send.ts';
-import { listCommand } from './mail/list.ts';
-import { readCommand } from './mail/read.ts';
-import { updateCommand } from './mail/update.ts';
+import { loginCommand, logoutCommand, whoamiCommand } from './account/commands.ts';
+import { discardCommand, draftCommand, sendCommand } from './compose/commands.ts';
+import { listCommand, readCommand, updateCommand } from './mail/commands.ts';
 import { Settings } from './settings.ts';
 
 export const cli = Command.make('yozz').pipe(
@@ -50,18 +44,12 @@ Start with yozz login, then yozz whoami.`),
   Command.provide(Settings.layer),
 );
 
-/**
- * Only `--help` and `--version` as global flags; `--version` prints the bare version, as scripts
- * parse it. Errors never reach the formatter: `runCommand` prints them. No request carries trace headers: the CLI exports no traces, so HttpClient's default
- * `b3` / `traceparent` would only leak to the API.
- */
 export const CliLayer = Layer.mergeAll(
   CliConfig.layer({ builtIns: [GlobalFlag.Help, GlobalFlag.Version] }),
   SecureRandom.layerWebCrypto,
-  CliOutput.layer({
-    ...CliOutput.defaultFormatter(),
-    formatVersion: (_name, version) => version,
-  }),
+  // `--version` prints the bare version, as scripts parse it.
+  CliOutput.layer({ ...CliOutput.defaultFormatter(), formatVersion: (_name, version) => version }),
+  // The CLI exports no traces, so the default trace headers would only leak to the API.
   Layer.succeed(HttpClient.TracerPropagationEnabled, false),
   // Effect logs to stdout by default; a log line there would break the one JSON document.
   Layer.succeed(Logger.LogToStderr, true),

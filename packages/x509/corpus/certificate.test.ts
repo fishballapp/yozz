@@ -11,8 +11,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { derFromPem } from '../harness/pem.ts';
 import { LIMBO_CACHE } from '../harness/pin.ts';
-import { decodeCertificate, type Name } from '../src/certificate.ts';
+import { decodeCertificate } from '../src/certificate.ts';
 import { decodeDer } from '../src/der.ts';
+import type { Name } from '../src/distinguished-name.ts';
 import { CERTS_DIR, loadCorpus } from './load.ts';
 
 const corpus = await loadCorpus();

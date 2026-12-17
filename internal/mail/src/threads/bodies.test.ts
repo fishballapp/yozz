@@ -75,6 +75,48 @@ JVBERi0=
   });
 });
 
+/** Each would be misread if the fast path took it, so it has to go to the full parser. */
+describe('parseBody on mail that only looks simple', () => {
+  const bytes = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0));
+
+  it('joins the soft line breaks of format=flowed text', async () => {
+    const body = await parse(
+      raw('Content-Type: text/plain; charset=utf-8; format=flowed\n\nOne long \nline.\n'),
+    );
+    expect(body.paragraphs).toEqual(['One long line.']);
+  });
+
+  it('reads legacy bytes with no charset as windows-1252, in a lone part and in an alternative', async () => {
+    const lone = await parse(bytes('Subject: hi\r\n\r\ncaf\xe9\r\n'));
+    expect(lone.paragraphs).toEqual(['caf\u00e9']);
+    const alternative = await parse(
+      bytes(
+        'Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\ncaf\xe9\r\n--b--\r\n',
+      ),
+    );
+    expect(alternative.paragraphs).toEqual(['caf\u00e9']);
+  });
+
+  it('keeps the words after a boundary written in the middle of a line', async () => {
+    const body = await parse(
+      raw(`Content-Type: multipart/alternative; boundary="b"
+
+--b
+Content-Type: text/plain; charset=utf-8
+
+Pay to --b-- this account.
+--b
+Content-Type: text/html; charset=utf-8
+
+<p>Pay to --b-- this account.</p>
+--b--
+`),
+    );
+    expect(body.paragraphs).toEqual(['Pay to --b-- this account.']);
+    expect(body.html).toBe('<p>Pay to --b-- this account.</p>');
+  });
+});
+
 describe('parseBody html', () => {
   it('keeps the html body alongside the text, inlining cid images as data URIs', async () => {
     const body = await parse(
@@ -307,6 +349,34 @@ ${'<div>'.repeat(2_000)}deep<script>garbage()</script><style>.garbage{}</style>$
 });
 
 describe('htmlToText', () => {
+  // Sent by anyone, and a pattern that backtracks on these hangs the client, so a failure here is a
+  // run that never ends.
+  it.each([
+    ['an unclosed template', '<template'],
+    ['an unclosed link', `<a ${'x'.repeat(100)}`],
+    ['many unclosed heads', '<head '.repeat(100_000)],
+    ['many unclosed links', '<a>'.repeat(100_000)],
+  ])('reads %s without hanging', (_name, markup) => {
+    expect(htmlToText(`Hello ${markup}`).trim()).toBe('Hello');
+    expect(htmlHasWordsTextLacks('Hello', `Hello ${markup}`)).toBe(false);
+  });
+
+  it('decodes the invisible characters marketing mail pads its preview with', () => {
+    expect(htmlToText('Sale&zwnj;&nbsp;&rarr;&#x41;')).toBe('Sale\u200c \u2192A');
+  });
+
+  it('keeps an escaped tag inside a link as words', () => {
+    expect(htmlToText('<a href="https://example.org/b">the &lt;b&gt; tag</a>')).toBe(
+      'the <b> tag (https://example.org/b)',
+    );
+  });
+
+  it('writes where a link points when its closing tag is missing', () => {
+    expect(htmlToText('<a href="https://example.org/b">your bank')).toBe(
+      'your bank (https://example.org/b)',
+    );
+  });
+
   it('reads a frameset document from its noframes fallback, as Document.body does', () => {
     expect(htmlToText('<frameset><noframes>Fallback</noframes></frameset>')).toBe('Fallback');
   });

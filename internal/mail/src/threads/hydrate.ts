@@ -1,7 +1,8 @@
-import type { DraftHandle } from '../compose/draft-vault.ts';
+import type { ListedDraft } from '../message/listed-draft.ts';
 import { type BodyEntry, type Previews, previewKey, withBodies } from './body-state.ts';
 import type { MailCache } from './cache.ts';
 import {
+  type FolderRead,
   type FolderSummaries,
   type MailboxSummaries,
   threadsFromMailboxes,
@@ -10,95 +11,122 @@ import {
 } from './summaries.ts';
 import { FOLDERS, type Folder, type ThreadState } from './thread.ts';
 
-/** The list before the first sync of this unlock lands. Read all folders in parallel. */
-export const cachedSummaries = async (cache: MailCache): Promise<FolderSummaries> => {
-  const entries = await Promise.all(
+const readMarksAndSummaries = async (cache: MailCache) => {
+  if (cache.readMailbox) {
+    const { syncs, summaries } = await cache.readMailbox();
+    return FOLDERS.map(folder => ({
+      folder,
+      mark: syncs[folder],
+      summaries: summaries[folder] ?? [],
+    }));
+  }
+  return Promise.all(
     FOLDERS.map(async folder => {
       const folderCache = cache.folder(folder);
       const [mark, summaries] = await Promise.all([
         folderCache.getSync(),
         folderCache.listSummaries(),
       ]);
-      return [
-        folder,
-        {
-          // No sync mark means nothing read yet; UIDVALIDITY stands in as 0.
-          uidValidity: mark?.uidValidity ?? 0,
-          summaries,
-        },
-      ] as const;
+      return { folder, mark, summaries };
     }),
   );
-  return Object.fromEntries(entries);
+};
+
+/** The list before the first sync of this unlock lands. */
+export const cachedSummaries = async (cache: MailCache): Promise<FolderSummaries> =>
+  Object.fromEntries(
+    (await readMarksAndSummaries(cache)).map(({ folder, mark, summaries }) => [
+      folder,
+      // No sync mark means nothing read yet; UIDVALIDITY stands in as 0.
+      { uidValidity: mark?.uidValidity ?? 0, summaries },
+    ]),
+  );
+
+const readMarksAndPreviews = async (cache: MailCache) => {
+  if (cache.readMailbox) {
+    const { syncs, previews } = await cache.readMailbox();
+    return FOLDERS.map(folder => ({
+      folder,
+      mark: syncs[folder],
+      previews: previews[folder] ?? [],
+    }));
+  }
+  return Promise.all(
+    FOLDERS.map(async folder => {
+      const folderCache = cache.folder(folder);
+      const mark = await folderCache.getSync();
+      return { folder, mark, previews: mark ? await folderCache.listPreviews() : [] };
+    }),
+  );
 };
 
 /** Every cached body's text, keyed for `withBodies`, so rows show excerpts before the first open. */
 export const cachedPreviews = async (cache: MailCache, mailbox: string): Promise<Previews> => {
-  const folderEntries = await Promise.all(
-    FOLDERS.map(async folder => {
-      const folderCache = cache.folder(folder);
-      const mark = await folderCache.getSync();
-      if (mark === null) return [];
-      const previews = await folderCache.listPreviews();
-      return previews.map(
-        ({ uid, paragraphs }) =>
-          [
-            previewKey({ mailbox, folder, uidValidity: mark.uidValidity, uid }),
-            paragraphs,
-          ] as const,
-      );
-    }),
+  const paragraphsByKey: Record<string, readonly string[]> = {};
+  for (const { folder, mark, previews } of await readMarksAndPreviews(cache)) {
+    if (!mark) continue;
+    const { uidValidity } = mark;
+    for (const { uid, paragraphs } of previews) {
+      paragraphsByKey[previewKey({ mailbox, folder, uidValidity, uid })] = paragraphs;
+    }
+  }
+  return paragraphsByKey;
+};
+
+const withExtraRead = (
+  cached: FolderRead | undefined,
+  extra: FolderRead | undefined,
+): FolderRead | undefined => {
+  if (!extra || !cached) return extra ?? cached;
+  // A folder never read (`cachedSummaries`' stand-in) has no uid the added ones could be confused
+  // with; an empty folder read under another UIDVALIDITY does.
+  if (cached.uidValidity === 0 && cached.summaries.length === 0) return extra;
+  if (extra.uidValidity !== cached.uidValidity) return cached;
+  const summaryByUid = new Map(
+    [...cached.summaries, ...extra.summaries].map(summary => [summary.uid, summary]),
   );
-  return Object.fromEntries(folderEntries.flat());
+  return { ...cached, summaries: [...summaryByUid.values()] };
 };
 
 /** The cached summaries with `extra`'s laid over them by uid, in folders read under the same UIDVALIDITY. */
-export const withExtra = (cached: FolderSummaries, extra: FolderSummaries): FolderSummaries =>
-  Object.fromEntries(
-    FOLDERS.flatMap(folder => {
-      const read = cached[folder];
-      const added = extra[folder];
-      if (added === undefined) return read === undefined ? [] : [[folder, read]];
-      if (read === undefined) return [[folder, added]];
-      // A folder never read (`cachedSummaries`' stand-in, UIDVALIDITY 0 and nothing held) has no uid
-      // the added ones could be confused with; an empty folder read under another UIDVALIDITY does.
-      if (read.uidValidity === 0 && read.summaries.length === 0) return [[folder, added]];
-      if (added.uidValidity !== read.uidValidity) return [[folder, read]];
-      const byUid = new Map(
-        [...read.summaries, ...added.summaries].map(summary => [summary.uid, summary]),
-      );
-      return [[folder, { ...read, summaries: [...byUid.values()] }]];
-    }),
-  );
+export const withExtra = (cached: FolderSummaries, extra: FolderSummaries): FolderSummaries => {
+  const merged: FolderSummaries = {};
+  for (const folder of FOLDERS) {
+    const read = withExtraRead(cached[folder], extra[folder]);
+    if (read) merged[folder] = read;
+  }
+  return merged;
+};
 
 const copyKey = (mailbox: string, folder: Folder, uid: number) => `${mailbox}/${folder}/${uid}`;
 
-/** A conversation no copy of which is in the windows the syncs keep: only a search knows it. */
+/** Marks a conversation no copy of which is in the windows the syncs keep: only a search knows it. */
 const markFoundOnly = (
   threads: readonly ThreadState[],
   byMailbox: MailboxSummaries,
   found: MailboxSummaries,
 ): readonly ThreadState[] => {
-  const foundOnly = new Set(
-    Object.entries(found).flatMap(([mailbox, byFolder]) =>
-      FOLDERS.flatMap(folder => {
-        const held = new Set(byMailbox[mailbox]?.[folder]?.summaries.map(({ uid }) => uid));
-        return (byFolder[folder]?.summaries ?? [])
-          .filter(({ uid }) => !held.has(uid))
-          .map(({ uid }) => copyKey(mailbox, folder, uid));
-      }),
-    ),
-  );
-  if (foundOnly.size === 0) return threads;
-  return threads.map(thread =>
-    thread.messages.every(
+  const foundOnlyKeys = new Set<string>();
+  for (const [mailbox, byFolder] of Object.entries(found)) {
+    for (const folder of FOLDERS) {
+      const foundSummaries = byFolder[folder]?.summaries;
+      if (!foundSummaries?.length) continue;
+      const cachedUids = new Set(byMailbox[mailbox]?.[folder]?.summaries.map(({ uid }) => uid));
+      for (const { uid } of foundSummaries) {
+        if (!cachedUids.has(uid)) foundOnlyKeys.add(copyKey(mailbox, folder, uid));
+      }
+    }
+  }
+  if (foundOnlyKeys.size === 0) return threads;
+  const isFoundOnly = ({ messages }: ThreadState) =>
+    messages.every(
       ({ locations = [] }) =>
         locations.length > 0 &&
-        locations.every(({ mailbox, folder, uid }) => foundOnly.has(copyKey(mailbox, folder, uid))),
-    )
-      ? { ...thread, isFoundOnly: true }
-      : thread,
-  );
+        locations.every(({ mailbox, folder, uid }) =>
+          foundOnlyKeys.has(copyKey(mailbox, folder, uid)),
+        ),
+    );
+  return threads.map(thread => (isFoundOnly(thread) ? { ...thread, isFoundOnly: true } : thread));
 };
 
 /**
@@ -116,8 +144,11 @@ export const groupThreads = ({
   readonly found?: MailboxSummaries;
   readonly vaultSent?: readonly VaultSentMessage[];
 }): readonly ThreadState[] => {
+  const foundMailboxes = Object.keys(found);
+  if (foundMailboxes.length === 0) return threadsFromMailboxes(byMailbox, vaultSent);
+  const mailboxes = new Set([...Object.keys(byMailbox), ...foundMailboxes]);
   const merged = Object.fromEntries(
-    [...new Set([...Object.keys(byMailbox), ...Object.keys(found)])].map(mailbox => [
+    [...mailboxes].map(mailbox => [
       mailbox,
       withExtra(byMailbox[mailbox] ?? {}, found[mailbox] ?? {}),
     ]),
@@ -137,7 +168,7 @@ export const layThreads = (
     readonly bodies?: Readonly<Record<string, BodyEntry>>;
     readonly previews?: Previews;
     readonly overlay?: (threads: readonly ThreadState[]) => readonly ThreadState[];
-    readonly drafts?: readonly DraftHandle[];
+    readonly drafts?: readonly ListedDraft[];
   },
 ): readonly ThreadState[] => withDrafts(overlay(withBodies(grouped, bodies, previews)), drafts);
 

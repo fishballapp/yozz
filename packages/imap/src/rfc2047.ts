@@ -1,195 +1,138 @@
-import { concatByteArrays } from './bytes.ts';
+import { concatByteArrays, EQUALS, SPACE, UNDERSCORE } from './bytes.ts';
 
-type EncodedWordMatch = {
+/** One `=?charset?encoding?payload?=` of a header, at `header.slice(start, end)`. */
+type EncodedWord = {
   readonly start: number;
   readonly end: number;
   readonly raw: string;
   readonly charset: string;
-  readonly encoding: 'B' | 'Q';
-  readonly encodedText: string;
+  readonly isBase64: boolean;
+  readonly payload: string;
 };
 
-const ENCODED_WORD_REGEX = /=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g;
+const ENCODED_WORD = /=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g;
+const ONLY_WHITE_SPACE = /^[ \t\r\n]+$/;
+const MAX_CACHED_HEADERS = 512;
 
-const decodeQToBytes = (text: string): Uint8Array => {
-  const bytes: number[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '_') {
-      bytes.push(0x20);
-      i++;
-    } else if (
-      ch === '=' &&
-      i + 2 < text.length &&
-      /^[0-9a-fA-F]{2}$/.test(text.slice(i + 1, i + 3))
-    ) {
-      bytes.push(Number.parseInt(text.slice(i + 1, i + 3), 16));
-      i += 3;
-    } else {
-      bytes.push((text.charCodeAt(i) ?? 0) & 0xff);
-      i++;
+const decoders = new Map<string, TextDecoder | null>();
+const decodedHeaders = new Map<string, string>();
+const utf8 = new TextDecoder('utf-8');
+
+/** Indexed by character: the value of a hexadecimal digit, or -1. */
+const HEX_VALUES = new Int8Array(128).fill(-1);
+for (const [value, digit] of [...'0123456789abcdef'].entries()) {
+  HEX_VALUES[digit.charCodeAt(0)] = value;
+  HEX_VALUES[digit.toUpperCase().charCodeAt(0)] = value;
+}
+
+const hexValueAt = (text: string, index: number): number =>
+  HEX_VALUES[text.charCodeAt(index)] ?? -1;
+
+/** Null for a charset this runtime does not know. */
+const decoderFor = (charset: string): TextDecoder | null => {
+  if (charset === 'utf-8' || charset === 'utf8') return utf8;
+  const cached = decoders.get(charset);
+  if (cached !== undefined) return cached;
+  const decoder = (() => {
+    try {
+      return new TextDecoder(charset);
+    } catch {
+      return null;
     }
-  }
-  return new Uint8Array(bytes);
+  })();
+  decoders.set(charset, decoder);
+  return decoder;
 };
 
-const decodeBToBytes = (text: string): Uint8Array | null => {
+const decodeBase64 = (payload: string): Uint8Array | null => {
   try {
-    const binary = atob(text.trim());
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
+    return Uint8Array.fromBase64(payload.trim());
   } catch {
     return null;
   }
 };
 
-const decodeBytesWithCharset = (bytes: Uint8Array, charset: string): string | null => {
-  try {
-    const decoder = new TextDecoder(charset);
-    return decoder.decode(bytes);
-  } catch {
-    return null;
+/** RFC 2047 §4.2: quoted-printable, except that `_` is a space. A stray `=` stands for itself. */
+const decodeQ = (payload: string): Uint8Array => {
+  const bytes = new Uint8Array(payload.length);
+  let length = 0;
+  for (let i = 0; i < payload.length; i++) {
+    const char = payload.charCodeAt(i);
+    if (char === EQUALS) {
+      const high = hexValueAt(payload, i + 1);
+      const low = hexValueAt(payload, i + 2);
+      if (high !== -1 && low !== -1) {
+        bytes[length++] = (high << 4) | low;
+        i += 2;
+        continue;
+      }
+    }
+    bytes[length++] = char === UNDERSCORE ? SPACE : char;
   }
+  return bytes.subarray(0, length);
+};
+
+const findEncodedWords = (header: string): readonly EncodedWord[] => {
+  const words: EncodedWord[] = [];
+  for (const match of header.matchAll(ENCODED_WORD)) {
+    const [raw, charset = '', encoding = '', payload = ''] = match;
+    words.push({
+      start: match.index,
+      end: match.index + raw.length,
+      raw,
+      charset: charset.toLowerCase(),
+      isBase64: encoding.toUpperCase() === 'B',
+      payload,
+    });
+  }
+  return words;
+};
+
+/**
+ * Decodes adjacent words of one charset together, as a character's bytes may be split between two
+ * of them. All of them stay as sent when any one cannot be decoded.
+ */
+const decodeRun = (run: readonly EncodedWord[]): string => {
+  const [first] = run;
+  if (first === undefined) return '';
+  const asSent = () => run.map(({ raw }) => raw).join('');
+  const payloads: Uint8Array[] = [];
+  for (const { isBase64, payload } of run) {
+    const bytes = isBase64 ? decodeBase64(payload) : decodeQ(payload);
+    if (bytes === null) return asSent();
+    payloads.push(bytes);
+  }
+  return decoderFor(first.charset)?.decode(concatByteArrays(payloads)) ?? asSent();
+};
+
+const decodeEncodedWords = (header: string, words: readonly EncodedWord[]): string => {
+  let decoded = '';
+  let run: EncodedWord[] = [];
+  let position = 0;
+  for (const word of words) {
+    const gap = header.slice(position, word.start);
+    // RFC 2047 §6.2: white space between two encoded words is not part of the text.
+    const isAdjacent = run.length > 0 && ONLY_WHITE_SPACE.test(gap);
+    if (!isAdjacent || run[0]?.charset !== word.charset) {
+      decoded += decodeRun(run);
+      if (!isAdjacent) decoded += gap;
+      run = [];
+    }
+    run.push(word);
+    position = word.end;
+  }
+  return decoded + decodeRun(run) + header.slice(position);
 };
 
 export const decodeRfc2047 = (header: string): string => {
-  const matches: EncodedWordMatch[] = [];
-  let match: RegExpExecArray | null = null;
-  ENCODED_WORD_REGEX.lastIndex = 0;
+  if (!header.includes('=?')) return header;
+  const cached = decodedHeaders.get(header);
+  if (cached !== undefined) return cached;
 
-  while (true) {
-    match = ENCODED_WORD_REGEX.exec(header);
-    if (match === null) break;
-
-    const raw = match[0];
-    const charset = match[1] ?? '';
-    const encodingLetter = (match[2] ?? '').toUpperCase();
-    const encodedText = match[3] ?? '';
-    const start = match.index;
-    const end = start + raw.length;
-
-    if (encodingLetter === 'B' || encodingLetter === 'Q') {
-      matches.push({
-        start,
-        end,
-        raw,
-        charset,
-        encoding: encodingLetter,
-        encodedText,
-      });
-    }
-  }
-
-  if (matches.length === 0) return header;
-
-  let result = '';
-  let cursor = 0;
-  let i = 0;
-
-  while (i < matches.length) {
-    const current = matches[i];
-    if (current === undefined) break;
-
-    if (current.start > cursor) {
-      result += header.slice(cursor, current.start);
-    }
-
-    const adjacentWords: EncodedWordMatch[] = [current];
-    let nextIndex = i + 1;
-
-    while (nextIndex < matches.length) {
-      const prev = adjacentWords[adjacentWords.length - 1];
-      const next = matches[nextIndex];
-      if (prev === undefined || next === undefined) break;
-
-      const between = header.slice(prev.end, next.start);
-      // RFC 2047 §6.2: encoded-words separated only by linear white space are one text, so their
-      // bytes are joined before charset decoding.
-      if (/^[ \t\r\n]+$/.test(between)) {
-        adjacentWords.push(next);
-        nextIndex++;
-      } else {
-        break;
-      }
-    }
-
-    let j = 0;
-    while (j < adjacentWords.length) {
-      const firstInCharset = adjacentWords[j];
-      if (firstInCharset === undefined) break;
-
-      const sameCharsetWords: EncodedWordMatch[] = [firstInCharset];
-      let k = j + 1;
-      while (k < adjacentWords.length) {
-        const candidate = adjacentWords[k];
-        if (
-          candidate !== undefined &&
-          candidate.charset.toLowerCase() === firstInCharset.charset.toLowerCase()
-        ) {
-          sameCharsetWords.push(candidate);
-          k++;
-        } else {
-          break;
-        }
-      }
-
-      let isCharsetSupported = true;
-      try {
-        new TextDecoder(firstInCharset.charset);
-      } catch {
-        isCharsetSupported = false;
-      }
-
-      if (!isCharsetSupported) {
-        for (const w of sameCharsetWords) {
-          result += w.raw;
-        }
-      } else {
-        const byteChunks: Uint8Array[] = [];
-        let hasDecodeError = false;
-
-        for (const w of sameCharsetWords) {
-          const chunk =
-            w.encoding === 'B' ? decodeBToBytes(w.encodedText) : decodeQToBytes(w.encodedText);
-          if (chunk === null) {
-            hasDecodeError = true;
-            break;
-          }
-          byteChunks.push(chunk);
-        }
-
-        if (hasDecodeError) {
-          for (const w of sameCharsetWords) {
-            result += w.raw;
-          }
-        } else {
-          const mergedBytes = concatByteArrays(byteChunks);
-          const decodedText = decodeBytesWithCharset(mergedBytes, firstInCharset.charset);
-          if (decodedText !== null) {
-            result += decodedText;
-          } else {
-            for (const w of sameCharsetWords) {
-              result += w.raw;
-            }
-          }
-        }
-      }
-
-      j = k;
-    }
-
-    const lastWord = adjacentWords[adjacentWords.length - 1];
-    cursor = lastWord !== undefined ? lastWord.end : current.end;
-    i = nextIndex;
-  }
-
-  if (cursor < header.length) {
-    result += header.slice(cursor);
-  }
-
-  return result;
+  const words = findEncodedWords(header);
+  if (words.length === 0) return header;
+  const decoded = decodeEncodedWords(header, words);
+  if (decodedHeaders.size >= MAX_CACHED_HEADERS) decodedHeaders.clear();
+  decodedHeaders.set(header, decoded);
+  return decoded;
 };

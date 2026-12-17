@@ -18,6 +18,13 @@ import { createServer } from 'vite';
 import { runAttachmentChecks } from './attachment-security.ts';
 
 type HtmlModule = typeof import('@yozz.app/mail/threads/html');
+type HtmlTextModule = typeof import('@yozz.app/mail/threads/html-text');
+type BodiesModule = typeof import('@yozz.app/mail/threads/bodies');
+type HarnessGlobals = typeof globalThis & {
+  htmlSecurity?: HtmlModule;
+  htmlText?: HtmlTextModule;
+  mailBodies?: BodiesModule;
+};
 type MountResult = {
   readonly hasRemoteImages: boolean;
   readonly measuredHeight: number;
@@ -161,11 +168,200 @@ const runEngine = async (
 
     const page = await context.newPage();
     await page.goto(`${origin}/harness/html-security.html`);
-    await page.waitForFunction(
-      () =>
-        (globalThis as typeof globalThis & { htmlSecurity?: HtmlModule }).htmlSecurity !==
-        undefined,
+    await page.waitForFunction(() => {
+      const globals = globalThis as HarnessGlobals;
+      return (
+        globals.htmlSecurity !== undefined &&
+        globals.htmlText !== undefined &&
+        globals.mailBodies !== undefined
+      );
+    });
+
+    // Real-browser DOMParser HTML-to-text gate: DOM clobbering, `<template>`/deep-nesting bombs,
+    // zero network fetches / script execution, and core parser parity across all three engines.
+    let attackerScriptRan = false;
+    await page.exposeFunction('recordAttackerMessage', () => {
+      attackerScriptRan = true;
+    });
+    await page.evaluate(() => {
+      addEventListener('message', event => {
+        if (
+          event.data?.type === 'attacker-script-ran' ||
+          event.data?.type === 'csp-bypass' ||
+          event.data === 'svg'
+        ) {
+          const bridge = globalThis as typeof globalThis & {
+            recordAttackerMessage: () => Promise<void>;
+          };
+          void bridge.recordAttackerMessage();
+        }
+      });
+    });
+
+    const domParserReport = await page.evaluate(async () => {
+      const { htmlSecurity, htmlText, mailBodies } = globalThis as HarnessGlobals;
+      if (!htmlSecurity || !htmlText || !mailBodies) {
+        throw new Error('Harness mail modules did not load');
+      }
+
+      const clobberCases: ReadonlyArray<readonly [string, string, string]> = [
+        ['form input name=tagName', '<form><input name="tagName">Alpha beta</form>', 'Alpha beta'],
+        [
+          'form input name=nodeType',
+          '<form><input name="nodeType">Alpha beta</form>',
+          'Alpha beta',
+        ],
+        [
+          'form input name=childNodes',
+          '<form><input name="childNodes">Alpha beta</form>',
+          'Alpha beta',
+        ],
+        [
+          'external form-associated input',
+          '<input form="f" name="childNodes"><form id="f">Alpha beta</form>',
+          'Alpha beta',
+        ],
+        ['img name=body', '<img name="body"><p>Alpha beta</p>', 'Alpha beta'],
+        ['form name=body', '<form name="body">Alpha</form><p>beta</p>', 'Alpha\n\nbeta'],
+        ['iframe name=body', '<iframe name="body"></iframe><p>Alpha beta</p>', 'Alpha beta'],
+        ['embed name=body', '<embed name="body"><p>Alpha beta</p>', 'Alpha beta'],
+        ['object id=body', '<object id="body"></object><p>Alpha beta</p>', 'Alpha beta'],
+      ];
+      const failures: string[] = [];
+      for (const [name, markup, expected] of clobberCases) {
+        const actual = htmlText.htmlToText(markup).trim();
+        if (actual !== expected) {
+          failures.push(
+            `clobber ${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+          );
+        }
+        if (!htmlText.htmlHasWordsTextLacks('Unrelated', markup)) {
+          failures.push(`clobber ${name}: htmlHasWordsTextLacks returned false`);
+        }
+      }
+
+      // End-to-end MIME parseBody on DOM-clobbered form + `<img name="body">` frame render.
+      const clobberRaw = [
+        'Content-Type: multipart/alternative; boundary="b"',
+        '',
+        '--b',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'See you Friday.',
+        '--b',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        '<img name="body"><form><input name="tagName"><input name="childNodes"><p>See you Friday.</p><p>The meeting is cancelled.</p></form>',
+        '--b--',
+        '',
+      ].join('\r\n');
+      const clobberParsed = await mailBodies.parseBody(
+        new TextEncoder().encode(clobberRaw),
+        async () => [],
+      );
+      if (!clobberParsed.body.htmlSaysMore) {
+        failures.push('parseBody clobbered form: htmlSaysMore was false');
+      }
+      const clobberFrame = htmlSecurity.buildMailFrame('<img name="body"><p>Visible text</p>', {
+        allowRemoteImages: false,
+        isReadOnly: false,
+      });
+      if (!clobberFrame.srcdoc.includes('Visible text')) {
+        failures.push('buildMailFrame clobbered body: Visible text was dropped');
+      }
+
+      // Pathological `<template>` and deep-nesting bombs must not crash the tab or stall.
+      const bombStart = performance.now();
+      for (const [name, bomb] of [
+        ['template x30k', '<template>'.repeat(30_000)],
+        ['div x32k', '<div>'.repeat(32_000)],
+        ['div+mismatched close x32k', '<div></p>'.repeat(32_000)],
+      ] as const) {
+        if (htmlText.htmlToText(bomb) !== '') failures.push(`bomb ${name}: non-empty text`);
+        if (!htmlText.htmlHasWordsTextLacks('Plain', bomb)) {
+          failures.push(`bomb ${name}: htmlHasWordsTextLacks returned false`);
+        }
+      }
+      const bombFrame = htmlSecurity.buildMailFrame('<template>'.repeat(30_000), {
+        allowRemoteImages: false,
+        isReadOnly: false,
+      });
+      if (!bombFrame.srcdoc.includes('<!doctype html>')) {
+        failures.push('buildMailFrame template bomb did not return safe srcdoc');
+      }
+      const bombRaw = [
+        'Content-Type: multipart/alternative; boundary="b"',
+        '',
+        '--b',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Plain summary.',
+        '--b',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        `${'<template>'.repeat(30_000)}<p>Hidden</p>`,
+        '--b--',
+        '',
+      ].join('\r\n');
+      const bombParsed = await mailBodies.parseBody(
+        new TextEncoder().encode(bombRaw),
+        async () => [],
+      );
+      if (bombParsed.body.html !== undefined || !bombParsed.body.htmlSaysMore) {
+        failures.push('parseBody template bomb did not fail closed');
+      }
+      const bombElapsedMs = performance.now() - bombStart;
+
+      // Core real-browser parity checks (including Unicode lookalike tags).
+      const parityCases: ReadonlyArray<readonly [string, string, string]> = [
+        [
+          'data-href',
+          '<a data-href="https://bank.example/" href="https://evil.example/">Sign in</a>',
+          'Sign in (https://evil.example/)',
+        ],
+        ['stray quote', '<td width="10""><p>Code 123456</p>', 'Code 123456'],
+        [
+          'SVG style+title+CDATA',
+          '<p><svg><style>.a{fill:red}</style><title>Logo</title><text>Hello <![CDATA[World]]></text></svg></p>',
+          'Hello World',
+        ],
+        ['frameset noframes', '<frameset><noframes>Fallback</noframes></frameset>', 'Fallback'],
+        ['Windows-1252 entities', 'It&#146;s &#128;5 &copy 2026', 'It’s €5 © 2026'],
+        ['ASCII-only case folding', '<tıtle>Kept</tıtle>a<dıv>b</dıv>c', 'Keptabc'],
+      ];
+      for (const [name, markup, expected] of parityCases) {
+        const actual = htmlText.htmlToText(markup).trim();
+        if (actual !== expected) {
+          failures.push(
+            `parity ${name}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+          );
+        }
+      }
+
+      // Resource-fetching probe: parsing untrusted resource tags via DOMParser must not fetch or run scripts.
+      htmlText.htmlToText(`
+        <script>parent.postMessage({type:'attacker-script-ran'},'*')</script>
+        <img src="https://tracker.invalid/domparser-img.gif" onerror="parent.postMessage({type:'attacker-script-ran'},'*')">
+        <link rel="stylesheet" href="https://tracker.invalid/domparser.css">
+        <iframe src="https://tracker.invalid/domparser-frame.html"></iframe>
+        <video poster="https://tracker.invalid/domparser-poster.jpg"></video>
+        <meta http-equiv="refresh" content="0;url=https://tracker.invalid/domparser-refresh">
+        <p>Safe text</p>
+      `);
+      return { failures, bombElapsedMs };
+    });
+    assert(
+      domParserReport.failures.length === 0,
+      `${label}: DOMParser html-text gate failed:\n${domParserReport.failures.join('\n')}`,
     );
+    assert(
+      domParserReport.bombElapsedMs < 1_000,
+      `${label}: pathological HTML guard took ${domParserReport.bombElapsedMs.toFixed(1)} ms`,
+    );
+    await page.waitForTimeout(NETWORK_SETTLE_MS);
+    assert(remoteRequests.length === 0, `${label}: DOMParser htmlToText made a network request`);
+    assert(!attackerScriptRan, `${label}: DOMParser htmlToText executed a script`);
+
     const hostile = `
       <script>parent.postMessage({type:'attacker-script-ran'},'*')</script>
       <img src="https://tracker.invalid/image.gif" onerror="parent.postMessage('x','*')">
@@ -191,25 +387,6 @@ const runEngine = async (
       <div class="kept" id="kept">kept</div>
       <div style="height:400px">height probe</div>
     `;
-
-    let attackerScriptRan = false;
-    await page.exposeFunction('recordAttackerMessage', () => {
-      attackerScriptRan = true;
-    });
-    await page.evaluate(() => {
-      addEventListener('message', event => {
-        if (
-          event.data?.type === 'attacker-script-ran' ||
-          event.data?.type === 'csp-bypass' ||
-          event.data === 'svg'
-        ) {
-          const bridge = globalThis as typeof globalThis & {
-            recordAttackerMessage: () => Promise<void>;
-          };
-          void bridge.recordAttackerMessage();
-        }
-      });
-    });
 
     const denied = await mount(page, hostile, false);
     assert(denied.hasRemoteImages, `${label}: remote image was not detected`);
@@ -321,7 +498,9 @@ const runEngine = async (
     await page.waitForTimeout(NETWORK_SETTLE_MS);
     assert(scriptRequests === 0, `${label}: child CSP fetched a script without a nonce`);
     assert(!attackerScriptRan, `${label}: child CSP executed a script without a nonce`);
-    console.log(`✓ ${label}: sanitizer · CSP · sandbox · height · links · remote privacy`);
+    console.log(
+      `✓ ${label}: DOMParser clobber/bombs/parity · sanitizer · CSP · sandbox · height · links · remote privacy`,
+    );
     await context.close();
   } finally {
     await browser.close();

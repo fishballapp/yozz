@@ -1,20 +1,6 @@
 import type { DetectedType, Preview } from '@yozz.app/mail/threads/attachment-content';
 import type { Attachment } from '@yozz.app/mail/threads/thread';
 
-/** Short, unpadded, never more than one decimal. */
-export const formatBytes = (bytes: number) => {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB'];
-  // The exponent is chosen before rounding, so 1_048_575 would print "1024 KB"; carry into the next unit.
-  const raw = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length);
-  const rounded = bytes / 1024 ** raw;
-  const carries = Math.round(rounded) >= 1024 && raw < units.length;
-  const exponent = carries ? raw + 1 : raw;
-  const value = bytes / 1024 ** exponent;
-  const unit = units[exponent - 1] ?? 'GB';
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${unit}`;
-};
-
 export const ATTACHMENT_LABEL: Record<Attachment['kind'], string> = {
   pdf: 'PDF',
   image: 'IMG',
@@ -23,7 +9,6 @@ export const ATTACHMENT_LABEL: Record<Attachment['kind'], string> = {
   other: 'FILE',
 };
 
-/** What the bytes are, named as the chip names a kind. */
 const DETECTED_LABEL: Record<DetectedType, string> = {
   'image/png': 'IMG',
   'image/jpeg': 'IMG',
@@ -39,17 +24,11 @@ const DETECTED_LABEL: Record<DetectedType, string> = {
   'image/svg+xml': 'SVG',
 };
 
-/**
- * The chip's tag. A text preview names what a click opens. Otherwise the bytes decide when they
- * identify a type, so a Windows executable labelled `application/pdf` reads `EXE` and a photo sent as
- * `application/octet-stream` reads `IMG`; failing both, the tag is the declared kind.
- */
 export const attachmentTag = (
   kind: Attachment['kind'],
-  detectedType: DetectedType | null,
+  detected: DetectedType | null,
   preview: Preview | null,
 ) => {
   if (preview?.kind === 'text') return 'TXT';
-  if (detectedType !== null) return DETECTED_LABEL[detectedType];
-  return ATTACHMENT_LABEL[kind];
+  return detected !== null ? DETECTED_LABEL[detected] : ATTACHMENT_LABEL[kind];
 };

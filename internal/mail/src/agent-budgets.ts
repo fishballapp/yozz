@@ -22,22 +22,18 @@ export const ATTACHMENT_NAME_CHARS = 200;
 /** `text` cut to `max`, saying how much went, never between the two halves of a surrogate pair. */
 export const clip = (text: string, max: number) => {
   if (text.length <= max) return text;
-  // The last unit kept is a high surrogate: its low half would go, so it goes too.
-  const last = text.charCodeAt(max - 1);
-  const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max;
+  const lastKept = text.charCodeAt(max - 1);
+  const isHighSurrogate = lastKept >= 0xd800 && lastKept <= 0xdbff;
+  const end = isHighSurrogate ? max - 1 : max;
   return `${text.slice(0, end)}…[truncated ${text.length - end} chars]`;
 };
 
 /** The largest prefix of `items` whose JSON fits `budget`, never fewer than one. */
 export const fitting = <T>(items: readonly T[], budget: number): readonly T[] => {
-  const sizes = items.map(item => JSON.stringify(item).length);
-  const count = (() => {
-    let total = 0;
-    for (const [index, size] of sizes.entries()) {
-      total += size;
-      if (total > budget) return Math.max(1, index);
-    }
-    return items.length;
-  })();
-  return items.slice(0, count);
+  let totalChars = 0;
+  for (const [index, item] of items.entries()) {
+    totalChars += JSON.stringify(item).length;
+    if (totalChars > budget) return items.slice(0, Math.max(1, index));
+  }
+  return items;
 };

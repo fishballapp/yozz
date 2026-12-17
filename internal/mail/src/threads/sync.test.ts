@@ -5,6 +5,7 @@ import { signMessage } from '../testing/dkim-signer.ts';
 import type { FetchedBody } from './bodies.ts';
 import type { FolderSync } from './cache.ts';
 import { cachedPreviews } from './hydrate.ts';
+import type { PrefetchBodiesOptions } from './prefetch-bodies.ts';
 import { threadsFromMailboxes } from './summaries.ts';
 import { FOLDERS, type Folder } from './thread.ts';
 
@@ -190,7 +191,7 @@ describe('syncMailbox', () => {
       }
       return { ok: true, value: { uidValidity: 1, uidNext: 1, exists: 0 } };
     });
-    const { state } = await syncMailbox(serial, fakeCache());
+    const { state } = await syncMailbox({ run: serial, cache: fakeCache() });
     expect(state.status).toBe('synced');
     expect(order).toEqual(['INBOX', 'open a message', 'Sent']);
   });
@@ -210,7 +211,7 @@ describe('syncMailbox', () => {
       },
     });
     const onFolder = vi.fn();
-    const res = await syncMailbox(run, cache, () => false, onFolder, 'inbox');
+    const res = await syncMailbox({ run, cache, isStale: () => false, onFolder, scope: 'inbox' });
     expect(res.scope).toBe('inbox');
     expect(res.state.status).toBe('synced');
     expect(Object.keys(res.byFolder)).toEqual(['inbox']);
@@ -235,13 +236,13 @@ describe('syncMailbox', () => {
         summaries: [summary(1), summary(2)],
       },
     });
-    const res = await syncMailbox(
+    const res = await syncMailbox({
       run,
       cache,
-      () => false,
-      () => {},
-      'inbox',
-    );
+      isStale: () => false,
+      onFolder: () => {},
+      scope: 'inbox',
+    });
     expect(res.scope).toBe('all');
     expect(select.mock.calls.map(([name]) => name)).toEqual(['INBOX', 'Archive']);
   });
@@ -258,13 +259,13 @@ describe('syncMailbox', () => {
         summaries: [summary(1)],
       },
     });
-    const res = await syncMailbox(
+    const res = await syncMailbox({
       run,
       cache,
-      () => false,
-      () => {},
-      'inbox',
-    );
+      isStale: () => false,
+      onFolder: () => {},
+      scope: 'inbox',
+    });
     expect(res.scope).toBe('all');
     expect(select.mock.calls.map(([name]) => name)).toEqual(['INBOX', 'Sent']);
   });
@@ -273,7 +274,7 @@ describe('syncMailbox', () => {
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 300, exists: 250 } });
     fetchSummariesBySeq.mockResolvedValue({ ok: true, value: [summary(150), summary(151)] });
     const cache = fakeCache();
-    const { state } = await syncMailbox(run, cache);
+    const { state } = await syncMailbox({ run, cache });
     // 250 messages exist, so the window is the newest 200 by sequence number.
     expect(fetchSummariesBySeq).toHaveBeenCalledWith('51:*');
     // A folder the server lacks has nothing older; only the inbox is larger than a window.
@@ -298,16 +299,16 @@ describe('syncMailbox', () => {
     // Inbox zero: every message so far moved away, the next one will be uid 50.
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 50, exists: 0 } });
     const cache = fakeCache();
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(cache.read('inbox').sync).toMatchObject({ lastUid: 49 });
 
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(fetchSummaries).not.toHaveBeenCalled();
 
     // Then mail arrives: the incremental sync asks from uid 50 on.
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 51, exists: 1 } });
     fetchSummaries.mockResolvedValue({ ok: true, value: [summary(50)] });
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(fetchSummaries).toHaveBeenCalledWith('50:*');
     expect(cache.read('inbox').sync).toMatchObject({ lastUid: 50 });
   });
@@ -316,7 +317,7 @@ describe('syncMailbox', () => {
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 4, exists: 3 } });
     fetchSummariesBySeq.mockResolvedValue({ ok: true, value: [summary(1)] });
     const small = fakeCache();
-    const { state } = await syncMailbox(run, small);
+    const { state } = await syncMailbox({ run, cache: small });
     expect(fetchSummariesBySeq).toHaveBeenCalledWith('1:*');
     expect(state).toMatchObject({
       status: 'synced',
@@ -327,7 +328,7 @@ describe('syncMailbox', () => {
     fetchSummariesBySeq.mockClear();
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 1, exists: 0 } });
     const empty = fakeCache();
-    const { state: emptyState } = await syncMailbox(run, empty);
+    const { state: emptyState } = await syncMailbox({ run, cache: empty });
     expect(fetchSummariesBySeq).not.toHaveBeenCalled();
     expect(emptyState).toMatchObject({
       status: 'synced',
@@ -345,7 +346,7 @@ describe('syncMailbox', () => {
         summaries: [summary(9), summary(10)],
       },
     });
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(fetchFlags).toHaveBeenCalledWith('9:10');
     expect(fetchSummaries).toHaveBeenCalledWith('11:*');
     const { summaries, sync } = cache.read('inbox');
@@ -366,7 +367,7 @@ describe('syncMailbox', () => {
         summaries: [summary(9), summary(10)],
       },
     });
-    const { state } = await syncMailbox(run, cache);
+    const { state } = await syncMailbox({ run, cache });
     expect(cache.read('inbox').summaries).toEqual([]);
     expect(cache.read('inbox').sync?.complete).toBe(true);
     expect(state).toMatchObject({ status: 'synced', complete: expect.arrayContaining(['inbox']) });
@@ -394,7 +395,7 @@ describe('syncMailbox', () => {
         ],
       });
     const cache = fakeCache();
-    const { byFolder, state } = await syncMailbox(run, cache);
+    const { byFolder, state } = await syncMailbox({ run, cache });
     // Grouping is the store's one global pass, run here over the one mailbox synced.
     const threads = threadsFromMailboxes({ 'me@x': byFolder });
     expect(select.mock.calls.map(([name]) => name)).toEqual(['INBOX', 'Sent']);
@@ -428,7 +429,7 @@ describe('syncMailbox', () => {
         summaries: [summary(40)],
       },
     });
-    const { state } = await syncMailbox(run, cache);
+    const { state } = await syncMailbox({ run, cache });
     expect(cache.read('inbox').summaries).toEqual([]);
     expect(state).toMatchObject({ status: 'failed', invalidated: true });
   });
@@ -437,7 +438,7 @@ describe('syncMailbox', () => {
     selectAnswers({ INBOX: { uidValidity: 5, uidNext: 300, exists: 250 } });
     fetchSummariesBySeq.mockResolvedValue({ ok: true, value: [summary(150)] });
     const cache = fakeCache();
-    const { state } = await syncMailbox(run, cache, () => true);
+    const { state } = await syncMailbox({ run, cache, isStale: () => true });
     expect(state.status).toBe('failed');
     expect(cache.read('inbox')).toEqual({ sync: null, summaries: [], bodies: new Map() });
   });
@@ -452,13 +453,13 @@ describe('Junk', () => {
     });
     fetchSummariesBySeq.mockResolvedValue({ ok: true, value: [summary(1)] });
     const cache = fakeCache();
-    const res = await syncMailbox(run, cache);
+    const res = await syncMailbox({ run, cache });
     expect(select.mock.calls.map(([name]) => name)).toEqual(['INBOX', 'Spam']);
     expect(cache.read('junk').sync).toMatchObject({ name: 'Spam', uidValidity: 7, lastUid: 1 });
     expect(res.byFolder.junk?.summaries.map(({ uid }) => uid)).toEqual([1]);
 
     list.mockResolvedValue({ ok: true, value: INBOX_ONLY });
-    expect((await syncMailbox(run, fakeCache())).byFolder.junk).toBeUndefined();
+    expect((await syncMailbox({ run, cache: fakeCache() })).byFolder.junk).toBeUndefined();
   });
 });
 
@@ -478,7 +479,7 @@ describe('catching up a stale device', () => {
       order.push(name);
       return { ok: true, value: { uidValidity: 1, uidNext: 1, exists: 0 } };
     });
-    await syncMailbox(run, fakeCache());
+    await syncMailbox({ run, cache: fakeCache() });
     expect(order).toEqual(['INBOX', 'LIST']);
   });
 
@@ -492,9 +493,11 @@ describe('catching up a stale device', () => {
       .mockResolvedValueOnce({ ok: true, value: [summary(2)] })
       .mockResolvedValueOnce({ ok: false, reason: { kind: 'closed' } });
     const landed: [Folder, number, number[]][] = [];
-    const { state } = await syncMailbox(run, fakeCache(), undefined, (folder, read) =>
-      landed.push([folder, read.uidValidity, uids(read.summaries)]),
-    );
+    const { state } = await syncMailbox({
+      run,
+      cache: fakeCache(),
+      onFolder: (folder, read) => landed.push([folder, read.uidValidity, uids(read.summaries)]),
+    });
     expect(state.status).toBe('failed');
     expect(landed).toEqual([['inbox', 5, [2]]]);
   });
@@ -516,10 +519,14 @@ describe('catching up a stale device', () => {
         summaries: [summary(10)],
       },
     });
-    await syncMailbox(run, cache, undefined, (_folder, read) => {
-      order.push(
-        `landed ${read.summaries.map(s => `${s.uid}${s.flags.length > 0 ? ' seen' : ''}`).join(', ')}`,
-      );
+    await syncMailbox({
+      run,
+      cache,
+      onFolder: (_folder, read) => {
+        order.push(
+          `landed ${read.summaries.map(s => `${s.uid}${s.flags.length > 0 ? ' seen' : ''}`).join(', ')}`,
+        );
+      },
     });
     expect(order).toEqual(['new mail', 'landed 10, 11', 'flags', 'landed 10 seen, 11']);
   });
@@ -536,7 +543,11 @@ describe('catching up a stale device', () => {
       },
     });
     const landed: ImapMessageSummary[][] = [];
-    await syncMailbox(run, cache, undefined, (_folder, read) => landed.push([...read.summaries]));
+    await syncMailbox({
+      run,
+      cache,
+      onFolder: (_folder, read) => landed.push([...read.summaries]),
+    });
     // Flags are refreshed up to the mark; the copy above it is new mail, read with the rest.
     expect(fetchFlags).toHaveBeenCalledWith('10:10');
     expect(landed.map(summaries => summaries.map(s => [s.uid, s.flags]))).toEqual([
@@ -561,7 +572,7 @@ describe('catching up a stale device', () => {
         summaries: [summary(1)],
       },
     });
-    const result = await syncMailbox(run, cache);
+    const result = await syncMailbox({ run, cache });
     expect(fetchFlags).not.toHaveBeenCalled();
     expect(fetchSummaries).toHaveBeenCalledWith('1:*');
     expect(uids(result.byFolder.inbox?.summaries ?? [])).toEqual([1]);
@@ -579,7 +590,7 @@ describe('catching up a stale device', () => {
       },
     });
     const onFolder = vi.fn();
-    await syncMailbox(run, cache, () => true, onFolder);
+    await syncMailbox({ run, cache, isStale: () => true, onFolder });
     expect(onFolder).not.toHaveBeenCalled();
   });
 
@@ -600,7 +611,7 @@ describe('catching up a stale device', () => {
         summaries: [summary(98), summary(99), summary(100)],
       },
     });
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(fetchSummaries).not.toHaveBeenCalled();
     expect(fetchSummariesBySeq).toHaveBeenCalledWith('31:*');
     expect(fetchFlags).toHaveBeenCalledWith('98:100');
@@ -627,9 +638,11 @@ describe('catching up a stale device', () => {
       },
     });
     const landed: number[][] = [];
-    const { state } = await syncMailbox(run, cache, undefined, (_folder, read) =>
-      landed.push(uids(read.summaries)),
-    );
+    const { state } = await syncMailbox({
+      run,
+      cache,
+      onFolder: (_folder, read) => landed.push(uids(read.summaries)),
+    });
     expect(fetchSummariesBySeq).toHaveBeenCalledWith('104:*');
     // Nothing cached is shown or refreshed: it is cut off from the window by mail nobody read.
     expect(fetchFlags).not.toHaveBeenCalled();
@@ -661,7 +674,7 @@ describe('catching up a stale device', () => {
         summaries: [summary(100)],
       },
     });
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
 
     // uid 201 is sequence 104; the window below it is 1..103, the old mail and the rest of the gap.
     ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 5 } });
@@ -713,7 +726,7 @@ describe('the one-time attachment-name upgrade', () => {
 
   it('fetches the names over the cached range and merges them, keeping the window and the bodies', async () => {
     const cache = oldCache();
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
 
     expect(fetchAttachmentNames).toHaveBeenCalledWith('10:12');
     const { summaries, sync, bodies } = cache.read('inbox');
@@ -733,9 +746,9 @@ describe('the one-time attachment-name upgrade', () => {
 
   it('happens once', async () => {
     const cache = oldCache();
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     fetchAttachmentNames.mockClear();
-    await syncMailbox(run, cache);
+    await syncMailbox({ run, cache });
     expect(fetchAttachmentNames).not.toHaveBeenCalled();
     expect(cache.read('inbox').summaries.find(({ uid }) => uid === 10)?.attachmentNames).toEqual([
       'a.pdf',
@@ -745,7 +758,7 @@ describe('the one-time attachment-name upgrade', () => {
   it('leaves the mark as it was when the server fails, so the next sync tries again', async () => {
     fetchAttachmentNames.mockResolvedValue({ ok: false, reason: { kind: 'closed' } });
     const cache = oldCache();
-    const { state } = await syncMailbox(run, cache);
+    const { state } = await syncMailbox({ run, cache });
     expect(state.status).toBe('failed');
     expect(cache.read('inbox').sync).toEqual(OLD_MARK);
     expect(cache.read('inbox').summaries.map(({ attachmentNames }) => attachmentNames)).toEqual([
@@ -885,7 +898,7 @@ describe('loadOlder', () => {
         ok: true,
         value: [7, 9, 60].map(uid => ({ uid, flags: [] })),
       });
-      await syncMailbox(run, cache);
+      await syncMailbox({ run, cache });
       // The flags pass starts at the page's own lowest uid, so nothing under it is left unchecked.
       expect(fetchFlags).toHaveBeenLastCalledWith('7:60');
       expect(
@@ -1032,14 +1045,14 @@ describe('prefetchBodies', () => {
       },
     });
     // uid 3 oversized, uid 2 already cached.
-    await prefetchBodies(
+    await prefetchBodies({
       run,
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      30,
-      noKeys,
-    );
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+    });
     expect(fetchRawMessages.mock.calls).toEqual([['1,4']]);
     expect(ensureSelected).toHaveBeenCalledWith('INBOX');
   });
@@ -1058,14 +1071,14 @@ describe('prefetchBodies', () => {
         ]),
       },
     });
-    await prefetchBodies(
+    await prefetchBodies({
       run,
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      2,
-      noKeys,
-    );
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 2,
+      lookupTxt: noKeys,
+    });
     expect(fetchRawMessages.mock.calls).toEqual([['1:2']]);
   });
 
@@ -1079,14 +1092,14 @@ describe('prefetchBodies', () => {
         summaries: [summary(1, [], half), summary(2, [], 100), summary(3, [], half), summary(4)],
       },
     });
-    await prefetchBodies(
+    await prefetchBodies({
       run,
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      30,
-      noKeys,
-    );
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+    });
     // Newest first: 4, 3 and 2 fit in one; 1 would take it past a mebibyte.
     expect(fetchRawMessages.mock.calls).toEqual([['2:4'], ['1']]);
   });
@@ -1110,19 +1123,19 @@ describe('prefetchBodies', () => {
       drafts: folder('Drafts'),
     });
     const order: string[] = [];
-    await prefetchBodies(
-      async task => {
+    await prefetchBodies({
+      run: async task => {
         order.push('queued');
         return task.run(fakeClient);
       },
       cache,
-      Object.fromEntries(
+      byFolder: Object.fromEntries(
         FOLDERS.map(name => [name, { uidValidity: 1, summaries: cache.read(name).summaries }]),
       ),
-      1024 * 1024,
-      30,
-      noKeys,
-    );
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+    });
     expect(ensureSelected.mock.calls.map(([name]) => name)).toEqual(['INBOX', 'Sent', 'Archive']);
     expect(order).toHaveLength(3);
   });
@@ -1136,18 +1149,18 @@ describe('prefetchBodies', () => {
         summaries: [summary(1), summary(2)],
       },
     });
-    await prefetchBodies(
-      async task => {
+    await prefetchBodies({
+      run: async task => {
         // Stored by an earlier prefetch's batch while this one sat in the queue.
         await cache.folder('inbox').putBody(2, { paragraphs: ['stored'] } as FetchedBody);
         return task.run(fakeClient);
       },
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      30,
-      noKeys,
-    );
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+    });
     expect(fetchRawMessages.mock.calls).toEqual([['1']]);
   });
 
@@ -1160,14 +1173,14 @@ describe('prefetchBodies', () => {
         summaries: [summary(1)],
       },
     });
-    await prefetchBodies(
+    await prefetchBodies({
       run,
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      30,
-      noKeys,
-    );
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+    });
     expect(fetchRawMessages).not.toHaveBeenCalled();
   });
 
@@ -1199,23 +1212,23 @@ describe('prefetchBodies', () => {
       });
     const prefetchOne = async (
       cache: ReturnType<typeof inbox>,
-      lookupTxt: Parameters<typeof prefetchBodies>[5],
+      lookupTxt: PrefetchBodiesOptions['lookupTxt'],
       isStale: () => boolean = () => false,
-      onBodies: Parameters<typeof prefetchBodies>[7] = () => {},
+      onBodies: PrefetchBodiesOptions['onBodies'] = () => {},
     ) => {
       ensureSelected.mockResolvedValue({ ok: true, value: { uidValidity: 1 } });
       const bytes = await signedRaw();
       fetchRawMessages.mockResolvedValue({ ok: true, value: [{ uid: 1, bytes }] });
-      await prefetchBodies(
+      await prefetchBodies({
         run,
         cache,
-        { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-        1024 * 1024,
-        30,
+        byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+        ceilingBytes: 1024 * 1024,
+        perFolder: 30,
         lookupTxt,
         isStale,
         onBodies,
-      );
+      });
     };
 
     it('writes nothing when the session ends while the check is pending', async () => {
@@ -1267,16 +1280,16 @@ describe('prefetchBodies', () => {
       },
     });
     const onBodies = vi.fn();
-    await prefetchBodies(
+    await prefetchBodies({
       run,
       cache,
-      { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
-      1024 * 1024,
-      30,
-      noKeys,
-      () => false,
+      byFolder: { inbox: { uidValidity: 1, summaries: cache.read('inbox').summaries } },
+      ceilingBytes: 1024 * 1024,
+      perFolder: 30,
+      lookupTxt: noKeys,
+      isStale: () => false,
       onBodies,
-    );
+    });
     expect(onBodies).toHaveBeenCalledTimes(1);
     expect(onBodies.mock.calls[0]?.[0].map(({ at }: { at: unknown }) => at)).toEqual([
       { folder: 'inbox', uidValidity: 1, uid: 1 },

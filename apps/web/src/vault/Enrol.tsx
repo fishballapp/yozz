@@ -1,339 +1,218 @@
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
-import { useEffect, useState } from 'react';
-import { keepCompose } from '../compose/intent';
-import { ReportProblemLink } from '../feedback/ReportProblemLink';
-import { Button, linkClass } from '../ui/Button';
+import { cn } from 'cn';
+import { type FormEvent, useEffect, useState } from 'react';
+import { Button } from '../ui/Button';
 import { FieldHint } from '../ui/Field';
-import { AuthColumn, authActionClass, authHeadingClass, authProseClass } from './AuthColumn';
+import * as A from './AuthColumn';
 import { vaultApi } from './api';
 import { isApiConfigured } from './api-base-url';
 import { getSession } from './auth-client';
 import { PasswordFields } from './PasswordFields';
 import { checkPasskeyPrfCapability, type PrfCapability } from './passkey-prf';
 import { SetupSteps } from './SetupSteps';
-import { PASSKEY_OFFER, type ScreenFailure, vaultFailureOf } from './screen-policy';
+import { PASSKEY_OFFER, vaultFailureOf } from './screen-policy';
 import { useVault } from './session';
-import {
-  AlreadyEnrolledError,
-  createPasskeyVault,
-  createPasswordVault,
-  MIN_PASSWORD_LENGTH,
-  resetVaultAccount,
-  type VaultAccount,
-} from './unlock';
+import * as unlock from './unlock';
 
-/** The site's guide to the two modes, for someone deciding; it opens beside setup, not over it. */
-const MODES_GUIDE_URL = 'https://yozz.app/blog/passkey-or-password';
+type Panel = 'passkey' | 'password' | 'reset';
+type Extra = 'login' | 'welcome' | undefined;
+type Acc = unlock.VaultAccount;
+type Step =
+  | { step: 'checking' }
+  | { step: 'reset'; account: Acc }
+  | { step: 'choose'; account: Acc; prf: PrfCapability };
 
-/** `account` is the sign-in this screen found; what it creates or resets is that account's. */
-type EnrolStep =
-  | { readonly step: 'checking' }
-  | {
-      readonly step: 'reset';
-      readonly account: VaultAccount;
-      readonly mode: 'password' | 'passkey';
-    }
-  | { readonly step: 'choose'; readonly account: VaultAccount; readonly prf: PrfCapability };
+const EXTRA: Partial<Record<VaultApiError['code'], Exclude<Extra, undefined>>> = {
+  CONFLICT: 'login',
+  UNAUTHORIZED: 'welcome',
+};
+const NOTE = 'text-2xs text-paper-faint';
+const MIN = unlock.MIN_PASSWORD_LENGTH;
+const checkPw = (pw: string, confirm: string) => {
+  if (pw.length < MIN) return `Use at least ${MIN} characters.`;
+  return pw === confirm ? null : 'The two passwords do not match.';
+};
+const COMPARE_LINK = (
+  <a
+    href="https://yozz.app/blog/passkey-or-password"
+    target="_blank"
+    rel="noreferrer"
+    className="text-paper-dim underline underline-offset-2 hover:text-paper"
+  >
+    How passkeys and passwords compare
+  </a>
+);
 
 export const Enrol = () => {
   const navigate = useNavigate();
   const { reset } = useSearch({ from: '/enrol' });
   const { setSession, lock } = useVault();
-
-  const [enrolStep, setEnrolStep] = useState<EnrolStep>({ step: 'checking' });
-  const [busyKind, setBusyKind] = useState<'passkey' | 'password' | 'reset' | null>(null);
-  const [error, setError] = useState<ScreenFailure | null>(null);
-  const [errorPanel, setErrorPanel] = useState<'passkey' | 'password' | 'reset' | null>(null);
-  const [errorExtra, setErrorExtra] = useState<'login' | 'welcome' | null>(null);
-
+  const [enrolStep, setEnrolStep] = useState<Step>({ step: 'checking' });
+  const { busyKind, isBusy, failure, setFailure, run } = A.usePanelAction<Panel, Extra>();
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  const isBusy = busyKind !== null;
-
   useEffect(() => {
-    // AuthColumn shows the not-configured notice in place of the form, but this probe is not in
-    // the form: without the guard it would still call getSession() against the production
-    // fallback URL.
     if (!isApiConfigured()) return;
-    let isCancelled = false;
-    void (async () => {
+    let off = false;
+    const go = (to: '/welcome' | '/login') =>
+      void navigate({ to, search: A.keepSearch, replace: true });
+    const load = async () => {
       try {
-        const session = await getSession();
-        if (isCancelled) return;
-        if (!session?.data?.user) {
-          void navigate({ to: '/welcome', search: previous => previous, replace: true });
-          return;
+        const user = (await getSession())?.data?.user;
+        if (off) return;
+        if (!user) return go('/welcome');
+        const account = { userId: user.id, email: user.email };
+        const { mode } = await vaultApi.forAccount(account.userId).getUnlockStatus();
+        if (off) return;
+        if (mode !== null) {
+          return reset === true ? setEnrolStep({ step: 'reset', account }) : go('/login');
         }
-        const account = { userId: session.data.user.id, email: session.data.user.email };
-
-        const status = await vaultApi.forAccount(account.userId).getUnlockStatus();
-        if (isCancelled) return;
-        if (status.mode !== null && reset !== true) {
-          void navigate({ to: '/login', search: previous => previous, replace: true });
-          return;
-        }
-        if (status.mode !== null && reset === true) {
-          setEnrolStep({ step: 'reset', account, mode: status.mode });
-          return;
-        }
-
         const prf = await checkPasskeyPrfCapability();
-        if (isCancelled) return;
-        setEnrolStep({ step: 'choose', account, prf });
+        if (!off) setEnrolStep({ step: 'choose', account, prf });
       } catch (err) {
-        if (isCancelled) return;
-        setError(vaultFailureOf(err));
-        setErrorPanel('reset');
+        if (!off) setFailure({ panel: 'reset', error: vaultFailureOf(err) });
       }
-    })();
-    return () => {
-      isCancelled = true;
     };
-  }, [navigate, reset]);
+    void load();
+    return () => {
+      off = true;
+    };
+  }, [navigate, reset, setFailure]);
 
-  const handleEnrolError = (err: unknown, panel: 'passkey' | 'password') => {
-    // Another tab or device finished setting up first, so there is a vault to log in to.
-    if (err instanceof AlreadyEnrolledError) {
-      void navigate({ to: '/login', search: previous => previous });
-      return;
+  const onEnrolErr = (err: unknown): Extra | false => {
+    if (err instanceof unlock.AlreadyEnrolledError) {
+      void navigate({ to: '/login', search: A.keepSearch });
+      return false;
     }
-    setError(vaultFailureOf(err));
-    setErrorPanel(panel);
-    if (err instanceof VaultApiError && err.code === 'CONFLICT') {
-      setErrorExtra('login');
-      return;
-    }
-    if (err instanceof VaultApiError && err.code === 'UNAUTHORIZED') {
-      setErrorExtra('welcome');
-      return;
-    }
-    setErrorExtra(null);
+    return err instanceof VaultApiError ? EXTRA[err.code] : undefined;
   };
+  const enrolWith = (
+    panel: 'passkey' | 'password',
+    create: () => ReturnType<typeof unlock.createPasskeyVault>,
+  ) =>
+    run(
+      panel,
+      async () => {
+        setSession(await create());
+        void navigate({
+          to: '/settings/new',
+          search: ({ reset: _reset, ...previous }) => previous,
+          replace: true,
+        });
+      },
+      onEnrolErr,
+    );
 
-  const renderError = (panel: 'passkey' | 'password' | 'reset') =>
-    error === null || errorPanel !== panel ? null : (
+  const act = { className: A.authActionClass, disabled: isBusy };
+  const renderError = (panel: Panel) =>
+    failure?.panel !== panel ? null : (
       <div className="mt-3 space-y-2">
-        <p role="alert" className="text-base text-danger">
-          {error.message}
-          {error.isReportable && <ReportProblemLink isPrefixed />}
-        </p>
-        {errorExtra === 'login' && (
-          <Link to="/login" search={previous => previous} className={linkClass}>
-            Log in instead
-          </Link>
-        )}
-        {errorExtra === 'welcome' && (
-          <Link to="/welcome" search={previous => previous} className={linkClass}>
-            Request a new link
-          </Link>
-        )}
+        <A.AuthError failure={failure.error} />
+        {failure.extra === 'login' && <A.AuthLink to="/login">Log in instead</A.AuthLink>}
+        {failure.extra === 'welcome' && <A.AuthLink to="/welcome">Request a new link</A.AuthLink>}
       </div>
     );
 
   if (enrolStep.step === 'checking') {
     return (
-      <AuthColumn title="Setting up your login" description="Checking your link…">
-        {error !== null && (
-          <p role="alert" className="text-base text-danger">
-            {error.message}
-            {error.isReportable && <ReportProblemLink isPrefixed />}
-          </p>
-        )}
-      </AuthColumn>
+      <A.AuthColumn title="Setting up your login" description="Checking your link…">
+        <A.AuthError failure={failure?.error ?? null} />
+      </A.AuthColumn>
     );
   }
 
   if (enrolStep.step === 'reset') {
+    const onReset = () =>
+      run('reset', async () => {
+        await unlock.resetVaultAccount(enrolStep.account.userId);
+        await lock();
+        const prf = await checkPasskeyPrfCapability();
+        setEnrolStep({ step: 'choose', account: enrolStep.account, prf });
+      });
     return (
-      <AuthColumn
+      <A.AuthColumn
         title="Start again"
         description="The recovery link got you into your account, but it can't unlock your saved addresses. Starting again deletes everything YOZZ stores for you, so you add each address back. Revoke each old password at its provider and make a new one."
-        footer={
-          <Link to="/login" search={previous => previous} className={linkClass}>
-            Cancel and log in
-          </Link>
-        }
+        footer={<A.AuthLink to="/login">Cancel and log in</A.AuthLink>}
       >
-        <Button
-          variant="danger"
-          className={authActionClass}
-          disabled={isBusy}
-          onClick={() => {
-            void (async () => {
-              setBusyKind('reset');
-              setError(null);
-              setErrorExtra(null);
-              try {
-                await resetVaultAccount(enrolStep.account.userId);
-                await lock();
-                const prf = await checkPasskeyPrfCapability();
-                setEnrolStep({ step: 'choose', account: enrolStep.account, prf });
-              } catch (err) {
-                setError(vaultFailureOf(err));
-                setErrorPanel('reset');
-              } finally {
-                setBusyKind(null);
-              }
-            })();
-          }}
-        >
+        <Button {...act} variant="danger" onClick={onReset}>
           {busyKind === 'reset' ? 'Starting again…' : 'Start again'}
         </Button>
         {renderError('reset')}
-      </AuthColumn>
+      </A.AuthColumn>
     );
   }
 
   const { account, prf } = enrolStep;
-  const canOfferPasskey = PASSKEY_OFFER[prf].canOffer;
-
-  const passwordForm = (
-    <form
-      className="space-y-4"
-      onSubmit={async event => {
-        event.preventDefault();
-        setError(null);
-        setErrorExtra(null);
-        if (password.length < MIN_PASSWORD_LENGTH) {
-          setError({
-            message: `Use at least ${MIN_PASSWORD_LENGTH} characters.`,
-            isReportable: false,
-          });
-          setErrorPanel('password');
-          return;
-        }
-        if (password !== confirmPassword) {
-          setError({ message: 'The two passwords do not match.', isReportable: false });
-          setErrorPanel('password');
-          return;
-        }
-        setBusyKind('password');
-        try {
-          const session = await createPasswordVault({ account, password });
-          setSession(session);
-          void navigate({
-            to: '/settings/new',
-            search: keepCompose,
-            replace: true,
-          });
-        } catch (err) {
-          handleEnrolError(err, 'password');
-        } finally {
-          setBusyKind(null);
-        }
-      }}
-    >
-      {canOfferPasskey && <h2 className={authHeadingClass}>Password</h2>}
-      <p className={authProseClass}>Works in any browser.</p>
-      {/* Not focused on arrival: on a phone the keyboard would cover the passkey choice above. */}
-      <PasswordFields
-        idPrefix="enrol"
-        password={password}
-        confirmPassword={confirmPassword}
-        onPassword={setPassword}
-        onConfirmPassword={setConfirmPassword}
-        isDisabled={isBusy}
-        autoFocus={false}
-      />
-      <FieldHint tone="caution">
-        We can't reset it. If you forget it, you start again and add your addresses back.
-      </FieldHint>
-      <Button
-        type="submit"
-        variant={canOfferPasskey ? 'secondary' : 'primary'}
-        className={authActionClass}
-        disabled={isBusy}
-      >
-        {busyKind === 'password' ? 'Creating…' : 'Create password'}
-      </Button>
-      {busyKind === 'password' && (
-        <p className="text-2xs text-paper-faint">This takes a few seconds.</p>
-      )}
-      {renderError('password')}
-    </form>
-  );
-
-  const modesGuideLink = (
-    <a
-      href={MODES_GUIDE_URL}
-      target="_blank"
-      rel="noreferrer"
-      className="text-paper-dim underline underline-offset-2 hover:text-paper"
-    >
-      How passkeys and passwords compare
-    </a>
+  const { canOffer, note } = PASSKEY_OFFER[prf];
+  const onPasskey = () => enrolWith('passkey', () => unlock.createPasskeyVault({ account }));
+  const onPwSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const msg = checkPw(password, confirmPassword);
+    if (msg !== null) {
+      return setFailure({ panel: 'password', error: { message: msg, isReportable: false } });
+    }
+    void enrolWith('password', () => unlock.createPasswordVault({ account, password }));
+  };
+  const pwVariant = canOffer ? 'secondary' : 'primary';
+  const desc = (
+    <>
+      {canOffer
+        ? 'Pick a passkey or a password to unlock your saved addresses. You can switch later in Settings. '
+        : 'You can switch to a passkey later in Settings on a supported browser. '}
+      {COMPARE_LINK}.
+    </>
   );
 
   return (
-    <AuthColumn
-      title={canOfferPasskey ? 'Choose how you log in' : 'Set a password'}
-      description={
-        canOfferPasskey ? (
-          <>
-            Pick a passkey or a password to unlock your saved addresses. You can switch later in
-            Settings. {modesGuideLink}.
-          </>
-        ) : (
-          <>
-            You can switch to a passkey later in Settings on a supported browser. {modesGuideLink}.
-          </>
-        )
-      }
+    <A.AuthColumn
+      title={canOffer ? 'Choose how you log in' : 'Set a password'}
+      description={desc}
       progress={<SetupSteps current={2} />}
-      footer={
-        <Link to="/login" search={previous => previous} className={linkClass}>
-          Log in instead
-        </Link>
-      }
+      footer={<A.AuthLink to="/login">Log in instead</A.AuthLink>}
     >
-      {canOfferPasskey ? (
-        <>
-          <div className="space-y-4">
-            <h2 className={authHeadingClass}>Passkey (more secure)</h2>
-            <p className={authProseClass}>
-              Your browser asks twice: once to create it, once to unlock YOZZ. Needs a browser and
-              authenticator with passkey encryption.
-            </p>
-            {PASSKEY_OFFER[prf].note !== null && (
-              <p className="text-2xs text-paper-faint">{PASSKEY_OFFER[prf].note}</p>
-            )}
-            <Button
-              variant="secondary"
-              className={authActionClass}
-              disabled={isBusy}
-              onClick={async () => {
-                setBusyKind('passkey');
-                setError(null);
-                setErrorExtra(null);
-                try {
-                  const session = await createPasskeyVault({ account });
-                  setSession(session);
-                  void navigate({
-                    to: '/settings/new',
-                    search: keepCompose,
-                    replace: true,
-                  });
-                } catch (err) {
-                  handleEnrolError(err, 'passkey');
-                } finally {
-                  setBusyKind(null);
-                }
-              }}
-            >
-              {busyKind === 'passkey' ? 'Waiting for your authenticator…' : 'Create passkey'}
-            </Button>
-            {renderError('passkey')}
-          </div>
-          <div className="mt-6 border-t border-rule-soft pt-6">{passwordForm}</div>
-        </>
+      {canOffer ? (
+        <div className="space-y-4">
+          <h2 className={A.authHeadingClass}>Passkey (more secure)</h2>
+          <p className={A.authProseClass}>
+            Your browser asks twice: once to create it, once to unlock YOZZ. Needs a browser and
+            authenticator with passkey encryption.
+          </p>
+          {note !== null && <p className={NOTE}>{note}</p>}
+          <Button {...act} variant="secondary" onClick={onPasskey}>
+            {busyKind === 'passkey' ? 'Waiting for your authenticator…' : 'Create passkey'}
+          </Button>
+          {renderError('passkey')}
+        </div>
       ) : (
-        <>
-          <p className="mb-5 text-2xs text-paper-faint">{PASSKEY_OFFER.unsupported.note}</p>
-          {passwordForm}
-        </>
+        <p className={cn('mb-5', NOTE)}>{note}</p>
       )}
-    </AuthColumn>
+      <form
+        className={cn('space-y-4', canOffer && 'mt-6 border-t border-rule-soft pt-6')}
+        onSubmit={onPwSubmit}
+      >
+        {canOffer && <h2 className={A.authHeadingClass}>Password</h2>}
+        <p className={A.authProseClass}>Works in any browser.</p>
+        <PasswordFields
+          idPrefix="enrol"
+          password={password}
+          confirmPassword={confirmPassword}
+          onPassword={setPassword}
+          onConfirmPassword={setConfirmPassword}
+          isDisabled={isBusy}
+          autoFocus={false}
+        />
+        <FieldHint tone="caution">
+          We can't reset it. If you forget it, you start again and add your addresses back.
+        </FieldHint>
+        <Button {...act} type="submit" variant={pwVariant}>
+          {busyKind === 'password' ? 'Creating…' : 'Create password'}
+        </Button>
+        {busyKind === 'password' && <p className={NOTE}>This takes a few seconds.</p>}
+        {renderError('password')}
+      </form>
+    </A.AuthColumn>
   );
 };

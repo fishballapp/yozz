@@ -1,111 +1,91 @@
 import { resolveTxt } from 'node:dns/promises';
 import { type TLSSocket, connect as tlsConnect } from 'node:tls';
-import { createImapClient, type ImapClient, type ImapUntagged } from '@yozz.app/imap';
+import type { ImapClient, ImapUntagged } from '@yozz.app/imap';
 import type { AddressRecord } from '@yozz.app/mail/addresses/record';
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import type { TxtLookup } from '@yozz.app/mail/threads/dkim';
-import {
-  createSmtpClient,
-  DATA_END_TIMEOUT_MS,
-  type SmtpClient,
-  type SmtpFailure,
-} from '@yozz.app/smtp';
+import type { SmtpClient } from '@yozz.app/smtp';
 import * as Context from 'effect/Context';
 import * as Layer from 'effect/Layer';
 
-// How the CLI reaches a mail server: a TLS socket the IMAP and SMTP clients run over. The socket is
-// the edge tests replace, so the greeting and the sign-in below run under test as they do for real.
-// `@yozz.app/imap` and `@yozz.app/smtp` are promises, so this edge is too.
+/** Where an address's mail server is, and how it logs in. */
+type ServerAccount = AddressRecord['smtp'];
+type ConnectionResult<Connection> = Result<Connection, MailConnectionFailure>;
 
-type Host = AddressRecord['smtp'];
-
-/** The `ByteDuplex` both clients read and write. */
-export type ByteDuplex = {
-  readonly read: () => Promise<Uint8Array | null>;
-  readonly write: (bytes: Uint8Array) => Promise<void>;
-};
-
-export type MailSocket = {
-  readonly duplex: ByteDuplex;
-  /** How long it may go without a byte either way before it is dropped; 0 waits for ever. */
-  readonly setQuietLimit: (ms: number) => void;
-  /** Ends it now, whatever the server does: nothing of it holds the process open. */
-  readonly destroy: () => void;
-};
-
-/** Work that waits this long with nothing crossing the connection has stalled. */
+export type ByteDuplex = Readonly<{
+  /** The next bytes the server sent; null once it has closed. */
+  read: () => Promise<Uint8Array | null>;
+  write: (bytes: Uint8Array) => Promise<void>;
+}>;
+export type MailSocket = Readonly<{
+  duplex: ByteDuplex;
+  /** How long the server may say nothing before the connection is given up; 0 for no limit. */
+  setQuietLimit: (limitMs: number) => void;
+  destroy: () => void;
+}>;
+export type ImapConnection = Readonly<{
+  client: ImapClient;
+  setQuietLimit: (limitMs: number) => void;
+  close: () => Promise<void>;
+}>;
+export type SmtpConnection = Readonly<{ client: SmtpClient; close: () => Promise<void> }>;
 export const QUIET_LIMIT_MS = 60_000;
 
-/** The system resolver: `[]` for a name with no TXT record, `null` for any other failure. */
-const lookupTxtOnDns: TxtLookup = async name => {
+const errorCodeOf = (error: unknown): string =>
+  error instanceof Error && 'code' in error ? String(error.code) : '';
+
+/** The TXT records of a name: none when it has none, null when the lookup got no answer. */
+const lookupTxt: TxtLookup = async name => {
   try {
-    return (await resolveTxt(name)).map(strings => strings.join(''));
+    const records = await resolveTxt(name);
+    return records.map(chunks => chunks.join(''));
   } catch (error) {
-    const isAbsent =
-      error instanceof Error &&
-      'code' in error &&
-      ['ENOTFOUND', 'ENODATA'].includes(String(error.code));
-    return isAbsent ? [] : null;
+    return ['ENOTFOUND', 'ENODATA'].includes(errorCodeOf(error)) ? [] : null;
   }
 };
 
-export class MailServers extends Context.Service<
-  MailServers,
-  {
-    /** A TLS connection to `host`, its certificate validated; `signal` ends it, opening or open. */
-    readonly open: (
-      host: Host,
-      signal?: AbortSignal,
-    ) => Promise<Result<MailSocket, MailConnectionFailure>>;
-    /** The DKIM keys a sender check reads. */
-    readonly lookupTxt: TxtLookup;
-  }
->()('@yozz.app/cli/MailServers') {
-  /** `node:tls` with Node's own certificate validation: no relay, no YOZZ TLS stack on this path. */
-  static readonly layerTls = Layer.succeed(
-    MailServers,
-    MailServers.of({ open: openTls, lookupTxt: lookupTxtOnDns }),
-  );
-}
-
-/** An `AggregateError` (every address a host resolves to refused) has no message, only a code. */
-const errorText = (error: unknown): string =>
-  error instanceof Error
-    ? error.message || ('code' in error ? String(error.code) : '')
-    : String(error);
-
-/** A `TLSSocket` as a `ByteDuplex`: chunks queue until read, and every end of the socket reads as `null`. */
 const socketDuplex = (socket: TLSSocket): ByteDuplex => {
-  const chunks: Uint8Array[] = [];
-  let isEnded = false;
-  let waiter: ((chunk: Uint8Array | null) => void) | null = null;
-  const deliver = (chunk: Uint8Array | null) => {
-    const pending = waiter;
-    waiter = null;
-    pending?.(chunk);
+  // Read from `nextChunkIndex` on rather than shifted, which would move every chunk left behind it.
+  const unreadChunks: Uint8Array[] = [];
+  let nextChunkIndex = 0;
+  let hasEnded = false;
+  let resolvePendingRead: ((chunk: Uint8Array | null) => void) | null = null;
+  const answerPendingRead = (chunk: Uint8Array | null) => {
+    const resolveRead = resolvePendingRead;
+    resolvePendingRead = null;
+    resolveRead?.(chunk);
   };
-  socket.on('data', (data: Buffer) => {
-    const chunk = new Uint8Array(data);
-    if (waiter === null) {
-      chunks.push(chunk);
+
+  socket.on('data', (chunk: Buffer) => {
+    if (resolvePendingRead === null) {
+      unreadChunks.push(chunk);
     } else {
-      deliver(chunk);
+      answerPendingRead(chunk);
     }
   });
-  for (const event of ['end', 'close', 'error'] as const) {
-    socket.on(event, () => {
-      isEnded = true;
-      deliver(null);
+  for (const endEvent of ['end', 'close', 'error'] as const) {
+    socket.on(endEvent, () => {
+      hasEnded = true;
+      answerPendingRead(null);
     });
   }
+
   return {
-    read: () =>
-      new Promise(resolve => {
-        const buffered = chunks.shift();
-        if (buffered !== undefined) return resolve(buffered);
-        if (isEnded) return resolve(null);
-        waiter = resolve;
-      }),
+    read: () => {
+      const chunk = unreadChunks[nextChunkIndex];
+      if (chunk !== undefined) {
+        nextChunkIndex += 1;
+        if (nextChunkIndex === unreadChunks.length) {
+          unreadChunks.length = 0;
+          nextChunkIndex = 0;
+        }
+        return Promise.resolve(chunk);
+      }
+      if (hasEnded) return Promise.resolve(null);
+      return new Promise(resolve => {
+        resolvePendingRead = resolve;
+      });
+    },
     write: bytes =>
       new Promise((resolve, reject) => {
         socket.write(bytes, error => (error == null ? resolve() : reject(error)));
@@ -113,11 +93,11 @@ const socketDuplex = (socket: TLSSocket): ByteDuplex => {
   };
 };
 
-function openTls(
-  { host, port }: Host,
+const openTls = (
+  { host, port }: ServerAccount,
   signal?: AbortSignal,
-): Promise<Result<MailSocket, MailConnectionFailure>> {
-  return new Promise(resolve => {
+): Promise<ConnectionResult<MailSocket>> =>
+  new Promise(resolve => {
     const socket = tlsConnect({ host, port, servername: host });
     signal?.addEventListener('abort', () => socket.destroy(new Error('cancelled')), { once: true });
     socket.setTimeout(QUIET_LIMIT_MS, () => socket.destroy(new Error(`${host} stopped answering`)));
@@ -126,142 +106,120 @@ function openTls(
         ok: true,
         value: {
           duplex: socketDuplex(socket),
-          setQuietLimit: ms => socket.setTimeout(ms),
+          setQuietLimit: limitMs => socket.setTimeout(limitMs),
           destroy: () => socket.destroy(),
         },
       }),
     );
     socket.once('error', error => {
       socket.destroy();
-      resolve({ ok: false, error: { kind: 'tls', detail: errorText(error) } });
+      // Node leaves the message empty when every address of a host refused; the code still says why.
+      resolve({ ok: false, error: { kind: 'tls', detail: error.message || errorCodeOf(error) } });
     });
   });
+
+export class MailServers extends Context.Service<
+  MailServers,
+  Readonly<{
+    open: (server: ServerAccount, signal?: AbortSignal) => Promise<ConnectionResult<MailSocket>>;
+    lookupTxt: TxtLookup;
+  }>
+>()('@yozz.app/cli/MailServers') {
+  static readonly layerTls = Layer.succeed(
+    MailServers,
+    MailServers.of({ open: openTls, lookupTxt }),
+  );
 }
 
-/** The implicit-TLS port only: 143 and 587 are STARTTLS, which this client does not speak. */
-const wrongPort = (
-  { port }: Host,
-  expected: 993 | 465,
-  protocol: string,
-): Result<never, MailConnectionFailure> | null =>
-  port === expected
-    ? null
-    : {
-        ok: false,
-        error: { kind: 'error', detail: `Port ${port} is not the ${protocol} port (${expected})` },
-      };
-
-export type ImapConnection = {
-  readonly client: ImapClient;
-  readonly setQuietLimit: (ms: number) => void;
-  /** LOGOUT, then the socket. */
-  readonly close: () => Promise<void>;
+/** Says goodbye and drops the socket, the first time only. */
+const closeOnce = (sayGoodbye: () => Promise<unknown>, destroy: () => void) => {
+  let isClosed = false;
+  return async () => {
+    if (isClosed) return;
+    isClosed = true;
+    await sayGoodbye().catch(() => {});
+    destroy();
+  };
 };
+const fail = (error: MailConnectionFailure): Result<never, MailConnectionFailure> => ({
+  ok: false,
+  error,
+});
+const wrongPort = (port: number, expectedPort: 993 | 465, protocol: string) =>
+  fail({ kind: 'error', detail: `Port ${port} is not the ${protocol} port (${expectedPort})` });
 
-/**
- * Opened, greeted and signed in; `onUntagged` hears every untagged response. `signal` ends the
- * socket at once, while it opens, greets or signs in as well as after: a LOGOUT would queue behind
- * whatever runs.
- */
 export const connectImap = async (
   { open }: MailServers['Service'],
-  imap: Host,
+  imap: ServerAccount,
   {
     onUntagged,
     signal,
-  }: { readonly onUntagged: (response: ImapUntagged) => void; readonly signal: AbortSignal },
-): Promise<Result<ImapConnection, MailConnectionFailure>> => {
-  const refused = wrongPort(imap, 993, 'IMAPS');
-  if (refused !== null) return refused;
-  if (signal.aborted) return { ok: false, error: { kind: 'cancelled' } };
-  const opened = await open(imap, signal);
+  }: Readonly<{ onUntagged: (response: ImapUntagged) => void; signal: AbortSignal }>,
+): Promise<ConnectionResult<ImapConnection>> => {
+  if (imap.port !== 993) return wrongPort(imap.port, 993, 'IMAPS');
+  if (signal.aborted) return fail({ kind: 'cancelled' });
+  const [{ createImapClient }, opened] = await Promise.all([
+    import('@yozz.app/imap'),
+    open(imap, signal),
+  ]);
   if (!opened.ok) return opened;
   const { duplex, setQuietLimit, destroy } = opened.value;
   if (signal.aborted) destroy();
   signal.addEventListener('abort', destroy, { once: true });
   const client = createImapClient(duplex, { onUntagged });
-
   const greeting = await client.greeting();
   if (!greeting.ok) {
     destroy();
-    return { ok: false, error: { kind: 'imap', reason: greeting.reason } };
+    return fail({ kind: 'imap', reason: greeting.reason });
   }
-  const auth = await client.authenticate(imap.username, imap.password);
-  if (!auth.ok) {
+  const authenticated = await client.authenticate(imap.username, imap.password);
+  if (!authenticated.ok) {
     await client.logout().catch(() => {});
     destroy();
-    return auth.reason.kind === 'no'
-      ? { ok: false, error: { kind: 'auth', text: auth.reason.text } }
-      : { ok: false, error: { kind: 'imap', reason: auth.reason } };
+    return fail(
+      authenticated.reason.kind === 'no'
+        ? { kind: 'auth', text: authenticated.reason.text }
+        : { kind: 'imap', reason: authenticated.reason },
+    );
   }
-
-  let isClosed = false;
   return {
     ok: true,
-    value: {
-      client,
-      setQuietLimit,
-      close: async () => {
-        if (isClosed) return;
-        isClosed = true;
-        await client.logout().catch(() => {});
-        destroy();
-      },
-    },
+    value: { client, setQuietLimit, close: closeOnce(() => client.logout(), destroy) },
   };
 };
 
-export type SmtpConnection = {
-  readonly client: SmtpClient;
-  /** QUIT, then the socket. */
-  readonly close: () => Promise<void>;
-};
-
-/** Opened, greeted, EHLO'd and signed in. A 5xx to AUTH is an `auth` failure. */
 export const connectSmtp = async (
   { open }: MailServers['Service'],
-  smtp: Host,
-): Promise<Result<SmtpConnection, MailConnectionFailure>> => {
-  const refused = wrongPort(smtp, 465, 'SMTPS');
-  if (refused !== null) return refused;
-  const opened = await open(smtp);
+  smtp: ServerAccount,
+): Promise<ConnectionResult<SmtpConnection>> => {
+  if (smtp.port !== 465) return wrongPort(smtp.port, 465, 'SMTPS');
+  const [{ createSmtpClient, DATA_END_TIMEOUT_MS }, opened] = await Promise.all([
+    import('@yozz.app/smtp'),
+    open(smtp),
+  ]);
   if (!opened.ok) return opened;
   const { duplex, setQuietLimit, destroy } = opened.value;
-  // The client times its own replies, the longest being the answer to the message; this is for a
-  // write that stops moving.
   setQuietLimit(DATA_END_TIMEOUT_MS);
   const client = createSmtpClient(duplex);
-  const fail = (reason: SmtpFailure): Result<never, MailConnectionFailure> => {
+  const greeting = await client.greeting();
+  if (!greeting.ok) {
     destroy();
-    return { ok: false, error: { kind: 'smtp', reason } };
-  };
-
-  const banner = await client.greeting();
-  if (!banner.ok) return fail(banner.reason);
-  // The name after EHLO is ours to choose; the app's host is honest and stable.
-  const caps = await client.ehlo('yozz.app');
-  if (!caps.ok) return fail(caps.reason);
-  const auth = await client.authenticate(smtp.username, smtp.password);
-  if (!auth.ok) {
-    await client.quit().catch(() => {});
-    if (auth.reason.kind === 'reply' && auth.reason.code >= 500) {
-      destroy();
-      return { ok: false, error: { kind: 'auth', text: auth.reason.text } };
-    }
-    return fail(auth.reason);
+    return fail({ kind: 'smtp', reason: greeting.reason });
   }
-
-  let isClosed = false;
-  return {
-    ok: true,
-    value: {
-      client,
-      close: async () => {
-        if (isClosed) return;
-        isClosed = true;
-        await client.quit().catch(() => {});
-        destroy();
-      },
-    },
-  };
+  const capabilities = await client.ehlo('yozz.app');
+  if (!capabilities.ok) {
+    destroy();
+    return fail({ kind: 'smtp', reason: capabilities.reason });
+  }
+  const authenticated = await client.authenticate(smtp.username, smtp.password);
+  if (!authenticated.ok) {
+    await client.quit().catch(() => {});
+    destroy();
+    return fail(
+      authenticated.reason.kind === 'reply' && authenticated.reason.code >= 500
+        ? { kind: 'auth', text: authenticated.reason.text }
+        : { kind: 'smtp', reason: authenticated.reason },
+    );
+  }
+  return { ok: true, value: { client, close: closeOnce(() => client.quit(), destroy) } };
 };

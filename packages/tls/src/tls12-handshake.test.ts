@@ -10,12 +10,10 @@ import { describe, expect, it } from 'vitest';
 import { type AlertDescription, decodeAlert } from './alert.ts';
 import { concat, writeUint8, writeUint16 } from './bytes.ts';
 import { type HandshakeResult, type StartTlsOptions, startTls } from './handshake.ts';
+import type { Extension } from './handshake-extensions.ts';
 import {
   decodeHandshakeMessage,
-  decodeTls12HandshakeMessage,
-  type Extension,
   encodeHandshakeMessage,
-  encodeTls12HandshakeMessage,
   type HandshakeMessage,
 } from './handshake-messages.ts';
 import {
@@ -28,14 +26,12 @@ import {
   verifyData,
 } from './key-schedule.ts';
 import { deriveSharedSecret, generateKeyShare } from './key-share.ts';
+import { openPlain, openTls12Aead, sealAead, sealPlain, sealTls12Aead } from './record.ts';
+import { RecordReader } from './record-reader.ts';
 import {
-  openPlain,
-  openTls12Aead,
-  RecordReader,
-  sealAead,
-  sealPlain,
-  sealTls12Aead,
-} from './record.ts';
+  decodeTls12HandshakeMessage,
+  encodeTls12HandshakeMessage,
+} from './tls12-handshake-messages.ts';
 import {
   type Tls12KeyBlock,
   tls12ExtendedMasterSecret,
@@ -694,7 +690,11 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         legacyCompressionMethod: 0,
         extensions: [
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
-          { kind: 'key_share', selectedGroup: NAMED_GROUPS.secp256r1 },
+          {
+            kind: 'key_share',
+            message: 'hello_retry_request',
+            selectedGroup: NAMED_GROUPS.secp256r1,
+          },
         ],
       };
       await duplex.server.write(sealPlain('handshake', encodeHandshakeMessage(hrr)));
@@ -848,6 +848,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         extensions: [
           {
             kind: 'key_share',
+            message: 'server_hello',
             serverShare: { group: NAMED_GROUPS.x25519, keyExchange: new Uint8Array(32) },
           },
         ],
@@ -861,6 +862,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
           extensions: [
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: NAMED_GROUPS.x25519, keyExchange: new Uint8Array(32) },
             },
           ],
@@ -978,6 +980,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: NAMED_GROUPS.x25519, keyExchange: serverShare.publicKey },
             },
             badExt,
@@ -1005,8 +1008,8 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
         if (!ch.ok || ch.value.kind !== 'client_hello') throw new Error('ch');
         const clientKeyShare = ch.value.extensions.find(e => e.kind === 'key_share');
         const clientPub =
-          clientKeyShare?.kind === 'key_share'
-            ? clientKeyShare.clientShares?.[0]?.keyExchange
+          clientKeyShare?.kind === 'key_share' && clientKeyShare.message === 'client_hello'
+            ? clientKeyShare.clientShares[0]?.keyExchange
             : undefined;
         if (clientPub === undefined) throw new Error('no client share');
 
@@ -1022,6 +1025,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
             { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
             {
               kind: 'key_share',
+              message: 'server_hello',
               serverShare: { group: NAMED_GROUPS.x25519, keyExchange: serverShare.publicKey },
             },
           ],
@@ -1091,8 +1095,8 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
 
       const clientKeyShare = ch.value.extensions.find(e => e.kind === 'key_share');
       const clientPub =
-        clientKeyShare?.kind === 'key_share'
-          ? clientKeyShare.clientShares?.[0]?.keyExchange
+        clientKeyShare?.kind === 'key_share' && clientKeyShare.message === 'client_hello'
+          ? clientKeyShare.clientShares[0]?.keyExchange
           : undefined;
       if (clientPub === undefined) throw new Error('no client share');
 
@@ -1108,6 +1112,7 @@ describe('TLS 1.2 handshake state machine & security boundaries', () => {
           { kind: 'supported_versions', versions: [TLS_VERSION.V1_3], isServerHello: true },
           {
             kind: 'key_share',
+            message: 'server_hello',
             serverShare: { group: NAMED_GROUPS.x25519, keyExchange: serverShare.publicKey },
           },
         ],

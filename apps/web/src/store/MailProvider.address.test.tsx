@@ -24,7 +24,9 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 /** A sync that runs until the test finishes it, with the `isStale` and `onFolder` it was handed. */
 type HeldSync = {
   isStale: () => boolean;
-  land: Parameters<typeof import('@yozz.app/mail/threads/sync').syncMailbox>[3] & {};
+  land: NonNullable<
+    Parameters<typeof import('@yozz.app/mail/threads/sync').syncMailbox>[0]['onFolder']
+  >;
   finish: () => void;
 };
 
@@ -85,12 +87,13 @@ vi.mock('@yozz.app/mail/threads/hydrate', async importOriginal => ({
 vi.mock('@yozz.app/mail/threads/sync', () => ({
   prefetchBodies: () => {},
   loadOlder: async () => ({ ok: true, value: { loaded: 0, complete: false } }),
-  syncMailbox: (
-    _run: unknown,
-    _cache: unknown,
-    isStale: () => boolean,
-    land: HeldSync['land'] = () => {},
-  ) =>
+  syncMailbox: ({
+    isStale,
+    onFolder: land = () => {},
+  }: {
+    isStale: HeldSync['isStale'];
+    onFolder?: HeldSync['land'];
+  }) =>
     new Promise(resolve => {
       mocks.syncs.push({
         isStale,

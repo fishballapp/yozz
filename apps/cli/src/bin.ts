@@ -1,22 +1,25 @@
 #!/usr/bin/env node
-import * as NodeRuntime from '@effect/platform-node/NodeRuntime';
-import * as NodeServices from '@effect/platform-node/NodeServices';
-import * as Effect from 'effect/Effect';
-import * as FetchHttpClient from 'effect/http/FetchHttpClient';
-import * as Layer from 'effect/Layer';
-import * as Stdio from 'effect/Stdio';
-import packageJson from '../package.json' with { type: 'json' };
-import { CliLayer, cli } from './app.ts';
-import { MailServers } from './mail/servers.ts';
-import { runCommand } from './output.ts';
+import pkg from '../package.json' with { type: 'json' };
 
+if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-v')) {
+  process.stdout.write(`${pkg.version}\n`);
+  process.exit(0);
+}
+
+const [NodeRuntime, NodeServices, Effect, FetchHttpClient, Layer, Stdio, app, servers, output] =
+  await Promise.all([
+    import('@effect/platform-node/NodeRuntime'),
+    import('@effect/platform-node/NodeServices'),
+    import('effect/Effect'),
+    import('effect/http/FetchHttpClient'),
+    import('effect/Layer'),
+    import('effect/Stdio'),
+    import('./app.ts'),
+    import('./mail/servers.ts'),
+    import('./output.ts'),
+  ]);
+
+const layer = Layer.mergeAll(FetchHttpClient.layer, servers.MailServers.layerTls, app.CliLayer);
 Stdio.Stdio.use(({ args }) =>
-  Effect.flatMap(args, runCommand(cli, { version: packageJson.version })),
-).pipe(
-  Effect.provide(
-    Layer.mergeAll(FetchHttpClient.layer, MailServers.layerTls, CliLayer).pipe(
-      Layer.provideMerge(NodeServices.layer),
-    ),
-  ),
-  NodeRuntime.runMain,
-);
+  Effect.flatMap(args, output.runCommand(app.cli, { version: pkg.version })),
+).pipe(Effect.provide(layer.pipe(Layer.provideMerge(NodeServices.layer))), NodeRuntime.runMain);

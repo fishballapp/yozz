@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ByteDuplex } from '@yozz.app/tls';
 import { describe, expect, it } from 'vitest';
-import { bytesToBase64, stringToBytes } from './bytes.ts';
+import { stringToBytes } from './bytes.ts';
 import { copiedUid, createImapClient } from './client.ts';
 import { buildSaslPlainBytes } from './commands.ts';
 import type { ImapUntagged } from './response.ts';
@@ -789,7 +789,7 @@ describe('IMAP Client transcripts and state machine', () => {
 
   it('encodes SASL PLAIN in UTF-8 without btoa string errors', () => {
     const bytes = buildSaslPlainBytes('用户', 'pässwörd');
-    const b64 = bytesToBase64(bytes);
+    const b64 = bytes.toBase64();
     expect(b64).toBe('AOeUqOaItwBww6Rzc3fDtnJk');
   });
 

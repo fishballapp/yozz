@@ -217,7 +217,7 @@ const SYNCED = {
 const heldSyncs = () => {
   const landings: Array<(result?: object) => void> = [];
   syncMailbox.mockImplementation(
-    (_run, _cache, _isStale, _onFolder, scope = 'all') =>
+    ({ scope = 'all' }) =>
       new Promise(resolve => {
         landings.push(result => resolve(result ?? { ...SYNCED, scope }));
       }),

@@ -1,391 +1,209 @@
-import { VaultApiError } from '@yozz.app/mail/vault/api';
-import type { RecordStore } from '@yozz.app/mail/vault/record-store';
 import { cn } from 'cn';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Button } from '../../ui/Button';
-import { PageSection, proseClass } from '../../ui/PageSection';
+import { PageSection, proseClass, StatusText } from '../../ui/PageSection';
 import { QrCode } from '../../ui/QrCode';
 import { vaultApi } from '../../vault/api';
 import { approveDevicePairing, PAIRING_POLL_INTERVAL_MS, pairLinkUrl } from '../../vault/pairing';
 import { vaultErrorMessage } from '../../vault/screen-policy';
-import type { UnlockedVaultSession } from '../../vault/unlock';
-import {
-  PAIRING_COPY,
-  PairingCheckedValue,
-  PairingGrantBox,
-  useCountdown,
-  usePairingCode,
-} from '../pairing-ui';
-import type { Action } from './SignInChange';
+import * as P from '../pairing-ui';
+import { type Action, freshReason, type SectionProps, useStoreState } from './SignInChange';
 
-const COPY = {
-  label: 'Other devices',
-  note: 'Log in on another browser without typing your password or setting up a passkey there first.',
-  linkButton: 'Link a device',
-  creating: 'Starting…',
-  scanPrompt: "Scan this code with your other device's camera, or copy the link and open it there.",
-  qrLabel: 'QR code to link another device to YOZZ',
-  approveHeading: 'Approve another browser',
-  codeNote:
-    'Check that the other browser shows this same code. If it shows another, someone else opened the link: deny it.',
-  approved: 'Approved. The other browser takes it from here.',
-  denied: 'Denied. The other browser was not logged in.',
-  expired: 'This code expired. Start a new one to link a device.',
-  copyFailed: "Couldn't copy the link. Try again.",
-  freshSignIn:
-    'You logged in more than a day ago. Linking another device needs a fresh login, so a session someone else got hold of cannot do it. Your code appears right after.',
-} as const;
-
-/** What **Confirm it's you** says when linking another device asks for a fresh session. */
-export const LINK_DEVICE_FRESH_SIGN_IN = COPY.freshSignIn;
+export const LINK_DEVICE_FRESH_SIGN_IN = freshReason('Linking another device', 'Your code appears');
 
 type LinkState =
-  | { readonly kind: 'idle' }
-  | {
-      readonly kind: 'awaiting_peer';
-      readonly store: RecordStore;
-      readonly pairingId: string;
-      readonly localExpiresAt: number;
-    }
-  | {
-      readonly kind: 'claimed';
-      readonly store: RecordStore;
-      readonly pairingId: string;
-      readonly devicePublicKey: string;
-      readonly localExpiresAt: number;
-    }
-  | { readonly kind: 'approved'; readonly store: RecordStore }
-  | { readonly kind: 'denied'; readonly store: RecordStore }
-  | { readonly kind: 'expired'; readonly store: RecordStore };
+  | { kind: 'idle' | 'approved' | 'denied' | 'expired' }
+  | { kind: 'awaiting_peer'; pairingId: string; expiresAt: number }
+  | { kind: 'claimed'; pairingId: string; devicePublicKey: string; expiresAt: number };
 
-/**
- * Direction A on the unlocked device (`Settings → Account → Other devices`).
- * Available for both passkey and password accounts, including non-PRF browsers.
- */
-export const LinkDeviceSection = ({
-  session,
-  isBusy,
-  error,
-  run,
-}: {
-  readonly session: UnlockedVaultSession;
-  readonly isBusy: boolean;
-  readonly error: string | undefined;
-  readonly run: (area: 'pairing', action: Action) => Promise<string | null>;
-}) => {
+const OUTCOME_TEXT = {
+  approved: P.PAIRING_COPY.approved,
+  denied: P.PAIRING_COPY.denied,
+  expired: 'This code expired. Start a new one to link a device.',
+};
+
+export const LinkDeviceSection = ({ session, isBusy, error, run }: SectionProps<'pairing'>) => {
   const { store, userId, email } = session;
-  const [rawState, setRawState] = useState<LinkState>({ kind: 'idle' });
+  const [state, setState] = useStoreState<LinkState>(store, { kind: 'idle' });
   const [pollError, setPollError] = useState<string | null>(null);
-  const [isCopied, setIsCopied] = useState(false);
   const [localBusy, setLocalBusy] = useState<'create' | 'approve' | 'deny' | 'cancel' | null>(null);
 
-  const state: LinkState =
-    rawState.kind === 'idle' || rawState.store === store ? rawState : { kind: 'idle' };
-
-  const copyTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
-
-  const activeExpiresAt =
-    state.kind === 'awaiting_peer' || state.kind === 'claimed' ? state.localExpiresAt : null;
-  const activePairingId =
-    state.kind === 'awaiting_peer' || state.kind === 'claimed' ? state.pairingId : null;
-  const remainingMs = useCountdown(activeExpiresAt);
-
-  useEffect(() => {
-    if (activePairingId === null || remainingMs !== 0) return;
-    let isCancelled = false;
-    let retryTimer: number | null = null;
-
-    const verifyExpiry = async () => {
-      try {
-        const res = await vaultApi.forAccount(userId).getPairingStatus(activePairingId);
-        if (isCancelled) return;
-        setPollError(null);
-        if (res.status === 'claimed') {
-          setRawState({
-            kind: 'claimed',
-            store,
-            pairingId: activePairingId,
-            devicePublicKey: res.devicePublicKey,
-            localExpiresAt: Date.now() + res.expiresInMs,
-          });
-          if (res.expiresInMs === 0) {
-            retryTimer = window.setTimeout(() => void verifyExpiry(), 1000);
-          }
-        } else if (res.status === 'awaiting_peer') {
-          if (res.expiresInMs > 0) {
-            setRawState({
-              kind: 'awaiting_peer',
-              store,
-              pairingId: activePairingId,
-              localExpiresAt: Date.now() + res.expiresInMs,
-            });
-          } else {
-            retryTimer = window.setTimeout(() => void verifyExpiry(), 1000);
-          }
-        } else if (res.status === 'approved') {
-          setRawState({ kind: 'approved', store });
-        } else if (res.status === 'rejected') {
-          setRawState({ kind: 'denied', store });
-        }
-      } catch (cause) {
-        if (isCancelled) return;
-        if (cause instanceof VaultApiError && cause.code === 'NOT_FOUND') {
-          setRawState({ kind: 'expired', store });
-        }
-      }
-    };
-
-    void verifyExpiry();
-    return () => {
-      isCancelled = true;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-    };
-  }, [activePairingId, remainingMs, store, userId]);
-
-  const awaitingPairingId = state.kind === 'awaiting_peer' ? state.pairingId : null;
-  useEffect(() => {
-    if (awaitingPairingId === null) return;
-    let isCancelled = false;
-    let inFlight = false;
-
-    const poll = async () => {
-      if (inFlight || isCancelled) return;
-      inFlight = true;
-      try {
-        const res = await vaultApi.forAccount(userId).getPairingStatus(awaitingPairingId);
-        if (isCancelled) return;
-        setPollError(null);
-        if (res.status === 'claimed') {
-          setRawState({
-            kind: 'claimed',
-            store,
-            pairingId: awaitingPairingId,
-            devicePublicKey: res.devicePublicKey,
-            localExpiresAt: Date.now() + res.expiresInMs,
-          });
-        } else if (res.status === 'approved') {
-          setRawState({ kind: 'approved', store });
-        } else if (res.status === 'rejected') {
-          setRawState({ kind: 'denied', store });
-        }
-      } catch (cause) {
-        if (isCancelled) return;
-        if (cause instanceof VaultApiError && cause.code === 'NOT_FOUND') {
-          setRawState({ kind: 'expired', store });
-          return;
-        }
-        setPollError(vaultErrorMessage(cause));
-      } finally {
-        inFlight = false;
-      }
-    };
-
-    const timer = window.setInterval(() => void poll(), PAIRING_POLL_INTERVAL_MS);
-    return () => {
-      isCancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [awaitingPairingId, store, userId]);
-
-  const code = usePairingCode(state.kind === 'claimed' ? state.devicePublicKey : null);
+  const active = state.kind === 'awaiting_peer' || state.kind === 'claimed' ? state : null;
   const link =
     state.kind === 'awaiting_peer' ? pairLinkUrl(window.location.origin, state.pairingId) : null;
-  const isActionDisabled = isBusy || localBusy !== null;
+  const { isCopied, copy, resetCopied } = P.useCopyText(link, () =>
+    setPollError("Couldn't copy the link. Try again."),
+  );
 
-  const startPairing = () => {
-    setPollError(null);
-    setIsCopied(false);
-    void run('pairing', async isCurrent => {
-      setLocalBusy('create');
+  const { remainingMs, stopPolling } = P.usePairingPoller(
+    active?.pairingId ?? null,
+    active?.expiresAt ?? null,
+    state.kind === 'awaiting_peer' ? PAIRING_POLL_INTERVAL_MS : undefined,
+    async (isBoundary, isCurrent) => {
+      if (!active) return 'stop';
       try {
-        const created = await vaultApi.forAccount(userId).createPairing();
-        if (!isCurrent()) return;
-        setRawState({
+        const res = await vaultApi.forAccount(userId).getPairingStatus(active.pairingId);
+        if (!isCurrent()) return 'stop';
+        setPollError(null);
+        if (res.status === 'claimed') {
+          setState({
+            kind: 'claimed',
+            pairingId: active.pairingId,
+            devicePublicKey: res.devicePublicKey,
+            expiresAt: Date.now() + res.expiresInMs,
+          });
+          return isBoundary && res.expiresInMs === 0 ? 'retry' : 'continue';
+        }
+        if (res.status === 'awaiting_peer') {
+          if (isBoundary && res.expiresInMs > 0) {
+            setState({
+              kind: 'awaiting_peer',
+              pairingId: active.pairingId,
+              expiresAt: Date.now() + res.expiresInMs,
+            });
+            return 'continue';
+          }
+          return isBoundary ? 'retry' : 'continue';
+        }
+        if (res.status === 'approved' || res.status === 'rejected') {
+          setState({ kind: res.status === 'approved' ? 'approved' : 'denied' });
+          return 'stop';
+        }
+      } catch (cause) {
+        if (!isCurrent()) return 'stop';
+        if (P.isNotFoundError(cause)) {
+          setState({ kind: 'expired' });
+          return 'stop';
+        }
+        if (!isBoundary) setPollError(vaultErrorMessage(cause));
+      }
+      return 'continue';
+    },
+  );
+
+  const settle = (kind: 'idle' | 'approved' | 'denied') => {
+    stopPolling();
+    setState({ kind });
+  };
+
+  const isDisabled = isBusy || localBusy !== null;
+  const openFreshSlot = async (isCurrent: () => boolean) => {
+    setLocalBusy('create');
+    try {
+      const c = await vaultApi.forAccount(userId).createPairing();
+      if (isCurrent()) {
+        setState({
           kind: 'awaiting_peer',
-          store,
-          pairingId: created.pairingId,
-          localExpiresAt: Date.now() + created.expiresInMs,
+          pairingId: c.pairingId,
+          expiresAt: Date.now() + c.expiresInMs,
         });
+      }
+    } finally {
+      setLocalBusy(null);
+    }
+  };
+  const runAction = (kind: 'approve' | 'deny' | 'cancel', work: Action) => {
+    setPollError(null);
+    void run('pairing', async isCurrent => {
+      setLocalBusy(kind);
+      try {
+        await work(isCurrent);
       } finally {
         setLocalBusy(null);
       }
     });
   };
 
-  const copyLink = async () => {
-    if (link === null) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setIsCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setIsCopied(false), 2000);
-    } catch {
-      setPollError(COPY.copyFailed);
-    }
-  };
-
   return (
-    <PageSection label={COPY.label} note={COPY.note} error={error ?? pollError}>
-      {(state.kind === 'idle' ||
-        state.kind === 'approved' ||
-        state.kind === 'denied' ||
-        state.kind === 'expired') && (
+    <PageSection
+      label="Other devices"
+      note="Log in on another browser without typing your password or setting up a passkey there first."
+      error={error ?? pollError}
+    >
+      {!active && (
         <div className="space-y-3">
-          {state.kind === 'approved' && (
-            <p role="status" aria-live="polite" className="text-base text-paper-dim">
-              {COPY.approved}
-            </p>
+          {state.kind !== 'idle' && state.kind !== 'awaiting_peer' && state.kind !== 'claimed' && (
+            <StatusText>{OUTCOME_TEXT[state.kind]}</StatusText>
           )}
-          {state.kind === 'denied' && (
-            <p role="status" aria-live="polite" className="text-base text-paper-dim">
-              {COPY.denied}
-            </p>
-          )}
-          {state.kind === 'expired' && (
-            <p role="status" aria-live="polite" className="text-base text-paper-dim">
-              {COPY.expired}
-            </p>
-          )}
-          <Button variant="secondary" disabled={isActionDisabled} onClick={startPairing}>
-            {localBusy === 'create' ? COPY.creating : COPY.linkButton}
+          <Button
+            variant="secondary"
+            disabled={isDisabled}
+            onClick={() => {
+              setPollError(null);
+              resetCopied();
+              void run('pairing', openFreshSlot);
+            }}
+          >
+            {localBusy === 'create' ? 'Starting…' : 'Link a device'}
           </Button>
         </div>
       )}
-
-      {state.kind === 'awaiting_peer' && link !== null && (
+      {state.kind === 'awaiting_peer' && link && (
         <div className="space-y-4">
-          <p className={cn('text-paper-dim', proseClass)}>{COPY.scanPrompt}</p>
+          <p className={cn('text-paper-dim', proseClass)}>
+            Scan this code with your other device's camera, or copy the link and open it there.
+          </p>
           <div>
-            <QrCode value={link} label={COPY.qrLabel} />
+            <QrCode value={link} label="QR code to link another device to YOZZ" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" disabled={isActionDisabled} onClick={() => void copyLink()}>
-              {isCopied ? PAIRING_COPY.copied : PAIRING_COPY.copyLink}
+            <Button variant="secondary" disabled={isDisabled} onClick={() => void copy()}>
+              {isCopied ? P.PAIRING_COPY.copied : P.PAIRING_COPY.copyLink}
             </Button>
             <Button
               variant="ghost"
-              disabled={isActionDisabled}
-              onClick={() => {
-                setPollError(null);
-                void run('pairing', async isCurrent => {
-                  setLocalBusy('cancel');
-                  try {
-                    await vaultApi.forAccount(userId).cancelPairing(state.pairingId);
-                    if (isCurrent()) setRawState({ kind: 'idle' });
-                  } finally {
-                    setLocalBusy(null);
-                  }
-                });
-              }}
+              disabled={isDisabled}
+              onClick={() =>
+                runAction('cancel', async isCurrent => {
+                  await vaultApi.forAccount(userId).cancelPairing(state.pairingId);
+                  if (isCurrent()) settle('idle');
+                })
+              }
             >
-              {PAIRING_COPY.cancel}
+              {P.PAIRING_COPY.cancel}
             </Button>
           </div>
-          <div className="space-y-1">
-            <p className="font-mono text-2xs text-paper-faint">
-              {PAIRING_COPY.worksOnce(remainingMs)}
-            </p>
-            <p className="text-2xs text-paper-faint">{PAIRING_COPY.reloadCancels}</p>
-          </div>
+          <P.PairingCountdown remainingMs={remainingMs} note={P.PAIRING_COPY.reloadCancels} />
         </div>
       )}
-
       {state.kind === 'claimed' && (
-        <div className="space-y-5">
-          <div>
-            <h4 className="text-[15px] leading-snug font-medium text-paper">
-              {COPY.approveHeading}
-            </h4>
-            <p className="label-rule mt-4">{PAIRING_COPY.codeLabel}</p>
-            <p className="mt-2 font-mono text-[1.5rem] leading-none tracking-[0.12em] text-paper">
-              {code ?? '\u00a0'}
-            </p>
-            <p className={cn('mt-3 text-paper-dim', proseClass)}>{COPY.codeNote}</p>
-          </div>
-
-          <dl>
-            <PairingCheckedValue term={PAIRING_COPY.account}>{email}</PairingCheckedValue>
-          </dl>
-
-          <PairingGrantBox />
-
-          <p className="font-mono text-2xs text-paper-faint">
-            {PAIRING_COPY.worksOnce(remainingMs)}
-          </p>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              disabled={isActionDisabled || code === null}
-              onClick={() => {
-                let isRetryAfterConfirm = false;
-                setPollError(null);
-                void run('pairing', async isCurrent => {
-                  if (isRetryAfterConfirm) {
-                    // Confirming identity minted a new session; the previous Direction A slot was
-                    // bound to the old session and can no longer be approved, so start a fresh code.
-                    setLocalBusy('create');
-                    try {
-                      const created = await vaultApi.forAccount(userId).createPairing();
-                      if (!isCurrent()) return;
-                      setRawState({
-                        kind: 'awaiting_peer',
-                        store,
-                        pairingId: created.pairingId,
-                        localExpiresAt: Date.now() + created.expiresInMs,
-                      });
-                    } finally {
-                      setLocalBusy(null);
-                    }
-                    return;
-                  }
-                  isRetryAfterConfirm = true;
-                  setLocalBusy('approve');
-                  try {
-                    const result = await approveDevicePairing({
-                      session,
-                      direction: 'from-unlocked',
-                      pairingId: state.pairingId,
-                      devicePublicKey: state.devicePublicKey,
-                      isCurrent,
-                    });
-                    if (result.outcome === 'approved' && isCurrent()) {
-                      setRawState({ kind: 'approved', store });
-                    }
-                  } finally {
-                    setLocalBusy(null);
-                  }
+        <P.PairingCommitView
+          heading="Approve another browser"
+          publicKey={state.devicePublicKey}
+          codeNote="Check that the other browser shows this same code. If it shows another, someone else opened the link: deny it."
+          email={email}
+          remainingMs={remainingMs}
+          isDisabled={isDisabled}
+          isApproving={localBusy === 'approve'}
+          isDenying={localBusy === 'deny'}
+          onApprove={() => {
+            let retried = false;
+            setPollError(null);
+            void run('pairing', async isCurrent => {
+              if (retried) return openFreshSlot(isCurrent);
+              retried = true;
+              setLocalBusy('approve');
+              try {
+                const r = await approveDevicePairing({
+                  session,
+                  direction: 'from-unlocked',
+                  pairingId: state.pairingId,
+                  devicePublicKey: state.devicePublicKey,
+                  isCurrent,
                 });
-              }}
-            >
-              {localBusy === 'approve' ? PAIRING_COPY.approving : PAIRING_COPY.approve}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={isActionDisabled}
-              onClick={() => {
-                setPollError(null);
-                void run('pairing', async isCurrent => {
-                  setLocalBusy('deny');
-                  try {
-                    await vaultApi.forAccount(userId).rejectPairing(state.pairingId);
-                    if (isCurrent()) setRawState({ kind: 'denied', store });
-                  } finally {
-                    setLocalBusy(null);
-                  }
-                });
-              }}
-            >
-              {localBusy === 'deny' ? PAIRING_COPY.denying : PAIRING_COPY.deny}
-            </Button>
-          </div>
-        </div>
+                if (r.outcome === 'approved' && isCurrent()) settle('approved');
+              } finally {
+                setLocalBusy(null);
+              }
+            });
+          }}
+          onDeny={() =>
+            runAction('deny', async isCurrent => {
+              await vaultApi.forAccount(userId).rejectPairing(state.pairingId);
+              if (isCurrent()) settle('denied');
+            })
+          }
+        />
       )}
     </PageSection>
   );

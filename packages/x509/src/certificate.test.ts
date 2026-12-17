@@ -301,3 +301,29 @@ describe('NameConstraints', () => {
     );
   });
 });
+
+describe('the node budget', () => {
+  const repeat = (count: number, element: Uint8Array): readonly Uint8Array[] =>
+    Array.from({ length: count }, () => element);
+
+  /** Each is within the budget alone, so this is about the total across extensions. */
+  it('covers every extension of a certificate together', () => {
+    const accessDescriptions = extension(
+      '1.3.6.1.5.5.7.1.1',
+      sequence(...repeat(30_000, tlv(0x05))),
+    );
+    const alternativeNames = extension('2.5.29.17', sequence(...repeat(30_000, tlv(0x82))));
+    decodeCertificate(certificate({ extensions: [accessDescriptions] }));
+    decodeCertificate(certificate({ extensions: [alternativeNames] }));
+    rejects(certificate({ extensions: [accessDescriptions, alternativeNames] }), 'depth-exceeded');
+  });
+
+  it('starts afresh for a Name read after the certificate that held it', () => {
+    const attributeCount = 12_000;
+    const attribute = sequence(oid('2.5.4.3'), utf8(''));
+    const { subject } = decodeCertificate(
+      certificate({ subject: sequence(set(...repeat(attributeCount, attribute))) }),
+    );
+    expect(subject.relativeDistinguishedNames[0]).toHaveLength(attributeCount);
+  });
+});

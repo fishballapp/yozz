@@ -9,65 +9,57 @@ export type MemoryDuplexPair = {
   readonly close: () => void;
 };
 
-type QueueEntry = { readonly kind: 'chunk'; readonly chunk: Uint8Array } | { readonly kind: 'eof' };
-
 class PipeEndpoint implements ByteDuplex {
-  private readonly queue: QueueEntry[] = [];
-  private pendingRead: ((entry: QueueEntry) => void) | null = null;
-  private other: PipeEndpoint | null = null;
-
-  setOther(other: PipeEndpoint): void {
-    this.other = other;
-  }
+  private readonly queue: (Uint8Array | null)[] = [];
+  private head = 0;
+  private pendingRead: ((chunk: Uint8Array | null) => void) | null = null;
+  other: PipeEndpoint | null = null;
 
   read = async (): Promise<Uint8Array | null> => {
-    const entry = this.queue.shift();
-    if (entry !== undefined) {
-      return entry.kind === 'chunk' ? entry.chunk : null;
+    if (this.head < this.queue.length) {
+      const entry = this.queue[this.head++] ?? null;
+      if (this.head === this.queue.length) {
+        this.queue.length = 0;
+        this.head = 0;
+      }
+      return entry;
     }
-
-    const next = await new Promise<QueueEntry>(resolve => {
+    return new Promise<Uint8Array | null>(resolve => {
       this.pendingRead = resolve;
     });
-
-    return next.kind === 'chunk' ? next.chunk : null;
   };
 
   write = async (bytes: Uint8Array): Promise<void> => {
     if (this.other === null) throw new Error('Pipe not connected');
-    this.other.receive({ kind: 'chunk', chunk: new Uint8Array(bytes) });
+    this.other.receive(new Uint8Array(bytes));
   };
 
-  receive = (entry: QueueEntry): void => {
-    if (this.pendingRead !== null) {
-      const resolve = this.pendingRead;
+  receive(chunk: Uint8Array | null): void {
+    const resolve = this.pendingRead;
+    if (resolve !== null) {
       this.pendingRead = null;
-      resolve(entry);
+      resolve(chunk);
     } else {
-      this.queue.push(entry);
+      this.queue.push(chunk);
     }
-  };
+  }
 
-  close = (): void => {
-    if (this.other !== null) {
-      this.other.receive({ kind: 'eof' });
-    }
-  };
+  close(): void {
+    this.other?.receive(null);
+  }
 }
 
 export const createMemoryDuplex = (): MemoryDuplexPair => {
-  const clientEndpoint = new PipeEndpoint();
-  const serverEndpoint = new PipeEndpoint();
-
-  clientEndpoint.setOther(serverEndpoint);
-  serverEndpoint.setOther(clientEndpoint);
-
+  const client = new PipeEndpoint();
+  const server = new PipeEndpoint();
+  client.other = server;
+  server.other = client;
   return {
-    client: clientEndpoint,
-    server: serverEndpoint,
+    client,
+    server,
     close: () => {
-      clientEndpoint.close();
-      serverEndpoint.close();
+      client.close();
+      server.close();
     },
   };
 };

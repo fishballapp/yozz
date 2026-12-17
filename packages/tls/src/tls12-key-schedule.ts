@@ -1,14 +1,34 @@
-/** The TLS 1.2 key schedule: RFC 5246 §5's PRF, RFC 7627's extended master secret, RFC 5705's exporter. */
-import { concat, writeUint16 } from './bytes.ts';
+import {
+  asU8,
+  concat,
+  NODE_HASH_NAMES,
+  nodeCrypto,
+  toBufferSource,
+  utf8Encoder,
+  writeUint16,
+} from './bytes.ts';
 import { TLS_1_2_CIPHER_SUITES, type Tls12CipherSuite } from './wire.ts';
-
-/** WebCrypto's types want a buffer proven not to be shared, which a view cannot prove. */
-const nonShared = (bytes: Uint8Array): Uint8Array<ArrayBuffer> => new Uint8Array(bytes);
 
 const MASTER_SECRET_LENGTH = 48;
 const VERIFY_DATA_LENGTH = 12;
 
-/** RFC 5246 §5: `P_hash`, under the suite's own hash (RFC 5289 §3), never SHA-1/MD5. */
+export type Tls12KeyBlock = {
+  readonly clientWriteKey: Uint8Array<ArrayBuffer>;
+  readonly serverWriteKey: Uint8Array<ArrayBuffer>;
+  readonly clientWriteIv: Uint8Array<ArrayBuffer>;
+  readonly serverWriteIv: Uint8Array<ArrayBuffer>;
+};
+
+/** RFC 5705 §4, RFC 7627: exporting under a handshake label would hand out handshake secrets. */
+const RESERVED_EXPORTER_LABELS = new Set([
+  'client finished',
+  'server finished',
+  'master secret',
+  'key expansion',
+  'extended master secret',
+]);
+
+/** RFC 5246 §5's `P_hash`, under the suite's own hash (RFC 5289 §3), never SHA-1 or MD5. */
 export const tls12Prf = async (
   suite: Tls12CipherSuite,
   secret: Uint8Array,
@@ -20,50 +40,70 @@ export const tls12Prf = async (
   if (!Number.isInteger(length) || length < 0) {
     throw new Error(`TLS 1.2 PRF cannot produce ${length} octets`);
   }
-  const { hash } = TLS_1_2_CIPHER_SUITES[suite];
+  const output = new Uint8Array(length);
+  if (length === 0) return output;
+  const labelledSeed = concat(utf8Encoder.encode(label), seed);
+  if (nodeCrypto !== null) {
+    const algorithm = NODE_HASH_NAMES[TLS_1_2_CIPHER_SUITES[suite].hash];
+    let chained: Uint8Array = labelledSeed;
+    for (let offset = 0; offset < length; ) {
+      const chainMac = nodeCrypto.createHmac(algorithm, secret);
+      chainMac.update(chained);
+      chained = asU8(chainMac.digest());
+      const blockMac = nodeCrypto.createHmac(algorithm, secret);
+      blockMac.update(chained);
+      blockMac.update(labelledSeed);
+      const block = blockMac.digest();
+      const copiedLength = Math.min(block.length, length - offset);
+      output.set(block.subarray(0, copiedLength), offset);
+      offset += copiedLength;
+    }
+    return output;
+  }
   const key = await crypto.subtle.importKey(
     'raw',
-    nonShared(secret),
-    { name: 'HMAC', hash },
+    toBufferSource(secret),
+    { name: 'HMAC', hash: TLS_1_2_CIPHER_SUITES[suite].hash },
     false,
     ['sign'],
   );
-  const hmac = async (message: Uint8Array): Promise<Uint8Array<ArrayBuffer>> =>
-    new Uint8Array(await crypto.subtle.sign('HMAC', key, nonShared(message)));
-
-  const labelledSeed = concat(new TextEncoder().encode(label), seed);
-  const blocks: Uint8Array[] = [];
-  let produced = 0;
-  // A(0) = seed; A(i) = HMAC(secret, A(i-1)).
-  let a: Uint8Array = labelledSeed;
-  while (produced < length) {
-    a = await hmac(a);
-    const block = await hmac(concat(a, labelledSeed));
-    blocks.push(block);
-    produced += block.length;
+  let chained: Uint8Array<ArrayBuffer> = labelledSeed;
+  for (let offset = 0; offset < length; ) {
+    chained = new Uint8Array(await crypto.subtle.sign('HMAC', key, chained));
+    const block = new Uint8Array(
+      await crypto.subtle.sign('HMAC', key, concat(chained, labelledSeed)),
+    );
+    const copiedLength = Math.min(block.length, length - offset);
+    output.set(block.subarray(0, copiedLength), offset);
+    offset += copiedLength;
   }
-  return concat(...blocks).slice(0, length);
+  return output;
 };
 
-/** RFC 5246 §7.4.9: the hash of every handshake message so far, under the suite's PRF hash. */
 export const tls12TranscriptHash = async (
   suite: Tls12CipherSuite,
   ...messages: readonly Uint8Array[]
-): Promise<Uint8Array<ArrayBuffer>> =>
-  new Uint8Array(
+): Promise<Uint8Array<ArrayBuffer>> => {
+  if (nodeCrypto !== null) {
+    const digest = nodeCrypto.createHash(NODE_HASH_NAMES[TLS_1_2_CIPHER_SUITES[suite].hash]);
+    for (const message of messages) digest.update(message);
+    return asU8(digest.digest());
+  }
+  return new Uint8Array(
     await crypto.subtle.digest(TLS_1_2_CIPHER_SUITES[suite].hash, concat(...messages)),
   );
+};
 
 /** RFC 5246 §8.1. Only for a server that refuses `extended_master_secret`. */
 export const tls12MasterSecret = (
   suite: Tls12CipherSuite,
-  premasterSecret: Uint8Array,
+  premaster: Uint8Array,
   clientRandom: Uint8Array,
   serverRandom: Uint8Array,
-): Promise<Uint8Array<ArrayBuffer>> =>
+) =>
   tls12Prf(
     suite,
-    premasterSecret,
+    premaster,
     'master secret',
     concat(clientRandom, serverRandom),
     MASTER_SECRET_LENGTH,
@@ -72,20 +112,11 @@ export const tls12MasterSecret = (
 /** RFC 7627 §4: binds the master secret to the whole handshake up to ClientKeyExchange. */
 export const tls12ExtendedMasterSecret = (
   suite: Tls12CipherSuite,
-  premasterSecret: Uint8Array,
+  premaster: Uint8Array,
   sessionHash: Uint8Array,
-): Promise<Uint8Array<ArrayBuffer>> =>
-  tls12Prf(suite, premasterSecret, 'extended master secret', sessionHash, MASTER_SECRET_LENGTH);
+) => tls12Prf(suite, premaster, 'extended master secret', sessionHash, MASTER_SECRET_LENGTH);
 
-export type Tls12KeyBlock = {
-  readonly clientWriteKey: Uint8Array<ArrayBuffer>;
-  readonly serverWriteKey: Uint8Array<ArrayBuffer>;
-  /** RFC 5288 §3: the 4-octet implicit half of the GCM nonce. */
-  readonly clientWriteIv: Uint8Array<ArrayBuffer>;
-  readonly serverWriteIv: Uint8Array<ArrayBuffer>;
-};
-
-/** RFC 5246 §6.3. The seed is server random first, the reverse of the master secret's. */
+/** RFC 5246 §6.3. Server random first, the reverse of the master secret's; AEAD suites have no MAC keys. */
 export const tls12KeyBlock = async (
   suite: Tls12CipherSuite,
   masterSecret: Uint8Array,
@@ -93,32 +124,29 @@ export const tls12KeyBlock = async (
   serverRandom: Uint8Array,
 ): Promise<Tls12KeyBlock> => {
   const { keyLength, implicitIvLength } = TLS_1_2_CIPHER_SUITES[suite];
-  const block = await tls12Prf(
+  const keyBlock = await tls12Prf(
     suite,
     masterSecret,
     'key expansion',
     concat(serverRandom, clientRandom),
-    2 * keyLength + 2 * implicitIvLength,
+    2 * (keyLength + implicitIvLength),
   );
-  // AEAD suites have no MAC keys, so the block is the keys, then the IVs.
+  const ivsStart = 2 * keyLength;
   return {
-    clientWriteKey: block.slice(0, keyLength),
-    serverWriteKey: block.slice(keyLength, 2 * keyLength),
-    clientWriteIv: block.slice(2 * keyLength, 2 * keyLength + implicitIvLength),
-    serverWriteIv: block.slice(2 * keyLength + implicitIvLength),
+    clientWriteKey: keyBlock.slice(0, keyLength),
+    serverWriteKey: keyBlock.slice(keyLength, ivsStart),
+    clientWriteIv: keyBlock.slice(ivsStart, ivsStart + implicitIvLength),
+    serverWriteIv: keyBlock.slice(ivsStart + implicitIvLength),
   };
 };
 
-/** RFC 5246 §7.4.9. */
 export const tls12VerifyData = (
   suite: Tls12CipherSuite,
   masterSecret: Uint8Array,
   role: 'client' | 'server',
   handshakeHash: Uint8Array,
-): Promise<Uint8Array<ArrayBuffer>> =>
-  tls12Prf(suite, masterSecret, `${role} finished`, handshakeHash, VERIFY_DATA_LENGTH);
+) => tls12Prf(suite, masterSecret, `${role} finished`, handshakeHash, VERIFY_DATA_LENGTH);
 
-/** No early return on the first differing byte, so the comparison leaks no prefix length. */
 export const isTls12VerifyDataValid = async (
   suite: Tls12CipherSuite,
   masterSecret: Uint8Array,
@@ -128,22 +156,15 @@ export const isTls12VerifyDataValid = async (
 ): Promise<boolean> => {
   if (received.length !== VERIFY_DATA_LENGTH) return false;
   const expected = await tls12VerifyData(suite, masterSecret, role, handshakeHash);
-  return expected.reduce((diff, byte, index) => diff | (byte ^ (received[index] ?? 0)), 0) === 0;
+  // Constant time: every octet is compared, whatever the first difference.
+  let difference = 0;
+  for (let i = 0; i < VERIFY_DATA_LENGTH; i++) {
+    difference |= (expected[i] ?? 0) ^ (received[i] ?? 0);
+  }
+  return difference === 0;
 };
 
-/** RFC 5705 §6 / RFC 7627 §4: handshake PRF labels MUST NOT be exported. */
-const RESERVED_EXPORTER_LABELS: ReadonlySet<string> = new Set([
-  'client finished',
-  'server finished',
-  'master secret',
-  'key expansion',
-  'extended master secret',
-]);
-
-/**
- * RFC 5705 §4. A `null` context and an empty one are different exporters: the empty one still
- * appends its zero length.
- */
+/** RFC 5705 §4. A `null` context and an empty one differ: the empty one still appends its zero length. */
 export const tls12ExportKeyingMaterial = (
   suite: Tls12CipherSuite,
   masterSecret: Uint8Array,
@@ -152,9 +173,9 @@ export const tls12ExportKeyingMaterial = (
   label: string,
   context: Uint8Array | null,
   length: number,
-): Promise<Uint8Array<ArrayBuffer>> => {
+) => {
   if (RESERVED_EXPORTER_LABELS.has(label)) {
-    throw new Error(`TLS 1.2 exporter label ${JSON.stringify(label)} is reserved by RFC 5705 §6`);
+    throw new Error(`TLS 1.2 exporter label ${JSON.stringify(label)} is reserved`);
   }
   return tls12Prf(
     suite,

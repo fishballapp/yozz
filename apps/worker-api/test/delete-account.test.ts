@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:test';
-import { ACCOUNT_HEADER } from '@yozz.app/vault-contract';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { deleteAccount as deleteAccountRows } from '../src/db/account.ts';
 import { fileObjectKey, reserveFile } from '../src/db/files.ts';
 import { putRecord } from '../src/db/records.ts';
+import { createQueryDb } from '../src/db/sql.ts';
 import { finalizePasswordUnlock } from '../src/db/unlock.ts';
 import { applyMigrations } from './apply-migrations.ts';
 import { settledRequest } from './settled-request.ts';
@@ -418,7 +419,7 @@ describe('DELETE /api/v1/account', () => {
             return {
               bind: (...values: unknown[]) => ({
                 run: async () => {
-                  await deleteAccountRows(target, alice);
+                  await deleteAccountRows(createQueryDb(target), alice);
                   return statement.bind(...values).run();
                 },
               }),
@@ -449,24 +450,36 @@ describe('DELETE /api/v1/account', () => {
 
     it('is refused for a file reservation too', async () => {
       const alice = await signIn('alice@example.com');
-      await deleteAccountRows(env.DB, alice);
+      await deleteAccountRows(createQueryDb(env.DB), alice);
 
       await expect(
-        reserveFile(env.DB, { userId: alice.userId, fileId: FILE_ID, size: 4, now: 1000 }),
+        reserveFile(createQueryDb(env.DB), {
+          userId: alice.userId,
+          fileId: FILE_ID,
+          size: 4,
+          now: 1000,
+        }),
       ).rejects.toThrow(REFUSED);
     });
 
     it('is refused for a record, an enrolment and a rewrap alike', async () => {
       const alice = await signIn('alice@example.com');
-      await deleteAccountRows(env.DB, alice);
+      await deleteAccountRows(createQueryDb(env.DB), alice);
 
       await expect(
-        putRecord(env.DB, alice.userId, 'draft', 'late', 'Y2lwaGVy', 1, 1000),
+        putRecord(createQueryDb(env.DB), {
+          userId: alice.userId,
+          type: 'draft',
+          id: 'late',
+          ciphertext: 'Y2lwaGVy',
+          revision: 1,
+          now: 1000,
+        }),
       ).rejects.toThrow(REFUSED);
       // The session went with the account, so the guarded batch writes nothing at all.
       for (const isNewVault of [true, false]) {
         expect(
-          await finalizePasswordUnlock(env.DB, alice.userId, {
+          await finalizePasswordUnlock(createQueryDb(env.DB), alice.userId, {
             isNewVault,
             wrappedDek: 'wrap',
             passwordHash: 'hash',

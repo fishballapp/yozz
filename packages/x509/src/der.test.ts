@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DerError,
   type DerFailureCode,
+  DerScanner,
   decodeBitString,
   decodeBoolean,
   decodeDer,
@@ -391,5 +392,24 @@ describe('decodeTime', () => {
 
   it('rejects a node of the wrong type', () => {
     expect(rejectionOf(() => decodeTime(decodeDer(der('02 01 05')))).code).toBe('unexpected-tag');
+  });
+});
+
+describe('DerScanner', () => {
+  it('keeps its position while another scanner reads', () => {
+    const outer = new DerScanner(der('30 03 02 01 05'));
+    outer.scanTlv(0, 5, 0);
+    new DerScanner(der('04 01 FF')).scanTlv(0, 3, 0);
+    expect(outer).toMatchObject({ tagNumber: 16, isConstructed: true, contentEnd: 5 });
+  });
+
+  it('charges a contained value to the budget it was opened with', () => {
+    const nullCount = 30_000;
+    const scanner = new DerScanner(new Uint8Array(nullCount * 2).map((_, i) => (i % 2 ? 0 : 5)));
+    const scanAll = (): void => {
+      for (let i = 0; i < nullCount; i++) scanner.expectContained(i * 2, i * 2 + 2, 5, 'NULL');
+    };
+    scanAll();
+    expect(rejectionOf(scanAll).code).toBe('depth-exceeded');
   });
 });

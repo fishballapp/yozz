@@ -1,41 +1,44 @@
+import { type QueryDb, raw, sql } from './sql.ts';
+
+/** The vault's own tables, keyed by `user_id`. A reset empties them, and so does deleting the account. */
+export const VAULT_TABLES = [
+  'vault_record',
+  'vault_file',
+  'device_pairing',
+  'vault_passkey_wrap',
+  'vault_cli_key',
+  'vault_account',
+] as const;
+
+/** Better Auth's tables with a row per account, keyed by `userId`. */
+const AUTH_TABLES = ['passkey', 'account', 'session'] as const;
+
 /**
- * Everything stored for one user, in one batch (D1 runs a batch as a transaction), so nothing of
- * them is left in the database. Every table is named rather than left to `ON DELETE CASCADE`, which
- * is what actually backs them up (migrations 0002, 0006, 0007, 0008 and 0009 give `session`, `account`,
- * `passkey` and the five vault tables a foreign key to `user`): the statements say what an account
- * is. The user row goes last. `delete-account.test.ts` walks the whole schema and fails for
- * a table this list does not reach.
+ * Deletes every row of one account in one transaction, the `user` row last. The tables' foreign
+ * keys to `user` refuse a write that passed its session check and lands after it.
  *
- * The same foreign keys refuse a write that passed its session check and lands after the batch.
- *
- * `verification` has no user column, and only its ownership fields say whose a row is: the
- * identifier (a token, or the address itself for email verification and password reset), `$.email`
- * (a pending magic link or sign-up) and `$.userData.id` (a passkey challenge). Nothing else is read,
- * so a row that merely mentions the address, such as another person's `name`, is never touched.
+ * `verification` has no user column: a row is the account's by its identifier (a token, or the
+ * address itself), its `$.email` (a pending magic link) or its `$.userData.id` (a passkey
+ * challenge). One that merely mentions the address is someone else's, and stays.
  */
 export const deleteAccount = async (
-  db: D1Database,
-  { userId, email }: { userId: string; email: string },
+  database: QueryDb,
+  { userId, email }: Record<'userId' | 'email', string>,
 ): Promise<void> => {
-  await db.batch([
-    db.prepare('DELETE FROM vault_record WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM vault_file WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM device_pairing WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM vault_passkey_wrap WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM vault_cli_key WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM vault_account WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM passkey WHERE userId = ?').bind(userId),
-    db.prepare('DELETE FROM account WHERE userId = ?').bind(userId),
-    db.prepare('DELETE FROM session WHERE userId = ?').bind(userId),
-    db
-      .prepare(
-        `DELETE FROM verification
-           WHERE identifier = ? OR lower(identifier) = lower(?)
-              OR (json_valid(value)
-                  AND (json_extract(value, '$.userData.id') = ?
-                    OR lower(json_extract(value, '$.email')) = lower(?)))`,
-      )
-      .bind(userId, email, userId, email),
-    db.prepare('DELETE FROM user WHERE id = ?').bind(userId),
+  await database.batch([
+    ...VAULT_TABLES.map(table => sql`DELETE FROM ${raw(table)} WHERE user_id = ${userId}`),
+    ...AUTH_TABLES.map(table => sql`DELETE FROM ${raw(table)} WHERE userId = ${userId}`),
+    sql`
+      DELETE FROM verification
+      WHERE identifier = ${userId}
+        OR lower(identifier) = lower(${email})
+        OR (
+          json_valid(value)
+          AND (
+            json_extract(value, '$.userData.id') = ${userId}
+            OR lower(json_extract(value, '$.email')) = lower(${email})
+          )
+        )`,
+    sql`DELETE FROM user WHERE id = ${userId}`,
   ]);
 };

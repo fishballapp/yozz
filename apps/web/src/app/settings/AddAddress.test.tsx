@@ -227,6 +227,29 @@ describe('AddAddress', () => {
     expect(fieldValue(page, 'connect-address')).toBe('');
   });
 
+  it('keeps each field mounted and focused while it is typed in', async () => {
+    mocks.lookupResult = foundAt('imap.example.com', null);
+    const page = await mount();
+    const typeTwice = async (id: string) => {
+      const input = page.querySelector<HTMLInputElement>(`#${id}`);
+      input?.focus();
+      for (const value of ['1', '12']) {
+        await act(async () => type(page, id, value));
+        expect(page.querySelector(`#${id}`), id).toBe(input);
+        expect(document.activeElement, id).toBe(input);
+      }
+    };
+
+    for (const id of ['connect-address', 'connect-name']) await typeTwice(id);
+    await toServers(page);
+    for (const server of ['imap', 'smtp']) {
+      for (const part of ['host', 'port']) await typeTwice(`connect-${server}-${part}`);
+    }
+    await submitStep(page);
+    await vi.waitFor(() => expect(openStepOf(page)).toBe('3Password'));
+    for (const id of ['connect-username', 'connect-password']) await typeTwice(id);
+  });
+
   describe('a Google app password', () => {
     it('loses the spaces Google shows it with, for Gmail servers', async () => {
       mocks.lookupResult = GMAIL;

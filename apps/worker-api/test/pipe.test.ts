@@ -74,7 +74,7 @@ const fakeSocket = () => {
   };
 };
 
-const TARGET = { hostname: 'imap.example.com', port: 993 };
+const TARGET = { hostname: 'imap.example.com', port: 993 } as const;
 const ctx = { waitUntil: () => {} };
 
 const pipe = (overrideSend?: () => void) => {

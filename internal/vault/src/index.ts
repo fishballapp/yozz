@@ -10,7 +10,7 @@ import {
   VaultError,
   zkVault,
 } from '@internal/zk-vault';
-import { type CliLoginPayload, CliLoginPayloadSchema } from '@yozz.app/vault-contract';
+import { type CliLoginPayload, CliLoginPayloadSchema } from '@yozz.app/vault-contract/cli-keys';
 
 export {
   type AccountKeys,
@@ -48,6 +48,31 @@ export const {
   openVault,
   rewrapDek,
 } = zkVault({ namespace: 'yozz', localKeyPurposes: ['yozz-cli-cache'] });
+
+const AES_GCM_IV_BYTES = 12;
+const AES_GCM_TAG_BYTES = 16;
+const SEALED_RECORD_OVERHEAD_BYTES = AES_GCM_IV_BYTES + AES_GCM_TAG_BYTES;
+const UTF8_ENCODER = new TextEncoder();
+
+/**
+ * Base64 ciphertext length produced by `vault.encryptRecord` for the given record framing.
+ * Exact when `revision` is specified; defaults to `Number.MAX_SAFE_INTEGER` so pre-write byte-cap
+ * checks get a safe upper bound regardless of the final revision number.
+ */
+export const estimateSealedRecordBytes = ({
+  naturalKey,
+  plaintext,
+  revision = Number.MAX_SAFE_INTEGER,
+}: {
+  readonly naturalKey: string;
+  readonly plaintext: string;
+  readonly revision?: number;
+}): number => {
+  const plaintextBytes = UTF8_ENCODER.encode(
+    JSON.stringify([String(revision), naturalKey, plaintext]),
+  ).length;
+  return Math.ceil((SEALED_RECORD_OVERHEAD_BYTES + plaintextBytes) / 3) * 4;
+};
 
 export const sealCliLogin = (
   tokenKey: CryptoKey,

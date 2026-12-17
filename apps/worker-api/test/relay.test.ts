@@ -1,3 +1,4 @@
+import { connect } from 'cloudflare:sockets';
 import { env } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
@@ -6,6 +7,8 @@ import { getWebOrigin } from '../src/env.ts';
 import { resolvePublicAddress } from '../src/relay/resolve.ts';
 import { isPublicIp, parseRelayTarget } from '../src/relay/target.ts';
 import { applyMigrations } from './apply-migrations.ts';
+
+vi.mock('cloudflare:sockets', () => ({ connect: vi.fn() }));
 
 describe('Relay pure target and IP validation', () => {
   describe('parseRelayTarget', () => {
@@ -367,5 +370,47 @@ describe('Relay route HTTP checks', () => {
     const body = await res.json<{ error: { code: string; message: string } }>();
     expect(body.error.code).toBe('FORBIDDEN');
     expect(body.error.message).toBe('Host is not publicly routable');
+  });
+
+  it('opens the socket with TLS off, to the address that was checked, and pipes it', async () => {
+    const fromMailServer = new TransformStream<Uint8Array, Uint8Array>();
+    const toMailServer = new TransformStream<Uint8Array, Uint8Array>();
+    vi.mocked(connect).mockReturnValue({
+      readable: fromMailServer.readable,
+      writable: toMailServer.writable,
+      opened: Promise.resolve({}),
+      closed: Promise.resolve(),
+      close: async () => {},
+    } as unknown as Socket);
+    const cookie = await getSessionCookie();
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] }),
+    );
+    const piped: Promise<unknown>[] = [];
+
+    const res = await createApp().request(
+      'http://localhost/api/v1/relay?host=imap.example.com&port=993',
+      { headers: { Upgrade: 'websocket', Origin: getWebOrigin(env), Cookie: cookie } },
+      env,
+      { waitUntil: work => piped.push(work) },
+    );
+
+    expect(res.status).toBe(101);
+    expect(vi.mocked(connect).mock.calls).toEqual([
+      [
+        { hostname: '93.184.216.34', port: 993 },
+        { secureTransport: 'off', allowHalfOpen: true },
+      ],
+    ]);
+
+    const browser = res.webSocket;
+    if (!browser) throw new Error('The upgrade answered no WebSocket');
+    browser.accept();
+    browser.send(new Uint8Array([22, 3, 1]));
+    const { value: bytesAtMailServer } = await toMailServer.readable.getReader().read();
+    expect(bytesAtMailServer).toEqual(new Uint8Array([22, 3, 1]));
+
+    await fromMailServer.writable.close();
+    await Promise.all(piped);
   });
 });

@@ -5,63 +5,53 @@ import * as FileSystem from 'effect/FileSystem';
 import * as Path from 'effect/Path';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
-import { UsageError, VaultUnreadable } from '../errors.ts';
+import { usage, vaultUnreadable } from '../errors.ts';
 import { writePrivateFile } from '../files.ts';
 
-const MarksJsonSchema = Schema.fromJsonString(
+/** The highest revision seen of each record, by the record's blind id. */
+const MarksJson = Schema.fromJsonString(
   Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 );
 
-/**
- * This machine's high-water mark per record id, in `<dir>/revision-marks.json`: the rollback
- * defence, trust on first use for a record not seen yet. The file is the only copy, read on every
- * question, so a mark another `yozz` run raised meanwhile counts at once. A raise re-reads it, keeps
- * the higher mark and lands by rename, so a mark is never lowered and a crash leaves the old file
- * whole. The promises reject with the CLI's own errors.
- *
- * ponytail: two runs raising at the same instant can still lose one raise between the re-read and
- * the rename (a lock file would close it). The lost mark falls back to trust on first use for that
- * record, which a replay must then also hit; un-park if marks are ever seen to drop.
- */
-export const fileRevisionMarks = Effect.fn('vault.fileRevisionMarks')(function* (dir: string) {
+export const fileRevisionMarks = Effect.fn('vault.fileRevisionMarks')(function* (
+  stateDirectory: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const file = path.join(dir, 'revision-marks.json');
-
-  const read = fs.readFileString(file).pipe(
+  const marksFile = path.join(stateDirectory, 'revision-marks.json');
+  const readMarks = fs.readFileString(marksFile).pipe(
     Effect.catchReason('PlatformError', 'NotFound', () => Effect.succeed('{}')),
-    Effect.flatMap(Schema.decodeUnknownEffect(MarksJsonSchema)),
-    Effect.mapError(
-      () =>
-        new VaultUnreadable({
-          message: `The revision marks are unreadable (delete them to trust the server's records again): ${file}`,
-        }),
+    Effect.flatMap(Schema.decodeUnknownEffect(MarksJson)),
+    Effect.mapError(() =>
+      vaultUnreadable(
+        `The revision marks are unreadable (delete them to trust the server's records again): ${marksFile}`,
+      ),
     ),
   );
-  // Read once up front, so a corrupt file fails before the vault is used.
-  yield* read;
-  const writing = yield* Semaphore.make(1);
-  const run = Effect.runPromiseWith(
-    yield* Effect.context<FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom>(),
-  );
+  // Read once now, so unreadable marks fail the command before any record is opened.
+  yield* readMarks;
 
-  const raise = (id: string, revision: number) =>
-    Effect.gen(function* () {
-      const onDisk = yield* read;
-      const text = yield* Schema.encodeEffect(MarksJsonSchema)({
-        ...onDisk,
-        [id]: Math.max(onDisk[id] ?? revision, revision),
-      }).pipe(Effect.orDie);
-      yield* writePrivateFile(file, text).pipe(
-        Effect.mapError(
-          ({ message }) =>
-            new UsageError({ message: `The revision marks can't be stored at ${dir}: ${message}` }),
-        ),
-      );
-    }).pipe(Semaphore.withPermit(writing));
-
+  const raise = Effect.fnUntraced(function* (recordId: string, revision: number) {
+    const marks = yield* readMarks;
+    const raised = { ...marks, [recordId]: Math.max(marks[recordId] ?? revision, revision) };
+    const marksJson = yield* Schema.encodeEffect(MarksJson)(raised).pipe(Effect.orDie);
+    yield* writePrivateFile(marksFile, marksJson);
+  });
+  const writeLock = yield* Semaphore.make(1);
+  const services = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+  >();
+  const runPromise = Effect.runPromiseWith(services);
   return {
-    highWaterMark: id => run(Effect.map(read, marks => marks[id])),
-    raiseTo: (id, revision) => run(raise(id, revision)),
+    highWaterMark: recordId => runPromise(Effect.map(readMarks, marks => marks[recordId])),
+    raiseTo: (recordId, revision) =>
+      runPromise(
+        raise(recordId, revision).pipe(
+          Effect.mapError(({ message }) =>
+            usage(`The revision marks can't be stored at ${stateDirectory}: ${message}`),
+          ),
+          Semaphore.withPermit(writeLock),
+        ),
+      ),
   } satisfies RevisionMarks;
 });

@@ -1,504 +1,249 @@
 import { type VaultApi, VaultApiError } from '@yozz.app/mail/vault/api';
 import type { EncryptedRecord } from '@yozz.app/vault';
+import { ApiErrorCodeSchema, ApiErrorResponseSchema } from '@yozz.app/vault-contract';
 import {
-  ACCOUNT_HEADER,
-  ApiErrorCodeSchema,
-  ApiErrorResponseSchema,
+  type CreateCliKeyRequest,
+  CreateCliKeyResponseSchema,
+  ListCliKeysResponseSchema,
+} from '@yozz.app/vault-contract/cli-keys';
+import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
+import {
   type ApprovePairingRequest,
-  type ApproverPairingStatusResponse,
   ApproverPairingStatusResponseSchema,
   type ClaimPairingRequest,
-  type ClaimPairingResponse,
   ClaimPairingResponseSchema,
-  type CliKeySummary,
-  type CreateCliKeyRequest,
-  type CreateCliKeyResponse,
-  CreateCliKeyResponseSchema,
-  type CreateFromNewDevicePairingResponse,
   CreateFromNewDevicePairingResponseSchema,
-  type CreateFromUnlockedPairingResponse,
   CreateFromUnlockedPairingResponseSchema,
-  type FinalizePasskeyIntent,
-  type FinalizeUnlockResponse,
-  FinalizeUnlockResponseSchema,
-  ListCliKeysResponseSchema,
+  type PollPairingRequest,
+  PollPairingResponseSchema,
+  type RedeemPairingRequest,
+  RedeemPairingResponseSchema,
+} from '@yozz.app/vault-contract/pairing';
+import {
   ListFilesResponseSchema,
   ListRecordsResponseSchema,
-  PasskeyWrapResponseSchema,
-  type PollPairingRequest,
-  type PollPairingResponse,
-  PollPairingResponseSchema,
   type PutPrecondition,
-  type RedeemPairingRequest,
-  type RedeemPairingResponse,
-  RedeemPairingResponseSchema,
-  type RemovePasskeyResponse,
-  RemovePasskeyResponseSchema,
-  type UnlockStatusV2Response,
-  UnlockStatusV2ResponseSchema,
   type VaultRecordEnvelope,
   VaultRecordEnvelopeSchema,
-} from '@yozz.app/vault-contract';
+} from '@yozz.app/vault-contract/records';
+import {
+  type ChangePasswordRequest,
+  type FinalizeUnlockRequest,
+  FinalizeUnlockResponseSchema,
+  PasskeyWrapResponseSchema,
+  RemovePasskeyResponseSchema,
+  UnlockStatusV2ResponseSchema,
+} from '@yozz.app/vault-contract/unlock';
 import { getApiBaseUrl } from './api-base-url';
 
-/** Every request names `account`, which the Worker refuses under any other account's session or none. */
-export type AccountVaultApi = VaultApi & {
-  readonly getUnlockStatus: () => Promise<UnlockStatusV2Response>;
-  readonly getPasskeyWrap: (credentialId: string) => Promise<string>;
-  readonly finalizePasswordUnlock: (input: {
-    readonly isNewVault: boolean;
-    readonly wrappedDek: string;
-    readonly authValue: string;
-  }) => Promise<FinalizeUnlockResponse>;
-  /** `currentAuthValue` proves the current password; the Worker changes the credential and the wrap together. */
-  readonly changePassword: (input: {
-    readonly currentAuthValue: string;
-    readonly newAuthValue: string;
-    readonly wrappedDek: string;
-  }) => Promise<FinalizeUnlockResponse>;
-  readonly finalizePasskeyUnlock: (input: {
-    readonly isNewVault: boolean;
-    readonly intent?: FinalizePasskeyIntent;
-    readonly expectedVaultCreatedAt?: number;
-    readonly credentialId: string;
-    readonly wrappedDek: string;
-  }) => Promise<FinalizeUnlockResponse>;
-  /** The passkey and its wrap of the DEK, together; refused for the last passkey that can sign in. Needs a fresh session. */
-  readonly removePasskey: (credentialId: string) => Promise<RemovePasskeyResponse>;
-  readonly resetVault: () => Promise<void>;
-  /** The DEK wrapped to a CLI's key; the bearer is answered this once. Needs a fresh session. */
-  readonly createCliKey: (input: CreateCliKeyRequest) => Promise<CreateCliKeyResponse>;
-  readonly listCliKeys: () => Promise<readonly CliKeySummary[]>;
-  /** Needs a fresh session. */
-  readonly revokeCliKey: (keyId: string) => Promise<void>;
-  /** Direction A: opens a short-lived pairing slot bound to this session. Needs a fresh session. */
-  readonly createPairing: () => Promise<CreateFromUnlockedPairingResponse>;
-  /** Checks status of this session's Direction A slot or a Direction B slot being approved. */
-  readonly getPairingStatus: (pairingId: string) => Promise<ApproverPairingStatusResponse>;
-  /** Approves a claimed Direction A or Direction B pairing slot with a wrapped DEK. Needs a fresh session. */
-  readonly approvePairing: (input: ApprovePairingRequest) => Promise<void>;
-  /** Denies a claimed Direction A or Direction B pairing slot. */
-  readonly rejectPairing: (pairingId: string) => Promise<void>;
-  /** Cancels this session's own Direction A pairing slot before approval. */
-  readonly cancelPairing: (pairingId: string) => Promise<void>;
-  /** The signed-in user and everything stored for them; needs a fresh session. */
-  readonly deleteAccount: () => Promise<void>;
-};
+type ResponseParser<T> = { parse: (data: unknown) => T };
+type PasswordFinalizeInput = Omit<Extract<FinalizeUnlockRequest, { mode: 'password' }>, 'mode'>;
+type PasskeyFinalizeInput = Omit<Extract<FinalizeUnlockRequest, { mode: 'passkey' }>, 'mode'>;
 
-/** Unauthenticated new-device endpoints used while pairing a browser before it has a session. */
-export type PairingApiClient = {
-  readonly createAnonymousPairing: (
-    devicePublicKey: string,
-  ) => Promise<CreateFromNewDevicePairingResponse>;
-  readonly claimPairing: (input: ClaimPairingRequest) => Promise<ClaimPairingResponse>;
-  readonly pollPairing: (input: PollPairingRequest) => Promise<PollPairingResponse>;
-  readonly redeemPairing: (input: RedeemPairingRequest) => Promise<RedeemPairingResponse>;
-};
+const VAULT_API_PREFIX = '/api/v1/vault';
+const PAIRING_API_PREFIX = '/api/v1/pairings';
+const OCTET_STREAM_HEADERS = { 'Content-Type': 'application/octet-stream' };
 
-/** Names no account, so all it can do is hand out a client that does. */
-export type VaultApiClient = {
-  readonly forAccount: (userId: string) => AccountVaultApi;
-};
+const afterQuery = (after?: string) =>
+  after === undefined ? '' : `?after=${encodeURIComponent(after)}`;
 
-const parseErrorResponse = async (res: Response): Promise<VaultApiError> => {
+const parseErrorResponse = async (response: Response): Promise<VaultApiError> => {
   try {
-    const json: unknown = await res.json();
-    const parsed = ApiErrorResponseSchema.safeParse(json);
-    if (parsed.success) {
-      return new VaultApiError(parsed.data.error.code, parsed.data.error.message, res.status);
+    const body = (await response.json()) as { code?: unknown; message?: unknown } | null;
+    const structuredError = ApiErrorResponseSchema.safeParse(body).data;
+    if (structuredError) {
+      return new VaultApiError(
+        structuredError.error.code,
+        structuredError.error.message,
+        response.status,
+      );
     }
-    // Better Auth plugin endpoints return `{ code, message }` at the top level.
-    if (json !== null && typeof json === 'object' && 'code' in json) {
-      const code = ApiErrorCodeSchema.safeParse((json as { code: unknown }).code);
-      if (code.success) {
-        const message =
-          'message' in json && typeof (json as { message: unknown }).message === 'string'
-            ? (json as { message: string }).message
-            : code.data;
-        return new VaultApiError(code.data, message, res.status);
-      }
-    }
+    const code =
+      body && typeof body === 'object' ? ApiErrorCodeSchema.safeParse(body.code).data : null;
+    const message = typeof body?.message === 'string' ? body.message : code;
+    if (code && message) return new VaultApiError(code, message, response.status);
   } catch {}
   return new VaultApiError(
     'INTERNAL_ERROR',
-    `HTTP request failed with status ${res.status}`,
-    res.status,
+    `HTTP request failed with status ${response.status}`,
+    response.status,
   );
 };
 
-const createAccountVaultApi = (
-  baseUrl: string,
-  customFetch: typeof fetch,
-  account: string,
-): AccountVaultApi => {
-  const request = async (path: string, init?: RequestInit): Promise<Response> => {
-    const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
+const createRequester = (baseUrl: string, customFetch: typeof fetch, accountId?: string) => {
+  const rootUrl = baseUrl.replace(/\/+$/, '');
+
+  const send = async (method: string, path: string, body?: BodyInit, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
-    if (!headers.has('Content-Type') && init?.body) {
-      headers.set('Content-Type', 'application/json');
-    }
-    headers.set(ACCOUNT_HEADER, account);
-
+    if (!headers.has('Content-Type') && body) headers.set('Content-Type', 'application/json');
+    if (accountId !== undefined) headers.set(ACCOUNT_HEADER, accountId);
+    let response: Response;
     try {
-      return await customFetch(url, {
-        ...init,
-        headers,
-        credentials: 'include',
-      });
-    } catch (err) {
-      throw new VaultApiError('NETWORK_ERROR', `Network error: ${String(err)}`, 0);
+      const requestInit: RequestInit = { credentials: 'include', ...init, method, headers };
+      if (body !== undefined) requestInit.body = body;
+      response = await customFetch(`${rootUrl}${path}`, requestInit);
+    } catch (error) {
+      throw new VaultApiError('NETWORK_ERROR', `Network error: ${String(error)}`, 0);
     }
+    if (!response.ok) throw await parseErrorResponse(response);
+    return response;
   };
 
-  const get = async (type: string, id: string): Promise<VaultRecordEnvelope | null> => {
-    const res = await request(
-      `/api/v1/vault/records/${encodeURIComponent(type)}/${encodeURIComponent(id)}`,
-      { method: 'GET' },
+  const serializeBody = (payload?: unknown) =>
+    payload === undefined ? undefined : JSON.stringify(payload);
+
+  const requestJson = async <T>(
+    method: string,
+    path: string,
+    schema: ResponseParser<T>,
+    payload?: unknown,
+    credentials?: RequestCredentials,
+  ) =>
+    schema.parse(
+      await (
+        await send(method, path, serializeBody(payload), credentials ? { credentials } : undefined)
+      ).json(),
     );
 
-    if (res.status === 404) {
-      return null;
-    }
-
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-
-    const json = await res.json();
-    return VaultRecordEnvelopeSchema.parse(json);
+  const requestEmpty = async (method: string, path: string, payload?: unknown) => {
+    await send(method, path, serializeBody(payload));
   };
 
-  /** The cursor is the recursion. */
-  const list = async function* (type: string, after?: string): AsyncGenerator<VaultRecordEnvelope> {
-    const query = after === undefined ? '' : `?after=${encodeURIComponent(after)}`;
-    const res = await request(`/api/v1/vault/records/${encodeURIComponent(type)}${query}`, {
-      method: 'GET',
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-
-    const page = ListRecordsResponseSchema.parse(await res.json());
-    yield* page.records;
-    if (page.nextCursor !== null) {
-      yield* list(type, page.nextCursor);
-    }
-  };
-
-  const put = async (
-    record: EncryptedRecord,
-    revision: number,
-    precondition?: PutPrecondition,
-  ): Promise<void> => {
-    const res = await request(
-      `/api/v1/vault/records/${encodeURIComponent(record.type)}/${encodeURIComponent(record.id)}`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({
-          ciphertext: record.ciphertext,
-          revision,
-          ...(precondition === undefined ? {} : { precondition }),
-        }),
-      },
-    );
-
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const remove = async (type: string, id: string, ifRevision?: number): Promise<void> => {
-    const query = ifRevision === undefined ? '' : `?ifRevision=${ifRevision}`;
-    const res = await request(
-      `/api/v1/vault/records/${encodeURIComponent(type)}/${encodeURIComponent(id)}${query}`,
-      { method: 'DELETE' },
-    );
-
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const filePath = (fileId: string) => `/api/v1/vault/files/${encodeURIComponent(fileId)}`;
-
-  const putFile: AccountVaultApi['putFile'] = async (fileId, ciphertext) => {
-    const res = await request(filePath(fileId), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: ciphertext,
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const getFile: AccountVaultApi['getFile'] = async fileId => {
-    const res = await request(filePath(fileId), { method: 'GET' });
-    if (res.status === 404) {
-      return null;
-    }
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    try {
-      return new Uint8Array(await res.arrayBuffer());
-    } catch (err) {
-      throw new VaultApiError('NETWORK_ERROR', `Network error: ${String(err)}`, 0);
-    }
-  };
-
-  const listFiles: AccountVaultApi['listFiles'] = async after => {
-    const query = after === undefined ? '' : `?after=${encodeURIComponent(after)}`;
-    const res = await request(`/api/v1/vault/files${query}`, { method: 'GET' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return ListFilesResponseSchema.parse(await res.json());
-  };
-
-  const removeFile: AccountVaultApi['removeFile'] = async fileId => {
-    const res = await request(filePath(fileId), { method: 'DELETE' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const getUnlockStatus = async (): Promise<UnlockStatusV2Response> => {
-    const res = await request('/api/v1/vault/unlock?v=2', { method: 'GET' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    const json = await res.json();
-    return UnlockStatusV2ResponseSchema.parse(json);
-  };
-
-  const getPasskeyWrap = async (credentialId: string): Promise<string> => {
-    const res = await request(`/api/v1/vault/unlock/passkey/${encodeURIComponent(credentialId)}`, {
-      method: 'GET',
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    const json = await res.json();
-    const parsed = PasskeyWrapResponseSchema.parse(json);
-    return parsed.wrappedDek;
-  };
-
-  const finalizePasswordUnlock: AccountVaultApi['finalizePasswordUnlock'] = async input => {
-    const res = await request('/api/v1/vault/unlock', {
-      method: 'PUT',
-      body: JSON.stringify({ mode: 'password', ...input }),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return FinalizeUnlockResponseSchema.parse(await res.json());
-  };
-
-  const changePassword: AccountVaultApi['changePassword'] = async input => {
-    const res = await request('/api/v1/vault/unlock/password', {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return FinalizeUnlockResponseSchema.parse(await res.json());
-  };
-
-  const finalizePasskeyUnlock: AccountVaultApi['finalizePasskeyUnlock'] = async input => {
-    const res = await request('/api/v1/vault/unlock', {
-      method: 'PUT',
-      body: JSON.stringify({ mode: 'passkey', ...input }),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return FinalizeUnlockResponseSchema.parse(await res.json());
-  };
-
-  const removePasskey = async (credentialId: string): Promise<RemovePasskeyResponse> => {
-    const res = await request(`/api/v1/vault/unlock/passkey/${encodeURIComponent(credentialId)}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return RemovePasskeyResponseSchema.parse(await res.json());
-  };
-
-  const resetVault = async (): Promise<void> => {
-    const res = await request('/api/v1/vault', { method: 'DELETE' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const createCliKey: AccountVaultApi['createCliKey'] = async input => {
-    const res = await request('/api/v1/vault/cli-keys', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return CreateCliKeyResponseSchema.parse(await res.json());
-  };
-
-  const listCliKeys = async (): Promise<readonly CliKeySummary[]> => {
-    const res = await request('/api/v1/vault/cli-keys', { method: 'GET' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return ListCliKeysResponseSchema.parse(await res.json()).keys;
-  };
-
-  const revokeCliKey = async (keyId: string): Promise<void> => {
-    const res = await request(`/api/v1/vault/cli-keys/${encodeURIComponent(keyId)}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const createPairing = async (): Promise<CreateFromUnlockedPairingResponse> => {
-    const res = await request('/api/v1/vault/pairings', { method: 'POST' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return CreateFromUnlockedPairingResponseSchema.parse(await res.json());
-  };
-
-  const getPairingStatus = async (pairingId: string): Promise<ApproverPairingStatusResponse> => {
-    const res = await request('/api/v1/vault/pairings/status', {
-      method: 'POST',
-      body: JSON.stringify({ pairingId }),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-    return ApproverPairingStatusResponseSchema.parse(await res.json());
-  };
-
-  const approvePairing: AccountVaultApi['approvePairing'] = async input => {
-    const res = await request('/api/v1/vault/pairings/approve', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const rejectPairing = async (pairingId: string): Promise<void> => {
-    const res = await request('/api/v1/vault/pairings/reject', {
-      method: 'POST',
-      body: JSON.stringify({ pairingId }),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const cancelPairing = async (pairingId: string): Promise<void> => {
-    const res = await request('/api/v1/vault/pairings/cancel', {
-      method: 'POST',
-      body: JSON.stringify({ pairingId }),
-    });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  const deleteAccount = async (): Promise<void> => {
-    const res = await request('/api/v1/account', { method: 'DELETE' });
-    if (!res.ok) {
-      throw await parseErrorResponse(res);
-    }
-  };
-
-  return {
-    get,
-    list,
-    put,
-    remove,
-    putFile,
-    getFile,
-    listFiles,
-    removeFile,
-    getUnlockStatus,
-    getPasskeyWrap,
-    finalizePasswordUnlock,
-    changePassword,
-    finalizePasskeyUnlock,
-    removePasskey,
-    resetVault,
-    createCliKey,
-    listCliKeys,
-    revokeCliKey,
-    createPairing,
-    getPairingStatus,
-    approvePairing,
-    rejectPairing,
-    cancelPairing,
-    deleteAccount,
-  };
+  return { send, requestJson, requestEmpty };
 };
+
+const createAccountVaultApi = (baseUrl: string, customFetch: typeof fetch, accountId: string) => {
+  const { send, requestJson, requestEmpty } = createRequester(baseUrl, customFetch, accountId);
+
+  const getOptional = (path: string) =>
+    send('GET', path).catch(error =>
+      error instanceof VaultApiError && error.status === 404 ? null : Promise.reject(error),
+    );
+  const recordPath = (type: string, recordId: string) =>
+    `${VAULT_API_PREFIX}/records/${encodeURIComponent(type)}/${encodeURIComponent(recordId)}`;
+  const filePath = (fileId: string) => `${VAULT_API_PREFIX}/files/${encodeURIComponent(fileId)}`;
+  const passkeyPath = (credentialId: string) =>
+    `/unlock/passkey/${encodeURIComponent(credentialId)}`;
+  const vaultGet = <T>(subpath: string, schema: ResponseParser<T>) =>
+    requestJson('GET', `${VAULT_API_PREFIX}${subpath}`, schema);
+  const vaultPost = <T>(subpath: string, schema: ResponseParser<T>, payload?: unknown) =>
+    requestJson('POST', `${VAULT_API_PREFIX}${subpath}`, schema, payload);
+  const vaultSend = (method: string, subpath: string, payload?: unknown) =>
+    requestEmpty(method, `${VAULT_API_PREFIX}${subpath}`, payload);
+  const finalizeUnlock = (payload: FinalizeUnlockRequest) =>
+    requestJson('PUT', `${VAULT_API_PREFIX}/unlock`, FinalizeUnlockResponseSchema, payload);
+
+  async function* list(type: string, after?: string): AsyncGenerator<VaultRecordEnvelope> {
+    const page = await vaultGet(
+      `/records/${encodeURIComponent(type)}${afterQuery(after)}`,
+      ListRecordsResponseSchema,
+    );
+    yield* page.records;
+    if (page.nextCursor !== null) yield* list(type, page.nextCursor);
+  }
+
+  const api = {
+    get: async (type: string, recordId: string) => {
+      const response = await getOptional(recordPath(type, recordId));
+      return response && VaultRecordEnvelopeSchema.parse(await response.json());
+    },
+    list,
+    put: (record: EncryptedRecord, revision: number, precondition?: PutPrecondition) => {
+      const body = {
+        ciphertext: record.ciphertext,
+        revision,
+        ...(precondition && { precondition }),
+      };
+      return requestEmpty('PUT', recordPath(record.type, record.id), body);
+    },
+    remove: (type: string, recordId: string, ifRevision?: number) =>
+      requestEmpty(
+        'DELETE',
+        `${recordPath(type, recordId)}${ifRevision === undefined ? '' : `?ifRevision=${ifRevision}`}`,
+      ),
+    putFile: async (fileId: string, body: Uint8Array<ArrayBuffer>) => {
+      await send('PUT', filePath(fileId), body, { headers: OCTET_STREAM_HEADERS });
+    },
+    getFile: async (fileId: string): Promise<Uint8Array<ArrayBuffer> | null> => {
+      const response = await getOptional(filePath(fileId));
+      if (response === null) return null;
+      try {
+        return new Uint8Array(await response.arrayBuffer());
+      } catch (error) {
+        throw new VaultApiError('NETWORK_ERROR', `Network error: ${String(error)}`, 0);
+      }
+    },
+    listFiles: (after?: string) => vaultGet(`/files${afterQuery(after)}`, ListFilesResponseSchema),
+    removeFile: (fileId: string) => requestEmpty('DELETE', filePath(fileId)),
+    getUnlockStatus: () => vaultGet('/unlock?v=2', UnlockStatusV2ResponseSchema),
+    getPasskeyWrap: async (credentialId: string) =>
+      (await vaultGet(passkeyPath(credentialId), PasskeyWrapResponseSchema)).wrappedDek,
+    finalizePasswordUnlock: (input: PasswordFinalizeInput) =>
+      finalizeUnlock({ mode: 'password', ...input }),
+    changePassword: (input: ChangePasswordRequest) =>
+      requestJson(
+        'PUT',
+        `${VAULT_API_PREFIX}/unlock/password`,
+        FinalizeUnlockResponseSchema,
+        input,
+      ),
+    finalizePasskeyUnlock: (input: PasskeyFinalizeInput) =>
+      finalizeUnlock({ mode: 'passkey', ...input }),
+    removePasskey: (credentialId: string) =>
+      requestJson(
+        'DELETE',
+        `${VAULT_API_PREFIX}${passkeyPath(credentialId)}`,
+        RemovePasskeyResponseSchema,
+      ),
+    resetVault: () => vaultSend('DELETE', ''),
+    createCliKey: (input: CreateCliKeyRequest) =>
+      vaultPost('/cli-keys', CreateCliKeyResponseSchema, input),
+    listCliKeys: async () => (await vaultGet('/cli-keys', ListCliKeysResponseSchema)).keys,
+    revokeCliKey: (keyId: string) => vaultSend('DELETE', `/cli-keys/${encodeURIComponent(keyId)}`),
+    createPairing: () => vaultPost('/pairings', CreateFromUnlockedPairingResponseSchema),
+    getPairingStatus: (pairingId: string) =>
+      vaultPost('/pairings/status', ApproverPairingStatusResponseSchema, { pairingId }),
+    approvePairing: (input: ApprovePairingRequest) => vaultSend('POST', '/pairings/approve', input),
+    rejectPairing: (pairingId: string) => vaultSend('POST', '/pairings/reject', { pairingId }),
+    cancelPairing: (pairingId: string) => vaultSend('POST', '/pairings/cancel', { pairingId }),
+    deleteAccount: () => requestEmpty('DELETE', '/api/v1/account'),
+  };
+  return api satisfies VaultApi;
+};
+
+export type AccountVaultApi = ReturnType<typeof createAccountVaultApi>;
+export type VaultApiClient = { readonly forAccount: (userId: string) => AccountVaultApi };
 
 export const createVaultApiClient = (
   baseUrl = getApiBaseUrl(),
-  customFetch: typeof fetch = fetch,
+  customFetch = fetch,
 ): VaultApiClient => ({
   forAccount: userId => createAccountVaultApi(baseUrl, customFetch, userId),
 });
 
 export const vaultApi = createVaultApiClient();
 
-export const createPairingApiClient = (
-  baseUrl = getApiBaseUrl(),
-  customFetch: typeof fetch = fetch,
-): PairingApiClient => {
-  const postJson = async (
+export const createPairingApiClient = (baseUrl = getApiBaseUrl(), customFetch = fetch) => {
+  const { requestJson } = createRequester(baseUrl, customFetch);
+  const postPairing = <T>(
     path: string,
-    body: unknown,
-    credentials: RequestCredentials,
-  ): Promise<Response> => {
-    const url = `${baseUrl.replace(/\/+$/, '')}${path}`;
-    try {
-      return await customFetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        credentials,
-      });
-    } catch (err) {
-      throw new VaultApiError('NETWORK_ERROR', `Network error: ${String(err)}`, 0);
-    }
-  };
-
+    schema: ResponseParser<T>,
+    payload: unknown,
+    credentials: RequestCredentials = 'omit',
+  ) => requestJson('POST', path, schema, payload, credentials);
   return {
-    createAnonymousPairing: async devicePublicKey => {
-      const res = await postJson('/api/v1/pairings', { devicePublicKey }, 'omit');
-      if (!res.ok) throw await parseErrorResponse(res);
-      return CreateFromNewDevicePairingResponseSchema.parse(await res.json());
-    },
-    claimPairing: async input => {
-      const res = await postJson('/api/v1/pairings/claim', input, 'omit');
-      if (!res.ok) throw await parseErrorResponse(res);
-      return ClaimPairingResponseSchema.parse(await res.json());
-    },
-    pollPairing: async input => {
-      const res = await postJson('/api/v1/pairings/poll', input, 'omit');
-      if (!res.ok) throw await parseErrorResponse(res);
-      return PollPairingResponseSchema.parse(await res.json());
-    },
-    redeemPairing: async input => {
-      const res = await postJson('/api/auth/device-pairing/redeem', input, 'include');
-      if (!res.ok) throw await parseErrorResponse(res);
-      return RedeemPairingResponseSchema.parse(await res.json());
-    },
+    createAnonymousPairing: (devicePublicKey: string) =>
+      postPairing(PAIRING_API_PREFIX, CreateFromNewDevicePairingResponseSchema, {
+        devicePublicKey,
+      }),
+    claimPairing: (input: ClaimPairingRequest) =>
+      postPairing(`${PAIRING_API_PREFIX}/claim`, ClaimPairingResponseSchema, input),
+    pollPairing: (input: PollPairingRequest) =>
+      postPairing(`${PAIRING_API_PREFIX}/poll`, PollPairingResponseSchema, input),
+    redeemPairing: (input: RedeemPairingRequest) =>
+      postPairing('/api/auth/device-pairing/redeem', RedeemPairingResponseSchema, input, 'include'),
   };
 };
 
+export type PairingApiClient = ReturnType<typeof createPairingApiClient>;
 export const pairingApi = createPairingApiClient();

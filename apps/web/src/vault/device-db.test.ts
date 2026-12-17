@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { openDeviceDb, STORES } from './device-db';
+import { getSharedDeviceDb, openDeviceDb, STORES } from './device-db';
 
 /** The database as a version-6 device left it, with the `tls-pins` store pinning used to fill. */
 const openVersion6 = (idb: IDBFactory): Promise<void> =>
@@ -66,5 +66,22 @@ describe('device db', () => {
     db.close();
     // A body written before `unsubscribe` was kept would read as offering nothing.
     expect(counts).toEqual([0, 1]);
+  });
+
+  it('pools one shared connection per factory and reopens after versionchange or close', async () => {
+    const idb = new IDBFactory();
+    const first = await getSharedDeviceDb(idb);
+    const second = await getSharedDeviceDb(idb);
+    expect(second).toBe(first);
+
+    await new Promise<void>((resolve, reject) => {
+      const req = idb.deleteDatabase('yozz-device-state');
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(new Error('blocked by pooled connection'));
+    });
+
+    const reopened = await getSharedDeviceDb(idb);
+    expect(reopened).not.toBe(first);
   });
 });

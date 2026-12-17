@@ -2,33 +2,27 @@ export {
   type CopyUid,
   copiedUid,
   createImapClient,
-  type ImapAddress,
   type ImapClient,
   type ImapClientOptions,
-  type ImapEnvelope,
-  type ImapIdle,
-  type ImapMailbox,
   type ImapMessageAttachmentNames,
-  type ImapMessageSummary,
-  type ImapRawMessage,
-  type ImapResponseCode,
   type ImapSelected,
-  type ImapUntagged,
 } from './client.ts';
 export type { UidSearchCriteria, UidSearchCriterion } from './commands.ts';
-export type { ImapFetchItem } from './envelope.ts';
+export type { ImapMessageSummary, ImapRawMessage } from './fetch-projection.ts';
+export type { ImapIdle } from './idle.ts';
 export {
+  type ImapAddress,
   type ImapContinuation,
+  type ImapEnvelope,
+  type ImapFetchItem,
+  type ImapMailbox,
   type ImapResponse,
   type ImapTagged,
+  type ImapUntagged,
   parseResponse,
 } from './response.ts';
+export type { ImapFailure, ImapResponseCode, ImapResult } from './result.ts';
 export { decodeRfc2047 } from './rfc2047.ts';
-export type {
-  ImapFailure,
-  ImapResult,
-  ImapToken,
-} from './tokenizer.ts';
-export { DEFAULT_MAX_LITERAL_BYTES } from './tokenizer.ts';
+export { DEFAULT_MAX_LITERAL_BYTES, type ImapToken } from './tokenizer.ts';
 export type { ByteDuplex } from './transport.ts';
 export { MAX_UID_SET_LENGTH, uidSets } from './uid-set.ts';
