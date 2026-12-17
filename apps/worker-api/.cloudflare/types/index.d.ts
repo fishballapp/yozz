@@ -13,7 +13,7 @@ declare namespace Cloudflare {
 }
 interface Env extends Cloudflare.Env {}
 
-// Runtime types generated with workerd@1.20261207.1 2026-06-21 nodejs_compat
+// Runtime types generated with workerd@1.20261207.1 2026-12-01 disable_request_signal
 // Begin runtime types
 /*! *****************************************************************************
 Copyright (c) Cloudflare. All rights reserved.

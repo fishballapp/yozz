@@ -1,10 +1,11 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
-// `src/temporal.ts` forces the Temporal polyfill over the runtime's own, and a test file has no
-// entry to import it first: a setup file runs before the test's module graph loads.
 export default defineConfig({
-  test: { setupFiles: ['./src/temporal.ts'] },
+  // Vitest 5 enables `fsModuleCache` by default, and `@cloudflare/vitest-plugin` inlines the entire
+  // warm module snapshot into a single WebSocket message that exceeds `workerd`'s 32 MiB limit
+  // (`1009 Message is too large`, cloudflare/workers-sdk#16349). Remove once upstream fixes it.
+  test: { fsModuleCache: false },
   plugins: [
     cloudflareTest({
       config: true,

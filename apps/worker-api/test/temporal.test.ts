@@ -1,6 +1,4 @@
 import { expect, it } from 'vitest';
-import entry from '../src/index.ts?raw';
-import { nativeTemporal } from '../src/temporal.ts';
 
 const sources = import.meta.glob<string>(['../src/**/*.ts', '!../src/**/*.test.ts'], {
   query: '?raw',
@@ -8,21 +6,16 @@ const sources = import.meta.glob<string>(['../src/**/*.ts', '!../src/**/*.test.t
   eager: true,
 });
 
-// workerd ships a native Temporal, and prod runs the polyfill instead: without the swap the suite
-// would pass against an implementation prod never executes.
-it('swaps the runtime own Temporal for the polyfill', () => {
-  expect(globalThis.Temporal).not.toBe(nativeTemporal);
+// This suite runs inside real workerd with `cloudflare.config.ts` (`compatibilityDate >= 2026-12-01`).
+// Assert that the Worker runtime exposes native Temporal (not a JS polyfill).
+it('exposes native Temporal in workerd', () => {
+  expect(typeof globalThis.Temporal).toBe('object');
+  expect(Function.prototype.toString.call(Temporal.Instant)).toContain('[native code]');
+  expect(Temporal.Instant.fromEpochMilliseconds(0).toString()).toBe('1970-01-01T00:00:00Z');
+  expect(typeof Date.prototype.toTemporalInstant).toBe('function');
 });
 
-// Nothing in the suite fails if the entry loses the import, since the setup file installs it too.
-it('installs the swap in the entry, before anything else', () => {
-  const firstStatement = entry
-    .split('\n')
-    .find(line => line.trim() !== '' && !line.trim().startsWith('//'));
-  expect(firstStatement).toBe("import './temporal.ts';");
-});
-
-// The runtime's `Temporal.Now` reads the UNIX epoch inside a Durable Object; the clock is `Date.now()`.
+// Worker code reads the clock through `Date.now()` rather than `Temporal.Now`.
 it('never reads the clock through Temporal.Now', () => {
   const withoutComments = (source: string): string =>
     source.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/\/\/.*$/gm, '');

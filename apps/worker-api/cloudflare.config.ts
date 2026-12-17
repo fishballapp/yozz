@@ -5,8 +5,10 @@ export default defineConfig(({ mode }) => ({
   worker: {
     name: 'yozz-api',
     entrypoint: './src/index.ts',
-    compatibilityDate: '2026-06-21',
-    compatibilityFlags: ['nodejs_compat'],
+    compatibilityDate: '2026-12-01',
+    // Prevent incoming Request.signal aborts from interrupting Effect request fibers (default
+    // flipped on 2026-11-17). `nodejs_compat` is on by default from 2026-08-04.
+    compatibilityFlags: ['disable_request_signal'],
     // Its domain, api.yozz.app, is attached on production builds only: omitting it during `cf dev`
     // and tests keeps local requests on localhost instead of adopting the production hostname.
     ...(mode !== 'development' && mode !== 'test' && { domains: ['api.yozz.app'] }),
