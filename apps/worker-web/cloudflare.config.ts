@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => ({
   accountId: 'ef1db00eff7bafcb12e7acb5754d1377',
   worker: {
     name: 'yozz-web',
-    compatibilityDate: '2026-06-21',
+    compatibilityDate: '2026-12-01',
     // The app's only hostname. Omit during `cf dev` (mode === 'development') so local requests
     // stay on localhost instead of adopting the production hostname.
     ...(mode !== 'development' && { domains: ['mail.yozz.app'] }),
