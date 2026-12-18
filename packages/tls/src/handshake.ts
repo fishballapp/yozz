@@ -93,8 +93,7 @@ export const runHandshake = async (
   options: StartTlsOptions,
   { replay, onAeadRecord }: InternalHandshakeOptions = {},
 ): Promise<HandshakeResult> => {
-  // `Date.now()`, not `Temporal.Now`, which reads the epoch inside a Worker's Durable Object.
-  const now = options.now ?? (() => Temporal.Instant.fromEpochMilliseconds(Date.now()));
+  const now = options.now ?? (() => Temporal.Now.instant());
   const expectedPeerName =
     options.expectedPeerName !== undefined
       ? options.expectedPeerName
