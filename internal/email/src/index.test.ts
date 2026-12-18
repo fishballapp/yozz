@@ -79,6 +79,7 @@ describe('createForwardEmailClient', () => {
       from: 'Acme <no-reply@example.app>',
       to: ['a@example.app', 'b@example.app'],
       subject: 'hi',
+      text: 'body',
       html: '<p>body</p>',
     });
 
@@ -86,6 +87,7 @@ describe('createForwardEmailClient', () => {
       from: 'Acme <no-reply@example.app>',
       to: 'a@example.app, b@example.app',
       subject: 'hi',
+      text: 'body',
       html: '<p>body</p>',
     });
   });
@@ -169,7 +171,9 @@ describe('createForwardEmailClient', () => {
     const fetchMock = okFetch();
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(client.send({ to: 'user@example.com', subject: 'hi' })).rejects.toThrow(TypeError);
+    await expect(
+      client.send({ to: 'user@example.com', subject: 'hi', text: '   ', html: '<p>body</p>' }),
+    ).rejects.toThrow(TypeError);
     await expect(
       client.send({ to: 'crawlerrobo@gmail.com', replyTo: '', subject: 'hi', text: 'body' }),
     ).rejects.toThrow(TypeError);

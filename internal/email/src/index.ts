@@ -9,7 +9,8 @@ export type SendEmailInput = {
   // Optional extra MIME headers (RFC 5322 token names, non-empty single-line values).
   headers?: Readonly<Record<string, string>>;
   subject: string;
-  text?: string;
+  // Required so every outbound email carries a plain-text MIME part alongside any HTML.
+  text: string;
   html?: string;
   // Aborts the request: a caller's timeout then frees the connection, not just the wait.
   signal?: AbortSignal;
@@ -204,8 +205,8 @@ export const createForwardEmailClient = ({
   password,
 }: ForwardEmailClientOptions): EmailClient => ({
   send: async ({ from = alias, to, replyTo, headers, subject, text, html, signal }) => {
-    if (text === undefined && html === undefined) {
-      throw new TypeError('send needs at least one of text/html');
+    if (text.trim().length === 0) {
+      throw new TypeError('send requires a non-empty plain-text body');
     }
     if (
       replyTo !== undefined &&
@@ -243,7 +244,7 @@ export const createForwardEmailClient = ({
         ...(replyTo !== undefined && { replyTo }),
         ...(hasCustomHeaders && { headers }),
         subject,
-        ...(text !== undefined && { text }),
+        text,
         ...(html !== undefined && { html }),
       }),
     });
