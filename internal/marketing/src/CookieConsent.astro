@@ -7,6 +7,7 @@ export type CookieConsentCopy = {
   policyLabel?: string;
   acceptLabel?: string;
   rejectLabel?: string;
+  ariaLabel?: string;
 };
 
 type Props = {
@@ -25,6 +26,7 @@ const { privacyPolicyHref, copy } = Astro.props;
   policy-label={copy?.policyLabel}
   accept-label={copy?.acceptLabel}
   reject-label={copy?.rejectLabel}
+  aria-label={copy?.ariaLabel}
 />
 <script>
   import '@internal/cookie-consent/element';
