@@ -6,13 +6,12 @@
 
 import { createHash } from 'node:crypto';
 import { ROOT_BUNDLE } from '../src/root-bundle-generated.ts';
-import { CACERT_URL } from './pin.ts';
+import { CACERT_URL, CERTDATA_PATH, certdataUrl } from './pin.ts';
 import {
   describeChange,
   diffTrustStore,
   resolveCertdataCommit,
   UPSTREAM_CERTDATA_REF,
-  upstreamCertdataUrl,
 } from './upstream.ts';
 
 const fetchText = async (url: string): Promise<{ text: string; sha256: string }> => {
@@ -28,7 +27,7 @@ const fetchText = async (url: string): Promise<{ text: string; sha256: string }>
 };
 
 const cacert = await fetchText(CACERT_URL);
-const certdata = await fetchText(upstreamCertdataUrl(UPSTREAM_CERTDATA_REF));
+const certdata = await fetchText(certdataUrl(UPSTREAM_CERTDATA_REF));
 
 /** Best effort: a rate-limited API must not turn a trust change into a job that reports nothing. */
 const commit = await resolveCertdataCommit(async url => {
@@ -69,12 +68,12 @@ console.error(
     ...(commit === null
       ? [
           'The commit did NOT resolve (GitHub API unreachable or rate-limited), and the hash',
-          'above was read from the `master` branch. A hash without its ref is not a pin — find',
-          'the commit that last touched lib/ckfw/builtins/certdata.txt before pasting it.',
+          `above was read from the \`${UPSTREAM_CERTDATA_REF}\` branch. A hash without its ref is not a pin — find`,
+          `the commit that last touched ${CERTDATA_PATH} before pasting it.`,
         ]
       : [
           'CERTDATA_COMMIT is the commit that last touched certdata.txt, not the branch tip:',
-          'pinning a tip makes every unrelated NSS commit read as a trust change.',
+          'pinning a tip makes every unrelated Firefox commit read as a trust change.',
         ]),
   ].join('\n'),
 );

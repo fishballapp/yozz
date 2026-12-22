@@ -7,20 +7,18 @@ import { derFromPem } from '../harness/pem.ts';
 import type { AnchorIndexEntry } from '../src/anchors.ts';
 import { decodeCertificate } from '../src/certificate.ts';
 import { derKey, serverDistrustByCertificate, trustedCertificateDerKeys } from './certdata.ts';
+import { CERTDATA_PATH, CERTDATA_REPOSITORY } from './pin.ts';
 
 /** A moving ref on purpose: the question is what upstream says today, and the bytes are never compiled. */
-export const UPSTREAM_CERTDATA_REF = 'master';
-export const UPSTREAM_CERTDATA_PATH = 'lib/ckfw/builtins/certdata.txt';
-export const upstreamCertdataUrl = (ref: string): string =>
-  `https://raw.githubusercontent.com/nss-dev/nss/${ref}/${UPSTREAM_CERTDATA_PATH}`;
+export const UPSTREAM_CERTDATA_REF = 'release';
 
-/** Resolved for the path, not the branch tip: certdata.txt changes far less often than NSS. */
+/** Resolved for the path, not the branch tip: certdata.txt changes far less often than Firefox. */
 export const resolveCertdataCommit = async (
   fetchJson: (url: string) => Promise<unknown>,
 ): Promise<string | null> => {
   const body = await fetchJson(
-    `https://api.github.com/repos/nss-dev/nss/commits?sha=${UPSTREAM_CERTDATA_REF}` +
-      `&path=${UPSTREAM_CERTDATA_PATH}&per_page=1`,
+    `https://api.github.com/repos/${CERTDATA_REPOSITORY}/commits?sha=${UPSTREAM_CERTDATA_REF}` +
+      `&path=${CERTDATA_PATH}&per_page=1`,
   ).catch(() => null);
   if (!Array.isArray(body)) return null;
   const sha = (body[0] as { sha?: unknown } | undefined)?.sha;
