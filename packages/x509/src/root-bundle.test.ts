@@ -1,24 +1,30 @@
 import { describe, expect, it } from 'vitest';
+import { subjectLabel } from '../anchors/upstream.ts';
 import { compileAnchors } from './anchors.ts';
 import { decodeCertificate } from './certificate.ts';
 import { ROOT_BUNDLE } from './root-bundle-generated.ts';
 
 describe('the shipped root bundle', () => {
   it('holds every root curl ships, and each one decodes', () => {
-    expect(ROOT_BUNDLE.length).toBe(118);
+    expect(ROOT_BUNDLE.length).toBe(113);
     for (const entry of ROOT_BUNDLE) {
       expect(() => decodeCertificate(entry.der)).not.toThrow();
     }
   });
 
-  /** `cacert.pem` ships this root unannotated; only `certdata.txt` carries the cutoff. */
-  it('carries the pinned distrust-after cutoff from certdata.txt', () => {
-    const distrusted = ROOT_BUNDLE.filter(entry => entry.serverDistrustAfter !== null);
-    expect(distrusted.length).toBe(1);
-    const [entry] = distrusted;
-    expect(entry?.serverDistrustAfter?.toString()).toBe('2026-04-15T23:59:59Z');
-    const subject = String.fromCharCode(...(entry?.subjectDer ?? new Uint8Array()));
-    expect(subject).toContain('Izenpe');
+  /** `cacert.pem` ships these roots unannotated; only `certdata.txt` carries the cutoffs. */
+  it('carries the pinned distrust-after cutoffs from certdata.txt', () => {
+    const cutoffBySubject = Object.fromEntries(
+      ROOT_BUNDLE.flatMap(({ der, serverDistrustAfter }) =>
+        serverDistrustAfter === null ? [] : [[subjectLabel(der), serverDistrustAfter.toString()]],
+      ),
+    );
+    expect(cutoffBySubject).toEqual({
+      'Izenpe.com': '2026-04-15T23:59:59Z',
+      'DigiCert Trusted Root G4': '2026-09-14T23:59:59Z',
+      'emSign Root CA - G1': '2026-11-16T23:59:59Z',
+      'Autoridad de Certificacion Firmaprofesional CIF A62634068': '2026-08-06T07:01:00Z',
+    });
   });
 
   /** Stamped on a shipped root so cutoff propagation stays covered even if a future bundle has none. */

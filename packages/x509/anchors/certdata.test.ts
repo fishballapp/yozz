@@ -96,14 +96,17 @@ describe('the NSS distrust-after reader', () => {
   });
 
   /** Runs only when `anchors:fetch` has cached the pinned file. */
-  it.runIf(existsSync(CERTDATA_CACHE))('finds four cutoffs in the pinned NSS data', () => {
+  it.runIf(existsSync(CERTDATA_CACHE))('finds every cutoff in the pinned NSS data', () => {
     const real = serverDistrustAfter(readFileSync(CERTDATA_CACHE, 'utf8'));
-    expect(real.size).toBe(4);
+    expect(real.size).toBe(7);
     expect([...real.values()].map(entry => entry.label).toSorted()).toEqual([
+      'Autoridad de Certificacion Firmaprofesional CIF A62634068',
+      'DigiCert Trusted Root G4',
       'Entrust Root Certification Authority - EC1',
       'Entrust Root Certification Authority - G2',
       'Entrust.net Premium 2048 Secure Server CA',
       'Izenpe.com',
+      'emSign Root CA - G1',
     ]);
   });
 });
