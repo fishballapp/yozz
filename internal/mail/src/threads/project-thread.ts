@@ -1,4 +1,5 @@
 import type { ImapAddress } from '@yozz.app/imap';
+import { withoutDirectionOverrides } from '../message/direction-controls.ts';
 import type { FileReference } from '../message/file-reference.ts';
 import {
   addressOf,
@@ -8,7 +9,6 @@ import {
   UNREAD_BIT,
   type VaultSentMessage,
 } from './collect-messages.ts';
-import { withoutDirectionOverrides } from './direction-controls.ts';
 import {
   type Attachment,
   FOLDERS,

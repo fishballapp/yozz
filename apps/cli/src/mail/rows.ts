@@ -1,5 +1,5 @@
 import { clip, RECIPIENTS_LISTED, SNIPPET_CHARS } from '@yozz.app/mail/agent-budgets';
-import { withoutDirectionOverrides } from '@yozz.app/mail/threads/direction-controls';
+import { withoutDirectionOverrides } from '@yozz.app/mail/message/direction-controls';
 import type { Message, Recipient, ThreadState } from '@yozz.app/mail/threads/thread';
 import { latestOf, previewOf, type ViewId } from '@yozz.app/mail/threads/views';
 import type { MailServerError } from '../errors.ts';

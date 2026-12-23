@@ -22,3 +22,6 @@ packages/tls/.bogo/
 
 # Astro's generated types (apps/web-marketing)
 .astro/
+
+# The inbox drawn inside the social card: `pnpm -F @yozz.app/web og` writes it before reading it
+assets/og-inbox.png
