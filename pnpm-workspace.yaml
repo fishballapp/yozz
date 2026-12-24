@@ -82,7 +82,7 @@ catalog:
     parse5: ^8.0.1
     postal-mime: ^4.2.1
     posthog-js: ^1.433.4
-    puppeteer: ^25.13.0
+    puppeteer: ^26.2.0
     repojj: ^2026.7.29
     rolldown: ^1.2.8
     tailwindcss: ^4.3.3
