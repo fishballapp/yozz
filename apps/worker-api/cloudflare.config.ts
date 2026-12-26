@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => ({
     previewUrls: false,
     observability: {
       enabled: true,
+      issues: { enabled: true },
     },
     env: {
       DB: bindings.d1({
