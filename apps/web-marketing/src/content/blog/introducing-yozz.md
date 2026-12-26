@@ -19,10 +19,10 @@ server, and the client has fewer features than Gmail on purpose.
 If you live in more than one address, you usually end up in one of two setups: several Gmail tabs
 open side by side, or your custom-domain mail routed in and out of one Gmail inbox.
 
-That second setup is coming to an end. In January 2027,
-[Google fully removes "Send mail as", POP fetch and Gmailify](/blog/gmail-removing-send-mail-as-pop-alternative)
-for third-party addresses in Gmail. If you currently write as
-`you@yourdomain.com` from inside Gmail, that stops working.
+That second setup is breaking down. In January 2027,
+[Google removes POP fetch and Gmailify on the web](/blog/gmail-removing-send-mail-as-pop-alternative)
+for third-party accounts (Google confirmed in December 2026 that third-party “Send as” stays,
+leaving forwarding as a one-way copy that never syncs read or delete state back).
 
 In YOZZ, multiple identities are the normal case rather than a setting buried three screens deep.
 Connect as many accounts as you want, read them as one unified **Inbox** or one address at a time,

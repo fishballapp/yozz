@@ -1,99 +1,129 @@
 ---
-title: "Gmail is removing Send mail as and POP: your options · YOZZ"
-description: "In January 2027 Gmail removes Send as for third-party addresses, POP fetching and Gmailify. What stops, what stays, and how to keep sending from your address."
-heading: "Gmail is removing “Send mail as” and POP fetching: what to use instead"
-summary: "What stops in January 2027, what stays, and five ways to keep receiving and sending as your own address."
+title: "Gmail is removing POP fetch and Gmailify (Send as stays) · YOZZ"
+description: "Google confirmed on 16 December 2026 that Gmail keeps third-party Send as, while POP fetching and Gmailify on the web end in January 2027. Compare forwarding, IMAP and SMTP options."
+heading: "Gmail is removing POP fetching and Gmailify in January 2027 (and keeping “Send as”)"
+summary: "What ends in January 2027 after Google’s December 2026 update, why forwarding alone lacks SMTP, and how Cloudflare, ImprovMX, Porkbun, Namecheap and YOZZ compare."
 targetQuery: "gmail removing send mail as pop3 alternative"
 publishedOn: 2026-11-30
+updatedOn: 2026-12-26
 kind: "guide"
 answer:
-  - "In January 2027, Gmail removes “Send mail as” for third-party addresses, POP fetching from other accounts, and Gmailify. Gmail can still receive mail your other provider forwards to it, but forwarding does not let you reply from that address."
-  - "To keep sending as it, move the address to Google Workspace, or send from something that uses the address’s own mail service: the provider’s webmail, a desktop app such as Thunderbird, or a webmail client that connects to your IMAP and SMTP servers, such as YOZZ."
+  - "On 16 December 2026, Google updated its Gmail help page to confirm that “Send as” for third-party addresses and custom domains is staying. What still ends in January 2027 on Gmail for the web is POP fetching (“Check mail from other accounts”) and Gmailify."
+  - "If you use Gmail on the web to pull mail from another provider over POP, you can switch to auto-forwarding into Gmail (one-way copies that do not sync read or delete actions back), move to your provider’s webmail, use a desktop IMAP app like Thunderbird, or read every mailbox live over IMAP and SMTP in a webmail client such as YOZZ."
 ---
 
-## What stops and what stays
+## What stops in January 2027 and what stays
 
-Google gives the month, not a day. Its
-[help page about the change](https://support.google.com/mail/answer/17101213) calls late 2026 a
-transition period: the features still work, but Gmail may restrict setting up new ones.
+Google updated its
+[help page on third-party email support](https://support.google.com/mail/answer/17101213) on
+**16 December 2026** after customer feedback. If you saw an earlier notice warning that “Send mail
+as” was ending, Google now states that third-party “Send as” stays supported and existing setups do
+not need to change.
 
-**Stops in January 2027:**
+**Stops on Gmail for the web in January 2027:**
 
-- **“Send mail as” for third-party addresses.** If your domain’s mail is hosted outside Google,
-  writing as `you@yourdomain.com` from Gmail is the thing that ends.
-- **POP fetching** (“Check mail from other accounts”). Gmail stops pulling mail in from your other
-  provider.
-- **Gmailify**, which applies Gmail features such as spam filtering to another provider’s account.
+- **POP fetching (“Check mail from other accounts”).** Gmail on the web stops pulling new mail from
+  third-party mailboxes over POP3. New POP setups were closed earlier in 2026; existing setups stop
+  syncing in January 2027.
+- **Gmailify.** Third-party accounts on the web lose Gmail spam filtering and inbox organisation.
 
-**Stays:**
+**Stays supported:**
 
-- Mail Gmail already imported. Google says it will not be deleted.
-- “Send as” for Google-hosted identities: other Gmail addresses and Google Workspace aliases.
-- Mail your other provider forwards to your Gmail address.
-- Reading your Gmail account from other mail apps.
+- **“Send as” for third-party addresses and custom domains.** Both personal Gmail and Google
+  Workspace keep “Send as” on the web and in the mobile apps, including addresses configured with an
+  external outgoing SMTP server.
+- **Mail Gmail already imported.** Google states previously imported messages will not be deleted.
+- **Auto-forwarding into Gmail.** Another provider can still forward incoming mail to your
+  `@gmail.com` inbox.
+- **Third-party accounts in the Gmail mobile app.** You can still add non-Google mailboxes as
+  separate IMAP accounts on Android, iPhone and iPad (or POP on Android), without Gmailify features.
+- **Reading Gmail from other mail apps.** External clients such as Thunderbird, Apple Mail and
+  [YOZZ](/) can still connect to Gmail over IMAP and SMTP (or POP).
 
-**Check the phone app yourself.** Google says you can keep adding and using non-Google accounts in
-the Gmail mobile app as you do today. The same page says you will no longer be able to send mail
-from third-party accounts in Gmail on the web or in the mobile apps. If you rely on your phone,
-read Google’s wording and send a test from the setup you plan to use.
+## Your options after POP fetching ends
 
-## Your options
+If you currently pull an external mailbox into Gmail on the web, pick between forwarding copies into
+Gmail or reading the mailbox live over IMAP:
 
-| Option | What you get | The catch |
+| Option | How mail is read and sent | The catch |
 | --- | --- | --- |
-| Google Workspace | Your domain in Gmail, as a Google-hosted address | Paid per user. You set the domain up with Google, which usually means moving its mail there |
-| Your provider’s webmail | Nothing new to install, and the right From address | A separate inbox for each provider |
-| Desktop app, such as Thunderbird | Many accounts in one app, over IMAP and SMTP | Set up on each computer. It is not a web inbox |
-| Forwarding, plus an SMTP service | Incoming mail still lands in Gmail | Replies as your domain have to be sent from another app |
-| Webmail client, such as [YOZZ](/), over your IMAP and SMTP | Many addresses in one browser tab, each sending through its own server | Another service in the path. Check where it keeps your passwords and mail |
+| Auto-forward to Gmail + Gmail “Send as” | Provider forwards incoming mail to Gmail; Gmail replies through your external SMTP server | One-way copy: reading, archiving or deleting in Gmail does not sync back to the source mailbox, and forwarding can trip spam filters |
+| Your provider’s webmail | Native inbox and sending for that domain | A separate tab and login for every provider |
+| Desktop IMAP app (Thunderbird, Apple Mail) | Live two-way IMAP sync and per-account SMTP on your computer | Installed per computer; not a browser inbox |
+| Gmail mobile app | Separate IMAP accounts in one phone app | Mobile only; does not restore third-party mail in Gmail on the web |
+| Webmail client over your IMAP and SMTP, such as [YOZZ](/) | Many inboxes in one browser tab over live IMAP (port 993), each sending through its own SMTP server (port 465) | Another service in the path; check where it keeps passwords and mail, plus YOZZ’s port and folder limits below |
 
-### Google Workspace
+### Auto-forwarding into Gmail
 
-This is the choice if you want to keep working in Gmail with your domain. Google says Workspace
-“Send as” and aliases are not affected.
+This is the smallest change if you want to stay inside Gmail on the web. Turn on automatic
+forwarding at your other mail host so new messages land in Gmail, and keep using Gmail’s **Send
+mail as** with that host’s SMTP server to reply.
 
-### A desktop mail app
+Two limits apply. First, Gmail holds forwarded copies rather than syncing with the original mailbox,
+so archiving or deleting a message in Gmail leaves it untouched at the other provider. Second, if
+your domain uses a **free forwarding service** rather than a hosted mailbox, forwarding gives you no
+SMTP server to plug into Gmail or any other client.
 
-Add each account with its IMAP settings for incoming mail and its SMTP settings for outgoing.
-Thunderbird is free, can show every account’s inbox in one view, and connects to your mail
-servers from your computer.
+### A desktop mail app or live IMAP webmail
 
-### Forwarding and an SMTP service
+If you want read, starred, archive and trash actions to stay in sync across devices, switch from POP
+or forwarding to **IMAP**. A desktop app such as Thunderbird connects directly from your computer
+for free. If you want the same multi-account IMAP inbox in a browser without copying your mailboxes
+onto another company’s servers, a zero-knowledge webmail client such as YOZZ connects over IMAP and
+SMTP directly from your browser.
 
-Forwarding and sending are two separate jobs. A forwarding rule at your domain’s mail service
-gets incoming mail to Gmail. An SMTP service lets an app send as your domain, but it does not
-put the removed From option back into Gmail. You still need an app that can sign in to that SMTP
-server. See [how to send from a custom domain](/blog/send-email-custom-domain-smtp-webmail), or
-[replying from a domain forwarded with Cloudflare Email Routing](/blog/cloudflare-email-routing-send-email).
+## Domain forwarding and SMTP: Cloudflare, ImprovMX, Porkbun and Namecheap
 
-## Google’s caution about outside tools
+Many people affected by Gmail’s changes run custom domains on free forwarding or registrar email.
+Free forwarding handles incoming mail only; none of these four free tiers include an outbound SMTP
+server.
 
-Google warns that third-party tools offering to replace “Send as” often need your email password
-or access tokens. That applies to any client you give a password to, YOZZ included. Find out
-where it stores the password, who can read it and where your mail goes before you add an account.
+Provider prices and limits below were checked on 26 December 2026, and each port 465 SMTP server
+(plus Porkbun and Namecheap IMAP on port 993) was verified live with YOZZ’s `@yozz.app/tls`,
+`@yozz.app/smtp` and `@yozz.app/imap` stack on the same day.
+
+| Provider | Free forwarding (receive-only) | Paid SMTP or mailbox option | Port 465 SMTP / 993 IMAP in YOZZ |
+| --- | --- | --- | --- |
+| [Cloudflare Email Routing](https://developers.cloudflare.com/email-service/) | Unlimited inbound forwards; no SMTP | [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/platform/pricing/) (beta, `smtp.mx.cloudflare.net`): Workers Paid ($5/month) includes 3,000 sends/month to any recipient, then $0.35 per 1,000 | **Not in YOZZ** (Cloudflare Workers block outbound TCP to Cloudflare IPs); works in Gmail “Send as” or desktop apps |
+| [ImprovMX](https://improvmx.com/pricing/) | 1 domain, 25 aliases, 500 forwards/day; no SMTP | **Light** ($50/year: 5 domains, 750 SMTP sends/month) or **Premium** ($9/month: 30 domains, 12,000 SMTP sends/month) via `smtp.improvmx.com` | **Pass** on SMTP 465 (`AUTH LOGIN, PLAIN`, send-only; no IMAP mailbox) |
+| [Porkbun](https://porkbun.com/products/email) | Up to 20 forwards/domain ($3/year per extra address, no catch-all); no SMTP | **Porkbun Email** ($36/year per mailbox, $3/month billed annually, 10 GB) via `imap.porkbun.com` and `smtp.porkbun.com` | **Pass** on IMAP 993 (`AUTH=PLAIN`) and SMTP 465 (`AUTH PLAIN, LOGIN, CRAM-MD5`, 50 MiB limit) |
+| [Namecheap](https://www.namecheap.com/hosting/email/) | Up to 100 forwards/domain on Namecheap DNS; no SMTP | **Private Email** (Launch $14.88/year for 1 mailbox / 5 GB / 10 aliases; Expand $41.88/year; Scale $71.88/year) via `mail.privateemail.com` | **Pass** on IMAP 993 (`AUTH=PLAIN, LOGIN`) and SMTP 465 (`AUTH PLAIN, LOGIN`, 80 MiB limit) |
+
+If you stay on free inbound forwarding at Cloudflare, ImprovMX, Porkbun or Namecheap and only need
+outbound SMTP for replies, pair it with a free-tier SMTP relay on port 465 (such as SMTP2GO’s
+1,000/month free plan, Resend’s 3,000/month free plan, or Brevo’s 300/day free plan) and verify your
+domain’s SPF and DKIM records. See
+[sending and replying with Cloudflare Email Routing](/blog/cloudflare-email-routing-send-email) for
+the full port 465 probe table and DNS setup, or
+[how to send from a custom domain over SMTP](/blog/send-email-custom-domain-smtp-webmail).
 
 ## Before January 2027
 
-1. In Gmail on a computer, open **Settings › See all settings › Accounts and Import**. List every
-   address under **Send mail as** and every account under **Check mail from other accounts**.
-2. For each one, find its mail host. You need to know where its mail arrives and which SMTP server
-   may send for it.
-3. Decide how new mail will reach you: forwarding at the host, or an app that reads the account over
-   IMAP. If a mailbox only offers POP, forwarding is the route into Gmail.
-4. Get the SMTP host, username and password. Make a new app password or SMTP credential if your
-   provider offers them.
-5. From the new setup, send a message to an address you control, reply to it, and check the From
-   address on both.
+1. In Gmail on a computer, open **Settings › See all settings › Accounts and Import**.
+2. List every account under **Check mail from other accounts** (and any account linked through
+   Gmailify). Those are the connections that stop syncing in January 2027.
+3. For each account, decide whether to turn on auto-forwarding at its provider (keeping one-way
+   copies in Gmail) or switch to live IMAP in Thunderbird, the Gmail mobile app, or a webmail client
+   such as YOZZ.
+4. Look up the provider’s IMAP host (port 993) and SMTP host (port 465), and create an app password
+   or dedicated SMTP credential if the provider offers one.
+5. Check **Send mail as** too: it continues working, so confirm each custom-domain entry points at a
+   real domain-authenticated SMTP server rather than an unaligned workaround.
+6. Send a test message to an address you control, reply to it, and check both the **From** address
+   and whether read/archive state matches what you expect.
 
 ## Doing it with YOZZ
 
 YOZZ is a webmail client over accounts you already have. It does not host mailboxes or issue
 addresses.
 
-- **No limit on addresses.** Each sends through the SMTP server you give it.
-- **An address needs no inbox.** Mark it **Send-only** when its mail arrives somewhere else.
-- **One inbox for the rest.** Addresses with IMAP are read together or one at a time. See
+- **Live IMAP instead of POP fetch.** Connect Gmail, Porkbun Email, Namecheap Private Email,
+  Fastmail, Migadu or any other port 993/465 mailbox and read them together or one at a time. Read,
+  archive and trash sync directly to each mailbox. See
   [how a unified IMAP inbox works](/blog/unified-inbox-multiple-imap-accounts-webmail).
+- **No limit on addresses.** Each sends through the SMTP server you give it.
+- **An address needs no inbox.** Mark a forwarded domain address **Send-only** over ImprovMX paid
+  SMTP, SMTP2GO, Resend or Brevo when its incoming mail arrives somewhere else.
 - **You see who you are sending as.** **From** starts blank on a new message, and the preview
   before Send shows the sender address and its SMTP host.
 
@@ -112,9 +142,10 @@ Check these limits first:
 
 ## What YOZZ can and cannot see
 
-Before you move your sending addresses, know that YOZZ is a **zero-knowledge webmail client**. Your
-mail passwords are encrypted on your device before YOZZ stores them, with a key only you hold, and
-our relay forwards your encrypted mail connections without being able to read them.
+Before you connect your accounts, know that YOZZ is a **zero-knowledge webmail client**. Your mail
+passwords are encrypted on your device before YOZZ stores them, with a key only you hold, and our
+relay forwards your encrypted mail connections without being able to read them. **YOZZ does not
+create another readable copy of your mailbox.**
 
 The boundary:
 

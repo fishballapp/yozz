@@ -5,7 +5,7 @@ heading: "YOZZ vs Fastmail"
 checkedOn: "December 2026"
 verdict:
   - "YOZZ is an open-source (AGPL-3.0), zero-knowledge webmail client and agent-native CLI over the mailboxes you already own. Read several providers in one live inbox and send from your custom domains over your own SMTP, without giving another service mail passwords it can read."
-  - "Fastmail does a different job: it hosts your mailbox, calendar and contacts. A Fastmail mailbox on an IMAP-capable plan can be one of the accounts you read in YOZZ. Many people are comparing the two now because Gmail drops third-party “Send mail as” and POP fetch in January 2027, and either one can replace them."
+  - "Fastmail does a different job: it hosts your mailbox, calendar and contacts. A Fastmail mailbox on an IMAP-capable plan can be one of the accounts you read in YOZZ. Many people are comparing the two now because Gmail drops POP fetch and Gmailify on the web in January 2027, and either one can replace them."
 relatedLink:
   href: "/blog/gmail-removing-send-mail-as-pop-alternative"
   label: "What Gmail is dropping in January 2027"
@@ -115,5 +115,5 @@ servers are `imap.fastmail.com` on port 993 and `smtp.fastmail.com` on port 465.
 Sent, Archive, Trash, Junk and drafts, so mail that Fastmail’s rules file into a custom folder will
 not appear in YOZZ.
 
-If you are choosing because Gmail is dropping “Send mail as”, see [what ends in January
+If you are choosing because Gmail is dropping POP fetch on the web, see [what ends in January
 2027](/blog/gmail-removing-send-mail-as-pop-alternative). Either one can replace it.

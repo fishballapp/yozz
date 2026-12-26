@@ -21,22 +21,29 @@ const providers = [
 <SplitSection
   id="send"
   label="Send-as"
-  title={'Gmail stops sending as your domain in January\u00a02027.'}
+  title={'Gmail stops fetching your other inboxes in January\u00a02027.'}
 >
-  <p>If you write as <span class="code">you@yourdomain.com</span> from inside Gmail, that ends.</p>
   <p>
-    In YOZZ it is the normal case. Add as many addresses as you own, each with the SMTP server you
-    already use, and pick From on every message. An address with no inbox behind it is fine too.
+    If you pull <span class="code">you@yourdomain.com</span> or another mailbox into Gmail on the
+    web over POP, that ends. Gmail kept third-party “Send as”, but without POP fetch it stops
+    reading your other accounts.
+  </p>
+  <p>
+    In YOZZ, multiple addresses are the normal case. Read every IMAP inbox together, send from as
+    many addresses as you own over your own SMTP, and add send-only addresses with no inbox behind
+    them.
   </p>
   <ol class="dates">
-    <LedgerRow label="Late 2026">
-      Gmail enters its transition period for third-party “Send mail as”, POP fetch and Gmailify.
+    <LedgerRow label="Jan 2026">
+      Gmail closes new third-party POP fetch (“Check mail from other accounts”) and Gmailify setups
+      on the web.
     </LedgerRow>
     <LedgerRow label="Jan 2027">
-      Gmail removes “Send mail as”, POP fetch and Gmailify for third-party addresses.
+      Gmail removes POP fetch and Gmailify on the web. Third-party “Send as” stays, without two-way
+      inbox sync.
     </LedgerRow>
     <LedgerRow label="In YOZZ" isEmphasised>
-      No limit on addresses. Each one sends over its own SMTP.
+      Live IMAP and your own SMTP, with no limit on addresses.
     </LedgerRow>
   </ol>
 

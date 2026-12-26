@@ -70,9 +70,9 @@ message menu, and look for SPF, DKIM and DMARC results. Google lists what it exp
   and reject your normal password. It is also one you can revoke on its own.
 - **From address:** one the service lets that login send as.
 
-Gmail’s SMTP server is not a shortcut for a domain hosted elsewhere. Gmail is
-[removing third-party “Send as”](/blog/gmail-removing-send-mail-as-pop-alternative) in
-January 2027.
+Using `smtp.gmail.com` for a domain hosted elsewhere leaves SPF and DKIM unaligned and can add a
+“via gmail.com” header. If you currently pull another mailbox into Gmail on the web, see
+[what Gmail removes in January 2027](/blog/gmail-removing-send-mail-as-pop-alternative).
 
 ## Choose where you write
 

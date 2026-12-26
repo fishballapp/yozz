@@ -20,11 +20,11 @@ and never gives YOZZ's servers readable access to your mail.
 
 </div>
 
-Google removes "Send mail as", POP fetch, and Gmailify for third-party addresses in January 2027
-(transition period in Q3–Q4 2026). If you send from a domain you own through Gmail's interface,
-that stops working. YOZZ is the client for that case: add any address with an IMAP or SMTP server
-and send from it, with no limit on how many. An address with no inbox attached is the normal case
-here, not an error.
+Google removes POP fetch ("Check mail from other accounts") and Gmailify on the web for third-party
+accounts in January 2027 (third-party "Send as" stays after Google's December 2026 update, leaving
+forwarding as a one-way copy without inbox sync). YOZZ is a live webmail client over the mailboxes
+you already own: connect any address over IMAP and SMTP, with no limit on how many. An address with
+no inbox attached is the normal case here, not an error.
 
 The other half is what YOZZ leaves out. It has fewer features than Gmail on purpose: one dark
 surface, threads, archive, trash, stars, a Markdown composer. Every addition has to displace
