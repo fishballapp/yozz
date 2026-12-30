@@ -10,8 +10,23 @@ export type Result<T, E> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: E };
 
+export type RelayFailureReason = 'unreachable' | 'signed-out' | 'rate-limited' | 'lookup-failed';
+
+export type UnreachableReason =
+  | 'invalid-target'
+  | 'host-not-found'
+  | 'not-public'
+  | 'connect-failed'
+  | 'connect-timed-out';
+
 export type MailConnectionFailure =
-  | { readonly kind: 'relay'; readonly detail: string }
+  | { readonly kind: 'relay'; readonly reason: RelayFailureReason }
+  | {
+      readonly kind: 'unreachable';
+      readonly reason: UnreachableReason;
+      readonly port?: number;
+      readonly expectedPort?: 993 | 465;
+    }
   /** Something threw outside the protocol layers. */
   | { readonly kind: 'error'; readonly detail: string }
   | { readonly kind: 'tls'; readonly detail: string }

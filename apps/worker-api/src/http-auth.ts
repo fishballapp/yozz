@@ -49,11 +49,13 @@ const requireNamedAccount = (
   }
 };
 
+/** The browser's session, or `null` when absent or expired. */
+export const readSession = async ({ request, env }: RouteContext): Promise<AuthSession | null> =>
+  request.headers.cookie ? getSessionFast(env, webHeaders(request)) : null;
+
 /** The browser's session, whichever account it is for. */
-export const requireSession = async ({ request, env }: RouteContext): Promise<AuthSession> => {
-  const authSession = request.headers.cookie
-    ? await getSessionFast(env, webHeaders(request))
-    : null;
+export const requireSession = async (context: RouteContext): Promise<AuthSession> => {
+  const authSession = await readSession(context);
   if (!authSession) rejectRequest(401, 'Authentication required');
   return authSession;
 };

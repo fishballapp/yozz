@@ -14,6 +14,7 @@ import {
   ListCliKeysResponseSchema,
 } from '@yozz.app/vault-contract/cli-keys';
 import { ACCOUNT_HEADER } from '@yozz.app/vault-contract/constants';
+import { RELAY_CLOSE_CODES } from '@yozz.app/vault-contract/relay';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
@@ -287,7 +288,7 @@ describe('CLI keys', () => {
     expect(await cliKeyRows(alice.userId)).toHaveLength(1);
   });
 
-  it('refuses a CLI key on the relay', async () => {
+  it('refuses a CLI key on the relay with 4401 signed-out', async () => {
     const alice = await signUp('alice@example.com');
     const { token } = await approve(alice);
 
@@ -295,7 +296,13 @@ describe('CLI keys', () => {
       headers: { ...asCliKey(token, alice.userId), Upgrade: 'websocket' },
     });
 
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(101);
+    const socket = response.webSocket;
+    if (!socket) throw new Error('expected a WebSocket on 101 response');
+    const closed = Promise.withResolvers<number>();
+    socket.accept();
+    socket.addEventListener('close', event => closed.resolve(event.code));
+    expect(await closed.promise).toBe(RELAY_CLOSE_CODES['signed-out']);
   });
 
   it('refuses a bearer that is not this key’s token, and is not rescued by a cookie beside it', async () => {

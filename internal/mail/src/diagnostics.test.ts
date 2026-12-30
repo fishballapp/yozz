@@ -31,7 +31,15 @@ describe('isReportableMailFailure', () => {
         [{ kind: 'smtp', reason: { kind: 'unconfirmed', detail: 'closed' } }, true],
         [{ kind: 'imap', reason: { kind: 'closed' } }, true],
         [{ kind: 'tls', detail: 'bad certificate' }, true],
-        [{ kind: 'relay', detail: 'refused' }, true],
+        [{ kind: 'relay', reason: 'unreachable' }, true],
+        [{ kind: 'relay', reason: 'lookup-failed' }, true],
+        [{ kind: 'relay', reason: 'signed-out' }, false],
+        [{ kind: 'relay', reason: 'rate-limited' }, false],
+        [{ kind: 'unreachable', reason: 'connect-failed', port: 993 }, true],
+        [{ kind: 'unreachable', reason: 'connect-timed-out', port: 993 }, true],
+        [{ kind: 'unreachable', reason: 'invalid-target', port: 587 }, false],
+        [{ kind: 'unreachable', reason: 'host-not-found', port: 993 }, false],
+        [{ kind: 'unreachable', reason: 'not-public', port: 993 }, false],
         [{ kind: 'stalled' }, true],
         [{ kind: 'error', detail: "Couldn't download Acme term sheet.pdf" }, false],
       ] as const
@@ -277,6 +285,21 @@ describe('buildMailDiagnostic', () => {
         'code: NO [OVERQUOTA]',
         'reply: Cannot move to [redacted] for [redacted]: quota of [redacted] exceeded',
       ].join('\n'),
+    );
+  });
+
+  it('puts a relay or unreachable reason in code without repeating it in reply', () => {
+    expect(
+      formatMailDiagnostic(
+        buildMailDiagnostic({
+          client: 'web',
+          operation: 'imap.connect',
+          endpoint: QQ,
+          failure: { kind: 'unreachable', reason: 'connect-timed-out', port: 993 },
+        }),
+      ),
+    ).toBe(
+      'client: web\noperation: imap.connect\nserver: imap.qq.com:993\nkind: unreachable\ncode: connect-timed-out',
     );
   });
 

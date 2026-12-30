@@ -1,16 +1,20 @@
+import { RELAY_CLOSE_CODES } from '@yozz.app/vault-contract/relay';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { openRelayTransport, RelayError, type RelayTransport } from './transport';
+import { openRelayTransport, type RelayTransport } from './transport';
 
-type Listener = (event: { data?: unknown }) => void;
+type Listener = (event: { data?: unknown; code?: number }) => void;
 
 class FakeWebSocket {
+  static readonly CONNECTING = 0;
   static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
   static instances: FakeWebSocket[] = [];
   binaryType = 'blob';
   url: string;
   listeners: Record<string, Listener[]> = {};
   sent: ArrayBuffer[] = [];
-  readyState = 0; // CONNECTING
+  readyState = FakeWebSocket.CONNECTING;
 
   constructor(url: string) {
     this.url = url;
@@ -33,19 +37,19 @@ class FakeWebSocket {
     this.sent.push(data);
   }
 
-  close() {
-    this.readyState = 3; // CLOSED
-    this.emit('close', {});
+  close(code = 1000) {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.emit('close', { code });
   }
 
   emit(event: string, data: unknown) {
     for (const listener of this.listeners[event] ?? []) {
-      listener(data as { data?: unknown });
+      listener(data as { data?: unknown; code?: number });
     }
   }
 
   simulateOpen() {
-    this.readyState = 1; // OPEN
+    this.readyState = FakeWebSocket.OPEN;
     this.emit('open', {});
   }
 
@@ -58,6 +62,21 @@ class FakeWebSocket {
   }
 }
 
+const openTransport = async (
+  host = 'imap.example.com',
+  port: 993 | 465 = 993,
+  signal?: AbortSignal,
+  onProgress?: () => void,
+) => {
+  const promise = openRelayTransport(host, port, signal, onProgress);
+  const ws = FakeWebSocket.instances.at(-1);
+  if (ws === undefined) throw new Error('no socket was opened');
+  ws.simulateOpen();
+  const opened = await promise;
+  if (!opened.ok) throw new Error(`expected transport to open, got ${opened.error.kind}`);
+  return { ws, transport: opened.value };
+};
+
 describe('openRelayTransport', () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
@@ -69,98 +88,115 @@ describe('openRelayTransport', () => {
   });
 
   it('sets binaryType to arraybuffer and resolves on open', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    if (ws === undefined) throw new Error('no socket was opened');
+    const { ws, transport } = await openTransport();
     expect(ws.binaryType).toBe('arraybuffer');
     expect(ws.url).toContain('host=imap.example.com');
     expect(ws.url).toContain('port=993');
 
-    ws.simulateOpen();
-    const transport = await promise;
     transport.close();
-    expect(ws.readyState).toBe(3);
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
   });
 
-  it('rejects with RelayError on error before open', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    if (ws === undefined) throw new Error('no socket was opened');
-    ws.simulateError();
+  it('fails with relay/unreachable on error or close before open', async () => {
+    const errored = openRelayTransport('imap.example.com', 993);
+    FakeWebSocket.instances[0]?.simulateError();
+    expect(await errored).toEqual({
+      ok: false,
+      error: { kind: 'relay', reason: 'unreachable' },
+    });
 
-    await expect(promise).rejects.toThrow(RelayError);
+    const closed = openRelayTransport('imap.example.com', 993);
+    FakeWebSocket.instances[1]?.close(1006);
+    expect(await closed).toEqual({
+      ok: false,
+      error: { kind: 'relay', reason: 'unreachable' },
+    });
   });
 
-  it('rejects with RelayError on close before open', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    if (ws === undefined) throw new Error('no socket was opened');
-    ws.close();
+  it('fails with cancelled when aborted before open', async () => {
+    const controller = new AbortController();
+    const opening = openRelayTransport('imap.example.com', 993, controller.signal);
+    controller.abort();
+    expect(await opening).toEqual({ ok: false, error: { kind: 'cancelled' } });
+  });
 
-    await expect(promise).rejects.toThrow(RelayError);
+  it('fails with relay/unreachable if WebSocket construction throws synchronously', async () => {
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        constructor() {
+          throw new DOMException('Blocked by CSP', 'SecurityError');
+        }
+      },
+    );
+    expect(await openRelayTransport('imap.example.com', 993)).toEqual({
+      ok: false,
+      error: { kind: 'relay', reason: 'unreachable' },
+    });
+  });
+
+  it('unblocks a pending CLOSING close-code wait when aborted', async () => {
+    const controller = new AbortController();
+    const { ws, transport } = await openTransport('imap.example.com', 993, controller.signal);
+    ws.readyState = FakeWebSocket.CLOSING;
+    const pendingReason = transport.relayCloseReason();
+    controller.abort();
+    expect(await pendingReason).toBeUndefined();
+  });
+
+  it('records 4xxx server close codes even when error precedes close or write hits CLOSING', async () => {
+    const first = await openTransport();
+    // Simulate a browser firing error right before a 4xxx close: the code must survive.
+    first.ws.simulateError();
+    first.ws.close(RELAY_CLOSE_CODES['connect-timed-out']);
+    expect(await first.transport.relayCloseReason()).toBe('connect-timed-out');
+
+    const second = await openTransport();
+    second.ws.readyState = FakeWebSocket.CLOSING;
+    await expect(second.transport.write(new Uint8Array([1]))).rejects.toThrow('closed');
+    const pendingReason = second.transport.relayCloseReason();
+    second.ws.close(RELAY_CLOSE_CODES['host-not-found']);
+    expect(await pendingReason).toBe('host-not-found');
+
+    const third = await openTransport();
+    expect(await third.transport.relayCloseReason()).toBeUndefined();
+    third.transport.close();
+    expect(await third.transport.relayCloseReason()).toBeUndefined();
   });
 
   it('queues binary frames and reads them in order', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    ws?.simulateOpen();
-    const transport = await promise;
+    const { ws, transport } = await openTransport();
 
-    const frame1 = new Uint8Array([1, 2, 3]).buffer;
-    const frame2 = new Uint8Array([4, 5]).buffer;
+    ws.simulateMessage(new Uint8Array([1, 2, 3]).buffer);
+    ws.simulateMessage(new Uint8Array([4, 5]).buffer);
 
-    ws?.simulateMessage(frame1);
-    ws?.simulateMessage(frame2);
-
-    const chunk1 = await transport.read();
-    expect(chunk1).toEqual(new Uint8Array([1, 2, 3]));
-
-    const chunk2 = await transport.read();
-    expect(chunk2).toEqual(new Uint8Array([4, 5]));
+    expect(await transport.read()).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await transport.read()).toEqual(new Uint8Array([4, 5]));
   });
 
   it('resolves a pending read with null on close', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    ws?.simulateOpen();
-    const transport = await promise;
-
+    const { ws, transport } = await openTransport();
     const readPromise = transport.read();
-    ws?.close();
-
-    const result = await readPromise;
-    expect(result).toBeNull();
+    ws.close();
+    expect(await readPromise).toBeNull();
   });
 
-  it('ends the stream and resolves null when a text frame is received', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    ws?.simulateOpen();
-    const transport = await promise;
-
+  it('ends the stream and resolves null when a non-numeric text frame is received', async () => {
+    const { ws, transport } = await openTransport();
     const readPromise = transport.read();
-    ws?.simulateMessage('corrupt text frame');
-
-    const result = await readPromise;
-    expect(result).toBeNull();
-
-    const nextResult = await transport.read();
-    expect(nextResult).toBeNull();
+    ws.simulateMessage('corrupt text frame');
+    expect(await readPromise).toBeNull();
+    expect(await transport.read()).toBeNull();
   });
 
   it('write copies bytes before sending', async () => {
-    const promise = openRelayTransport('imap.example.com', 993);
-    const ws = FakeWebSocket.instances[0];
-    ws?.simulateOpen();
-    const transport = await promise;
-
+    const { ws, transport } = await openTransport();
     const source = new Uint8Array([10, 20, 30]);
     await transport.write(source);
-
     source[0] = 99;
 
-    expect(ws?.sent.length).toBe(1);
-    const sentBuffer = ws?.sent[0];
+    expect(ws.sent.length).toBe(1);
+    const sentBuffer = ws.sent[0];
     if (sentBuffer === undefined) throw new Error('no buffer was sent');
     expect(new Uint8Array(sentBuffer)).toEqual(new Uint8Array([10, 20, 30]));
   });
@@ -169,13 +205,8 @@ describe('openRelayTransport', () => {
     const RECORD = new Uint8Array(16 * 1024);
     const WINDOW_RECORDS = 32; // 512 KiB
 
-    const open = async (onProgress?: () => void) => {
-      const promise = openRelayTransport('smtp.example.com', 465, undefined, onProgress);
-      const ws = FakeWebSocket.instances[0];
-      if (ws === undefined) throw new Error('no socket was opened');
-      ws.simulateOpen();
-      return { ws, transport: await promise };
-    };
+    const open = (onProgress?: () => void) =>
+      openTransport('smtp.example.com', 465, undefined, onProgress);
 
     const fillWindow = async (transport: RelayTransport) => {
       for (let i = 0; i < WINDOW_RECORDS; i += 1) await transport.write(RECORD);
@@ -260,7 +291,6 @@ describe('openRelayTransport', () => {
 
     it.each([
       ['the socket closes', (ws: FakeWebSocket) => ws.close()],
-      ['the socket errors', (ws: FakeWebSocket) => ws.simulateError()],
       ['the caller closes', (_: FakeWebSocket, t: RelayTransport) => t.close()],
     ])('rejects every writer and flush waiting when %s', async (_label, drop) => {
       const { ws, transport } = await open();
@@ -277,10 +307,7 @@ describe('openRelayTransport', () => {
 
     it('rejects a waiting writer on abort', async () => {
       const controller = new AbortController();
-      const promise = openRelayTransport('smtp.example.com', 465, controller.signal);
-      const ws = FakeWebSocket.instances[0];
-      ws?.simulateOpen();
-      const transport = await promise;
+      const { transport } = await openTransport('smtp.example.com', 465, controller.signal);
       await fillWindow(transport);
       const held = transport.write(RECORD);
       controller.abort();
@@ -292,9 +319,8 @@ describe('openRelayTransport', () => {
       closed.ws.close();
       await expect(closed.transport.write(RECORD)).rejects.toThrow('closed');
 
-      FakeWebSocket.instances = [];
       const closing = await open();
-      closing.ws.readyState = 2; // CLOSING: the close event has not fired yet
+      closing.ws.readyState = FakeWebSocket.CLOSING; // the close event has not fired yet
       await expect(closing.transport.write(RECORD)).rejects.toThrow('closed');
       expect(closing.ws.sent).toEqual([]);
     });
@@ -306,7 +332,6 @@ describe('openRelayTransport', () => {
       ws.close();
       await transport.flush();
 
-      FakeWebSocket.instances = [];
       const dropped = await open();
       await dropped.transport.write(new Uint8Array(3));
       dropped.ws.close();
@@ -340,7 +365,7 @@ describe('openRelayTransport', () => {
         await vi.advanceTimersByTimeAsync(50_000);
         expect(ws.readyState).toBe(FakeWebSocket.OPEN);
         await vi.advanceTimersByTimeAsync(10_000);
-        expect(ws.readyState).toBe(3);
+        expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
         expect(await outcome).toEqual(new Error('Relay stopped acknowledging writes'));
       });
 

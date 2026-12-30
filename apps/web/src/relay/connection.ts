@@ -3,6 +3,7 @@ import type { AddressRecord } from '@yozz.app/mail/addresses/record';
 import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { type ByteDuplex, createSmtpClient, type SmtpClient } from '@yozz.app/smtp';
 import { startTls, type TlsFailure, type TlsSession } from '@yozz.app/tls';
+import type { RelayCloseReason } from '@yozz.app/vault-contract/relay';
 import { YOZZ_VALIDATOR } from '@yozz.app/x509';
 import { trustAnchors } from './anchors';
 import { peerKey, saveSession, takeSession } from './session-store';
@@ -17,6 +18,21 @@ export type SmtpConnection = Readonly<{ client: SmtpClient; close: () => Promise
 
 type MailResult<T> = Result<T, MailConnectionFailure>;
 const fail = (error: MailConnectionFailure): MailResult<never> => ({ ok: false, error });
+
+const failureFromRelayReason = (reason: RelayCloseReason, port: number): MailConnectionFailure => {
+  switch (reason) {
+    case 'signed-out':
+    case 'rate-limited':
+    case 'lookup-failed':
+      return { kind: 'relay', reason };
+    case 'invalid-target':
+    case 'host-not-found':
+    case 'not-public':
+    case 'connect-failed':
+    case 'connect-timed-out':
+      return { kind: 'unreachable', reason, port };
+  }
+};
 
 export const describeTlsFailure = (f: TlsFailure): string => {
   if (f.kind === 'truncated') return 'connection truncated';
@@ -38,15 +54,13 @@ const errorText = (e: unknown): string => {
 };
 
 const step = async <T>(
-  kind: 'relay' | 'tls' | 'error',
+  kind: 'tls' | 'error',
   run: () => Promise<T>,
   prefix = '',
-  onCatch?: () => void,
 ): Promise<MailResult<T>> => {
   try {
     return { ok: true, value: await run() };
   } catch (error) {
-    onCatch?.();
     return fail({ kind, detail: `${prefix}${errorText(error)}` });
   }
 };
@@ -71,15 +85,11 @@ type TlsDuplex = Readonly<{
 export const openTlsDuplex = async (
   { host, port }: { readonly host: string; readonly port: number },
   expectedPort: 993 | 465,
-  protocol: string,
   onTraffic: () => void = () => {},
   signal?: AbortSignal,
 ): Promise<MailResult<TlsDuplex>> => {
   if (port !== expectedPort) {
-    return fail({
-      kind: 'relay',
-      detail: `Port ${port} is not the ${protocol} port (${expectedPort})`,
-    });
+    return fail({ kind: 'unreachable', reason: 'invalid-target', port, expectedPort });
   }
   const anchors = await step('tls', trustAnchors, 'Trust anchor compilation failed: ');
   if (!anchors.ok) return anchors;
@@ -89,25 +99,28 @@ export const openTlsDuplex = async (
 
   let offered: TlsSession | null = stored.value;
   for (;;) {
-    const opened = await step('relay', () => openRelayTransport(host, port, signal, onTraffic));
+    const opened = await openRelayTransport(host, port, signal, onTraffic);
     if (!opened.ok) return opened;
     const transport = opened.value;
-    const tls = await step(
-      'tls',
-      () =>
-        startTls({
-          transport,
-          serverName: host,
-          trustAnchors: anchors.value,
-          validationTime: Temporal.Now.instant(),
-          validator: YOZZ_VALIDATOR,
-          session: offered ?? undefined,
-          onSession: next => saveSession(peer, next),
-        }),
-      '',
-      () => transport.close(),
+    // The relay dials upstream inside the WebSocket, so a failed dial surfaces here as an aborted
+    // or truncated handshake. Read the 4xxx close code before closing locally.
+    const tls = await step('tls', () =>
+      startTls({
+        transport,
+        serverName: host,
+        trustAnchors: anchors.value,
+        validationTime: Temporal.Now.instant(),
+        validator: YOZZ_VALIDATOR,
+        session: offered ?? undefined,
+        onSession: next => saveSession(peer, next),
+      }),
     );
-    if (!tls.ok) return tls;
+    if (!tls.ok) {
+      const relayReason = await transport.relayCloseReason();
+      transport.close();
+      if (relayReason !== undefined) return fail(failureFromRelayReason(relayReason, port));
+      return signal?.aborted === true ? fail({ kind: 'cancelled' }) : tls;
+    }
     if (tls.value.ok) {
       const { connection: tlsConn, isResumed: resumed } = tls.value;
       const close = async () => {
@@ -139,7 +152,10 @@ export const openTlsDuplex = async (
         },
       };
     }
+    const relayReason = await transport.relayCloseReason();
     transport.close();
+    if (relayReason !== undefined) return fail(failureFromRelayReason(relayReason, port));
+    if (signal?.aborted === true) return fail({ kind: 'cancelled' });
     const { reason } = tls.value;
     if (reason.kind === 'certificate' && reason.chain === 'session-stored' && offered !== null) {
       offered = null;
@@ -167,7 +183,7 @@ export const connectImap = async (
     signal?: AbortSignal;
   },
 ): Promise<MailResult<MailConnection>> => {
-  const tls = await openTlsDuplex(imap, 993, 'IMAPS', options?.onTraffic, options?.signal);
+  const tls = await openTlsDuplex(imap, 993, options?.onTraffic, options?.signal);
   if (!tls.ok) return tls;
   const { duplex, close: closeTls, resumed } = tls.value;
   const client = createImapClient(duplex, { onUntagged: options?.onUntagged });
@@ -194,7 +210,7 @@ export const connectSmtp = async (
 ): Promise<MailResult<SmtpConnection>> => {
   const controller = new AbortController();
   const limit = setTimeout(() => controller.abort(), 60_000);
-  const tls = await openTlsDuplex(smtp, 465, 'SMTPS', undefined, controller.signal);
+  const tls = await openTlsDuplex(smtp, 465, undefined, controller.signal);
   clearTimeout(limit);
   if (!tls.ok) return controller.signal.aborted ? fail({ kind: 'stalled' }) : tls;
   const { duplex, close: closeTls } = tls.value;

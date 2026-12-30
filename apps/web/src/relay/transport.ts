@@ -1,20 +1,16 @@
+import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import type { ByteDuplex } from '@yozz.app/tls';
+import { type RelayCloseReason, relayCloseReasonOf } from '@yozz.app/vault-contract/relay';
 import { getApiBaseUrl } from '../vault/api-base-url';
-
-export type RelayErrorKind = 'refused';
-
-export class RelayError extends Error {
-  readonly kind: RelayErrorKind;
-  constructor(kind: RelayErrorKind, message?: string) {
-    super(message ?? `Relay connection ${kind}`);
-    this.name = 'RelayError';
-    this.kind = kind;
-  }
-}
 
 export type RelayTransport = ByteDuplex & {
   readonly flush: () => Promise<void>;
   readonly close: () => void;
+  /**
+   * The relay's `4xxx` refusal reason if the server closed this socket; awaits the pending `close`
+   * event when the socket is already `CLOSING` so a `write()` race cannot hide the code.
+   */
+  readonly relayCloseReason: () => Promise<RelayCloseReason | undefined>;
 };
 
 const WRITE_WINDOW_BYTES = 512 * 1024;
@@ -25,22 +21,31 @@ export const openRelayTransport = (
   port: 993 | 465,
   signal?: AbortSignal,
   onProgress?: () => void,
-): Promise<RelayTransport> =>
-  new Promise((resolve, reject) => {
+): Promise<Result<RelayTransport, MailConnectionFailure>> =>
+  new Promise(resolve => {
     if (signal?.aborted === true) {
-      reject(new RelayError('refused', 'Cancelled before the connection was opened'));
+      resolve({ ok: false, error: { kind: 'cancelled' } });
       return;
     }
     const base = getApiBaseUrl()
       .replace(/^https:\/\//, 'wss://')
       .replace(/^http:\/\//, 'ws://');
-    const socket = new WebSocket(
-      `${base.replace(/\/$/, '')}/api/v1/relay?host=${encodeURIComponent(host)}&port=${port}`,
-    );
-    socket.binaryType = 'arraybuffer';
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(
+        `${base.replace(/\/$/, '')}/api/v1/relay?host=${encodeURIComponent(host)}&port=${port}`,
+      );
+      socket.binaryType = 'arraybuffer';
+    } catch {
+      resolve({ ok: false, error: { kind: 'relay', reason: 'unreachable' } });
+      return;
+    }
 
     let hasOpened = false;
     let isEnded = false;
+    let isLocallyClosed = false;
+    let serverCloseCode: number | null = null;
+    const closed = Promise.withResolvers<number | null>();
     const chunks: Uint8Array[] = [];
     let head = 0;
     let waiter: ((chunk: Uint8Array | null) => void) | null = null;
@@ -56,10 +61,16 @@ export const openRelayTransport = (
       pending(chunk);
     };
 
-    const end = (reason = 'Relay connection closed') => {
+    const end = (reason = 'Relay connection closed', isLocal = true) => {
       if (isEnded) return;
       isEnded = true;
-      socket.close();
+      if (isLocal) {
+        isLocallyClosed = true;
+        closed.resolve(null);
+        if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+          socket.close();
+        }
+      }
       clearTimeout(ackStall);
       deliver(null);
       for (const ack of ackWaiters.splice(0)) ack.reject(new Error(reason));
@@ -105,47 +116,65 @@ export const openRelayTransport = (
           chunks.push(chunk);
         }
       });
-      socket.addEventListener('close', () => end());
-      socket.addEventListener('error', () => end());
+      // No post-open `error` listener: per WHATWG WebSocket, `close` always follows and carries
+      // the server's 4xxx code. Closing locally on `error` would mask that code.
+      socket.addEventListener('close', event => {
+        const code = typeof event.code === 'number' ? event.code : null;
+        serverCloseCode = code;
+        closed.resolve(code);
+        end('Relay connection closed', false);
+      });
       resolve({
-        read: () => {
-          if (head < chunks.length) {
-            const next = chunks[head++] as Uint8Array;
-            if (head === chunks.length) {
-              chunks.length = 0;
-              head = 0;
+        ok: true,
+        value: {
+          read: () => {
+            if (head < chunks.length) {
+              const next = chunks[head++] as Uint8Array;
+              if (head === chunks.length) {
+                chunks.length = 0;
+                head = 0;
+              }
+              return Promise.resolve(next);
             }
-            return Promise.resolve(next);
-          }
-          if (isEnded) return Promise.resolve(null);
-          return new Promise(res => {
-            waiter = res;
-          });
+            if (isEnded) return Promise.resolve(null);
+            return new Promise(res => {
+              waiter = res;
+            });
+          },
+          write: async bytes => {
+            const copy = bytes.slice();
+            while (sentBytes - ackedBytes >= WRITE_WINDOW_BYTES) await waitForAck();
+            if (isEnded || socket.readyState !== WebSocket.OPEN) {
+              throw new Error('Relay connection closed');
+            }
+            sentBytes += copy.byteLength;
+            socket.send(copy.buffer);
+          },
+          flush: async () => {
+            const target = sentBytes;
+            while (ackedBytes < target) await waitForAck();
+          },
+          close: () => end(),
+          relayCloseReason: async () => {
+            if (serverCloseCode !== null) return relayCloseReasonOf(serverCloseCode);
+            if (isLocallyClosed) return undefined;
+            if (socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) {
+              const code = await closed.promise;
+              return code === null ? undefined : relayCloseReasonOf(code);
+            }
+            return undefined;
+          },
         },
-        write: async bytes => {
-          const copy = bytes.slice();
-          while (sentBytes - ackedBytes >= WRITE_WINDOW_BYTES) await waitForAck();
-          if (isEnded || socket.readyState !== WebSocket.OPEN) {
-            throw new Error('Relay connection closed');
-          }
-          sentBytes += copy.byteLength;
-          socket.send(copy.buffer);
-        },
-        flush: async () => {
-          const target = sentBytes;
-          while (ackedBytes < target) await waitForAck();
-        },
-        close: () => end(),
       });
     };
 
-    const failOpen = (message: string) => () => {
+    const failOpen = () => {
       if (hasOpened) return;
       cleanup();
-      reject(new RelayError('refused', message));
+      resolve({ ok: false, error: { kind: 'relay', reason: 'unreachable' } });
     };
-    const onError = failOpen('WebSocket error before connection established');
-    const onClose = failOpen('WebSocket closed before connection established');
+    const onError = failOpen;
+    const onClose = failOpen;
 
     socket.addEventListener('open', onOpen);
     socket.addEventListener('error', onError);
@@ -156,7 +185,7 @@ export const openRelayTransport = (
         if (hasOpened) return end();
         cleanup();
         socket.close();
-        reject(new RelayError('refused', 'Cancelled before the connection was opened'));
+        resolve({ ok: false, error: { kind: 'cancelled' } });
       },
       { once: true },
     );

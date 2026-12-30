@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import type { StartTlsOptions, TlsFailure, TlsSession } from '@yozz.app/tls';
+import type { RelayCloseReason } from '@yozz.app/vault-contract/relay';
 import { YOZZ_VALIDATOR } from '@yozz.app/x509';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,11 +14,16 @@ vi.mock('@yozz.app/tls', async importOriginal => ({
 }));
 vi.mock('./anchors', () => ({ trustAnchors: async () => ({ anchors: [] }) }));
 const relayFlush = vi.fn(async () => {});
+const relayCloseReason = vi.fn<() => Promise<RelayCloseReason | undefined>>(async () => undefined);
 const openRelayTransport = vi.fn(async (..._args: unknown[]) => ({
-  read: async () => null,
-  write: async () => {},
-  flush: relayFlush,
-  close() {},
+  ok: true as const,
+  value: {
+    read: async () => null,
+    write: async () => {},
+    flush: relayFlush,
+    close() {},
+    relayCloseReason,
+  },
 }));
 vi.mock('./transport', () => ({
   openRelayTransport: (...args: unknown[]) => openRelayTransport(...args),
@@ -73,6 +79,8 @@ const optionsOf = (call: number): StartTlsOptions => {
 
 beforeEach(() => {
   startTls.mockReset();
+  relayCloseReason.mockReset();
+  relayCloseReason.mockResolvedValue(undefined);
   vi.stubGlobal('indexedDB', new IDBFactory());
 });
 
@@ -126,7 +134,7 @@ describe('connectSmtp', () => {
 describe('openTlsDuplex', () => {
   it('validates the chain alone, and keeps nothing about the key', async () => {
     startTls.mockImplementationOnce(async (o: StartTlsOptions) => completed(o));
-    const res = await openTlsDuplex(HOST, 993, 'IMAPS');
+    const res = await openTlsDuplex(HOST, 993);
     expect(res.ok).toBe(true);
     expect(optionsOf(0).validator).toBe(YOZZ_VALIDATOR);
     expect(optionsOf(0).session).toBeUndefined();
@@ -135,7 +143,7 @@ describe('openTlsDuplex', () => {
   it('offers a stored session once', async () => {
     await saveSession(PEER, session());
     startTls.mockImplementationOnce(async (o: StartTlsOptions) => completed(o));
-    const res = await openTlsDuplex(HOST, 993, 'IMAPS');
+    const res = await openTlsDuplex(HOST, 993);
     expect(res.ok).toBe(true);
     expect(optionsOf(0).session?.ticket).toEqual(new Uint8Array([1]));
     expect(await takeSession(PEER)).toBeNull();
@@ -146,7 +154,7 @@ describe('openTlsDuplex', () => {
     startTls
       .mockResolvedValueOnce(expired('session-stored'))
       .mockImplementationOnce(async (o: StartTlsOptions) => completed(o));
-    const res = await openTlsDuplex(HOST, 993, 'IMAPS');
+    const res = await openTlsDuplex(HOST, 993);
     expect(res.ok).toBe(true);
     expect(startTls).toHaveBeenCalledTimes(2);
     expect(optionsOf(0).session?.ticket).toEqual(new Uint8Array([1]));
@@ -156,7 +164,7 @@ describe('openTlsDuplex', () => {
   it('a refused peer-sent chain is not retried, even with a session in hand', async () => {
     await saveSession(PEER, session());
     startTls.mockResolvedValueOnce(expired('peer-sent'));
-    const res = await openTlsDuplex(HOST, 993, 'IMAPS');
+    const res = await openTlsDuplex(HOST, 993);
     expect(res.ok).toBe(false);
     expect(res.ok === false && res.error.kind).toBe('tls');
     expect(startTls).toHaveBeenCalledTimes(1);
@@ -167,17 +175,68 @@ describe('openTlsDuplex', () => {
       await o.onSession?.(session());
       return completed(o);
     });
-    await openTlsDuplex(HOST, 993, 'IMAPS');
+    await openTlsDuplex(HOST, 993);
     expect((await takeSession(PEER))?.ticket).toEqual(new Uint8Array([1]));
   });
 
   it("carries the relay's flush, and counts its acknowledgements as traffic", async () => {
     startTls.mockImplementationOnce(async (o: StartTlsOptions) => completed(o));
     const onTraffic = () => {};
-    const res = await openTlsDuplex(HOST, 993, 'IMAPS', onTraffic);
+    const res = await openTlsDuplex(HOST, 993, onTraffic);
     if (!res.ok) throw new Error('the connection did not open');
     expect(openRelayTransport.mock.lastCall?.[3]).toBe(onTraffic);
     await res.value.duplex.flush?.();
     expect(relayFlush).toHaveBeenCalledOnce();
+  });
+
+  it('reports wrong or swapped ports with expectedPort without touching the relay', async () => {
+    openRelayTransport.mockClear();
+    expect(await openTlsDuplex({ host: 'smtp.example.net', port: 587 }, 465)).toEqual({
+      ok: false,
+      error: { kind: 'unreachable', reason: 'invalid-target', port: 587, expectedPort: 465 },
+    });
+    expect(await openTlsDuplex({ host: 'imap.example.net', port: 465 }, 993)).toEqual({
+      ok: false,
+      error: { kind: 'unreachable', reason: 'invalid-target', port: 465, expectedPort: 993 },
+    });
+    expect(await openTlsDuplex({ host: 'smtp.example.net', port: 993 }, 465)).toEqual({
+      ok: false,
+      error: { kind: 'unreachable', reason: 'invalid-target', port: 993, expectedPort: 465 },
+    });
+    expect(openRelayTransport).not.toHaveBeenCalled();
+  });
+
+  it('returns cancelled when the caller aborts mid-handshake', async () => {
+    const controller = new AbortController();
+    startTls.mockImplementationOnce(async () => {
+      controller.abort();
+      return {
+        ok: false,
+        reason: { kind: 'truncated', alert: null } as unknown as TlsFailure,
+      };
+    });
+    expect(await openTlsDuplex(HOST, 993, undefined, controller.signal)).toEqual({
+      ok: false,
+      error: { kind: 'cancelled' },
+    });
+  });
+
+  it('surfaces a 4xxx relay close code when TLS truncates or throws mid-dial', async () => {
+    startTls.mockResolvedValueOnce({
+      ok: false,
+      reason: { kind: 'truncated', alert: null } as unknown as TlsFailure,
+    });
+    relayCloseReason.mockResolvedValueOnce('connect-timed-out');
+    expect(await openTlsDuplex(HOST, 993)).toEqual({
+      ok: false,
+      error: { kind: 'unreachable', reason: 'connect-timed-out', port: 993 },
+    });
+
+    startTls.mockRejectedValueOnce(new Error('Relay connection closed'));
+    relayCloseReason.mockResolvedValueOnce('signed-out');
+    expect(await openTlsDuplex(HOST, 993)).toEqual({
+      ok: false,
+      error: { kind: 'relay', reason: 'signed-out' },
+    });
   });
 });

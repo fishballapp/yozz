@@ -15,4 +15,5 @@ export {
 export * from './constants.ts';
 export * from './pairing.ts';
 export * from './records.ts';
+export * from './relay.ts';
 export * from './unlock.ts';

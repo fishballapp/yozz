@@ -1,3 +1,4 @@
+import { RELAY_CLOSE_CODES, type RelayCloseReason } from '@yozz.app/vault-contract/relay';
 import type { RelayTarget } from './target.ts';
 
 export const WS_CLOSE_NORMAL = 1000;
@@ -13,6 +14,10 @@ const MIN_FRAMES_TO_COMPACT = 32;
 
 type QueuedFrame = { readonly data: unknown; readonly size: number };
 
+export type RelayDialResult =
+  | { readonly ok: true; readonly socket: Socket }
+  | { readonly ok: false; readonly reason: RelayCloseReason };
+
 /** A binary frame arrives as a `Blob`, and `new Uint8Array(blob)` is silently zero bytes. */
 const toBytes = async (data: unknown): Promise<Uint8Array | null> => {
   if (data instanceof Blob) return new Uint8Array(await data.arrayBuffer());
@@ -22,18 +27,21 @@ const toBytes = async (data: unknown): Promise<Uint8Array | null> => {
 };
 
 /**
- * Copies bytes both ways between the browser's WebSocket and the mail server's TCP socket. A
- * WebSocket has no backpressure, so the browser keeps to a window: each text frame it gets is the
- * total of its bytes TCP has taken so far.
+ * Copies bytes both ways between the browser's WebSocket and the mail server's TCP socket.
+ * Listeners attach synchronously so frames sent while the upstream TCP socket is still opening
+ * queue under `MAX_QUEUED_BYTES` and flush once connected. A WebSocket has no backpressure, so the
+ * browser keeps to a window: each text frame it gets is the total of its bytes TCP has taken so
+ * far.
  */
 export const pipeSocket = (
   server: WebSocket,
-  socket: Socket,
+  dial: (signal: AbortSignal) => Promise<RelayDialResult>,
   target: RelayTarget,
   executionContext: Pick<ExecutionContext, 'waitUntil'>,
 ): void => {
-  const reader = socket.readable.getReader();
-  const writer = socket.writable.getWriter();
+  const dialAbort = new AbortController();
+  let activeSocket: Socket | null = null;
+  let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
 
   let isWebSocketClosed = false;
   let isWriterEnded = false;
@@ -73,6 +81,7 @@ export const pipeSocket = (
   const clearQueue = () => {
     queue.length = 0;
     nextFrameIndex = 0;
+    queuedBytes = 0;
   };
 
   const abort = (code: number, reason: string) => {
@@ -80,15 +89,17 @@ export const pipeSocket = (
     closeWebSocket(code, reason);
     isWriterEnded = true;
     clearQueue();
-    void writer.abort(new Error(reason)).catch(() => {});
-    void socket.close().catch(() => {});
+    dialAbort.abort();
+    if (writer !== null) void writer.abort(new Error(reason)).catch(() => {});
+    if (activeSocket !== null) void activeSocket.close().catch(() => {});
   };
 
   /** First in, first out by an index: `shift()` would move every frame behind it. */
   const takeNextFrame = (): QueuedFrame | undefined => {
     const frame = queue[nextFrameIndex];
     if (frame === undefined) {
-      clearQueue();
+      queue.length = 0;
+      nextFrameIndex = 0;
       return undefined;
     }
     nextFrameIndex += 1;
@@ -111,11 +122,14 @@ export const pipeSocket = (
     }
   };
 
-  const writeFrame = async ({ data, size }: QueuedFrame) => {
+  const writeFrame = async (
+    activeWriter: WritableStreamDefaultWriter<Uint8Array>,
+    { data, size }: QueuedFrame,
+  ) => {
     try {
       const bytes = await toBytes(data);
       if (bytes === null) throw new Error('unsupported frame type');
-      await writer.write(bytes);
+      await activeWriter.write(bytes);
       writtenBytes += size;
     } catch (error) {
       if (!isWriterEnded) {
@@ -123,25 +137,31 @@ export const pipeSocket = (
         abort(WS_CLOSE_INTERNAL_ERROR, 'TCP write failed');
       }
     } finally {
-      queuedBytes -= size;
+      queuedBytes = Math.max(0, queuedBytes - size);
       acknowledge();
     }
   };
 
   const drainQueue = async () => {
+    const activeWriter = writer;
+    if (activeWriter === null) {
+      draining = null;
+      return;
+    }
     for (let frame = takeNextFrame(); frame !== undefined; frame = takeNextFrame()) {
-      await writeFrame(frame);
+      await writeFrame(activeWriter, frame);
     }
     // The FIN, behind everything queued before it.
-    if (isWriterEnded) await writer.close().catch(() => {});
+    if (isWriterEnded) await activeWriter.close().catch(() => {});
     draining = null;
   };
 
   /**
-   * Runs one drain at a time: a running one picks up what was queued since. Called only with a frame
-   * queued or the writer ended, so a drain always has something to wait for.
+   * Runs one drain at a time: a running one picks up what was queued since. Called only once TCP
+   * is open and a frame is queued or the writer ended.
    */
   const drain = () => {
+    if (writer === null) return;
     draining ??= drainQueue();
   };
 
@@ -171,16 +191,40 @@ export const pipeSocket = (
     drain();
   });
 
-  // Only our write side ends, and the read loop runs on: closing with bytes unread sends a RST.
+  // Mid-dial, drop queued frames and cancel. Once connected, only our write side ends so unread
+  // peer bytes still drain instead of triggering a RST.
   const onBrowserGone = () => {
     isWebSocketClosed = true;
+    if (activeSocket === null) {
+      isWriterEnded = true;
+      clearQueue();
+      dialAbort.abort();
+      return;
+    }
     endWriter();
   };
   server.addEventListener('close', onBrowserGone);
   server.addEventListener('error', onBrowserGone);
 
-  const copyTcpToWebSocket = async () => {
+  const runPipe = async () => {
+    let socket: Socket | null = null;
     try {
+      const dialed = await dial(dialAbort.signal);
+      if (isWebSocketClosed) {
+        if (dialed.ok) void dialed.socket.close().catch(() => {});
+        return;
+      }
+      if (!dialed.ok) {
+        isWriterEnded = true;
+        clearQueue();
+        closeWebSocket(RELAY_CLOSE_CODES[dialed.reason], dialed.reason);
+        return;
+      }
+      socket = dialed.socket;
+      activeSocket = socket;
+      writer = socket.writable.getWriter();
+      const reader = socket.readable.getReader();
+      if (queue.length > 0) drain();
       for (let read = await reader.read(); !read.done; read = await reader.read()) {
         if (!isWebSocketClosed) server.send(read.value);
       }
@@ -188,11 +232,14 @@ export const pipeSocket = (
       await draining;
       closeWebSocket(WS_CLOSE_NORMAL, 'peer closed');
     } catch (error) {
-      log('TCP read failed', error);
-      closeWebSocket(WS_CLOSE_INTERNAL_ERROR, 'TCP read failed');
+      const reason = socket === null ? 'Dial failed' : 'TCP read failed';
+      log(reason, error);
+      isWriterEnded = true;
+      clearQueue();
+      closeWebSocket(WS_CLOSE_INTERNAL_ERROR, reason);
     } finally {
-      await socket.close().catch(() => {});
+      if (socket !== null) await socket.close().catch(() => {});
     }
   };
-  executionContext.waitUntil(copyTcpToWebSocket());
+  executionContext.waitUntil(runPipe());
 };

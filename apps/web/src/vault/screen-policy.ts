@@ -38,7 +38,6 @@ const API_ERRORS: Record<ApiErrorCode | 'NETWORK_ERROR', string> = {
     'This browser logged in to another account since this page opened, so nothing was changed. Log in again to go on.',
   UPGRADE_REQUIRED: 'Something went wrong. Try again.',
   RATE_LIMITED: 'Too many requests. Try again in a moment.',
-  UPSTREAM_UNREACHABLE: "Couldn't reach your mail server. Check the host and port.",
 };
 const REPORTABLE = new Set(['NETWORK_ERROR', 'BAD_REQUEST', 'INTERNAL_ERROR', 'UPGRADE_REQUIRED']);
 const VAULT_ERRORS: Record<VaultFailureCode, string> = {

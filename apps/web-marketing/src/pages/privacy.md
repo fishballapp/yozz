@@ -2,7 +2,7 @@
 layout: ../layouts/Policy.astro
 title: Privacy policy
 description: What YOZZ's servers hold and can read, what they cannot, what your browser keeps, who else handles your data, why, for how long, and how to delete it.
-updated: 15 December 2026
+updated: 30 December 2026
 ---
 
 YOZZ is a zero-knowledge webmail client: a client over mail accounts you already have. Our servers
@@ -72,8 +72,9 @@ clear.
 Our servers run on Cloudflare, which keeps logs of requests to them for 7 days: a request's time,
 the address it asked for and its result. A connection through the relay names the mail server and
 port in its address, and a settings lookup names the domain. When a relay connection fails, the log
-also says which mail server it was. Cloudflare sees your IP address with every request, as any host
-does.
+also records the mail server's hostname, port, resolved IP address (when looked up), failure code
+and reason, how long the attempt took, and any connection error message. Cloudflare sees your IP
+address with every request, as any host does.
 
 ## Analytics, on the home page, blog and comparison pages only
 

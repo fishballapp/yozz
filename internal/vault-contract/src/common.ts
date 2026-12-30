@@ -40,7 +40,6 @@ export const ApiErrorCodeSchema = z.enum([
   'ACCOUNT_MISMATCH',
   'UPGRADE_REQUIRED',
   'RATE_LIMITED',
-  'UPSTREAM_UNREACHABLE',
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCodeSchema>;
 

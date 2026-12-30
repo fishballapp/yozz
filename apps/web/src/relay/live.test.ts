@@ -389,7 +389,7 @@ describe('createLiveManager', () => {
       (_imap, options) =>
         whenAborted(options?.signal).then(() => ({
           ok: false,
-          error: { kind: 'relay', detail: 'cancelled' },
+          error: { kind: 'cancelled' },
         })),
       activity,
     );

@@ -64,9 +64,9 @@ export const lookupMailServers = async (
 ): Promise<MailAutoconfig | null> => {
   const queryRecords = async (name: string, type: 'MX' | 'SRV') => {
     const expectedType = type === 'MX' ? DNS_RECORD_TYPE_MX : DNS_RECORD_TYPE_SRV;
-    return (await queryDns(name, type, fetchFn, AUTOCONFIG_TIMEOUT_MS))
-      .filter(answer => answer.type === expectedType)
-      .map(answer => answer.data);
+    const result = await queryDns(name, type, { fetchFn, timeoutMs: AUTOCONFIG_TIMEOUT_MS });
+    if (result.status !== 'ok') return [];
+    return result.answers.filter(answer => answer.type === expectedType).map(answer => answer.data);
   };
 
   const fetchClientConfig = async (

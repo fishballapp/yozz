@@ -721,7 +721,7 @@ describe('inside the composer', () => {
 
   /** Opens Report a problem from a send the relay refused. */
   const reportFromCompose = async () => {
-    mail.send.mockResolvedValue({ ok: false, error: { kind: 'relay', detail: 'relay down' } });
+    mail.send.mockResolvedValue({ ok: false, error: { kind: 'relay', reason: 'unreachable' } });
     await render(<ComposeHarness isComposeShown />);
     await press('Preview');
     await press('Send');

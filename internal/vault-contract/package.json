@@ -13,6 +13,7 @@
     "./constants": "./src/constants.ts",
     "./pairing": "./src/pairing.ts",
     "./records": "./src/records.ts",
+    "./relay": "./src/relay.ts",
     "./unlock": "./src/unlock.ts"
   },
   "dependencies": {

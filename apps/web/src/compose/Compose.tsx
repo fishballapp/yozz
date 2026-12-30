@@ -11,7 +11,6 @@ import { useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import * as draftMod from '@yozz.app/mail/compose/draft';
 import type { DeleteOutcome } from '@yozz.app/mail/compose/draft-vault';
 import { seedFor } from '@yozz.app/mail/compose/seed';
-import type { MailConnectionFailure } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
 import * as diag from '@yozz.app/mail/diagnostics';
 import { savedName } from '@yozz.app/mail/threads/attachment-content';
@@ -75,7 +74,6 @@ const MISSING_MSG = [
   'Choose a From address to send.',
   'Add a recipient to send.',
 ] as const;
-const REPORTABLE = new Set<MailConnectionFailure['kind']>(['relay', 'tls', 'imap', 'stalled']);
 const EMAIL_PROPS = {
   type: 'email' as const,
   multiple: true,
@@ -340,8 +338,7 @@ export const Compose = () => {
       if (!claimed.ok) {
         const { error } = claimed;
         const identity = identities.find(item => item.address === identityId);
-        const isReportable =
-          error.kind === 'smtp' ? error.reason.kind !== 'too-large' : REPORTABLE.has(error.kind);
+        const isReportable = diag.isReportableMailFailure(error);
         const isAppend = error.kind === 'imap';
         const diagnostic =
           identity && isReportable

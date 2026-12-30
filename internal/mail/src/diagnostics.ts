@@ -1,6 +1,6 @@
 import type { ImapResponseCode } from '@yozz.app/imap';
 import type { AddressRecord } from './addresses/record.ts';
-import type { MailConnectionFailure } from './connection.ts';
+import type { MailConnectionFailure, RelayFailureReason, UnreachableReason } from './connection.ts';
 import type { Folder } from './message/folder.ts';
 
 export type MailOperation =
@@ -33,15 +33,33 @@ export type MailDiagnostic = {
   readonly serverReply?: string;
 };
 
+const NON_REPORTABLE_RELAY_REASONS: ReadonlySet<RelayFailureReason> = new Set([
+  'signed-out',
+  'rate-limited',
+]);
+const NON_REPORTABLE_UNREACHABLE_REASONS: ReadonlySet<UnreachableReason> = new Set([
+  'invalid-target',
+  'host-not-found',
+  'not-public',
+]);
+
 /**
- * A failure worth a bug report: not one the person fixes themselves (a wrong password, a message over
- * the server's limit), chose (a cancel), or this client's own (`error`, whose text can name a file).
+ * A failure worth a bug report: not one the person fixes themselves (a wrong password, a typoed or
+ * private server name, a message over the server's limit), chose (a cancel), or this client's own
+ * (`error`, whose text can name a file).
  */
-export const isReportableMailFailure = (failure: MailConnectionFailure) =>
-  failure.kind !== 'auth' &&
-  failure.kind !== 'cancelled' &&
-  failure.kind !== 'error' &&
-  !(failure.kind === 'smtp' && failure.reason.kind === 'too-large');
+export const isReportableMailFailure = (failure: MailConnectionFailure): boolean => {
+  if (failure.kind === 'relay') return !NON_REPORTABLE_RELAY_REASONS.has(failure.reason);
+  if (failure.kind === 'unreachable') {
+    return !NON_REPORTABLE_UNREACHABLE_REASONS.has(failure.reason);
+  }
+  return (
+    failure.kind !== 'auth' &&
+    failure.kind !== 'cancelled' &&
+    failure.kind !== 'error' &&
+    !(failure.kind === 'smtp' && failure.reason.kind === 'too-large')
+  );
+};
 
 /** RFC 3501, 5530, 7162, 9051 response codes, as names; their arguments are never kept. */
 const IMAP_CODE_NAMES = new Set(
@@ -81,12 +99,13 @@ const smtpProtocolCodeOf = ({ reason }: FailureOf<'smtp'>): string => {
 };
 
 const protocolCodeOf = (failure: MailConnectionFailure): string | undefined => {
+  if (failure.kind === 'relay' || failure.kind === 'unreachable') return failure.reason;
   if (failure.kind === 'imap') return imapProtocolCodeOf(failure);
   return failure.kind === 'smtp' ? smtpProtocolCodeOf(failure) : undefined;
 };
 
 const rawReplyOf = (failure: MailConnectionFailure): string | undefined => {
-  if (failure.kind === 'relay' || failure.kind === 'tls') return failure.detail;
+  if (failure.kind === 'tls') return failure.detail;
   if (failure.kind === 'auth') return failure.text;
   if (failure.kind === 'imap') {
     const { reason } = failure;

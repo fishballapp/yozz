@@ -1,8 +1,10 @@
+import { RELAY_CLOSE_CODES } from '@yozz.app/vault-contract/relay';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ACK_BATCH_BYTES,
   MAX_QUEUED_BYTES,
   pipeSocket,
+  type RelayDialResult,
   WS_CLOSE_NORMAL,
   WS_CLOSE_TOO_LARGE,
   WS_CLOSE_UNSUPPORTED,
@@ -75,15 +77,21 @@ const fakeSocket = () => {
 };
 
 const TARGET = { hostname: 'imap.example.com', port: 993 } as const;
-const ctx = { waitUntil: () => {} };
 
-const pipe = (overrideSend?: () => void) => {
+const pipe = (
+  options: {
+    readonly overrideSend?: () => void;
+    readonly dial?: (signal: AbortSignal) => Promise<RelayDialResult>;
+  } = {},
+) => {
   const tcp = fakeSocket();
   const pair = new WebSocketPair();
   pair[1].accept();
-  if (overrideSend !== undefined) pair[1].send = overrideSend;
+  if (options.overrideSend !== undefined) pair[1].send = options.overrideSend;
   const sendSpy = vi.spyOn(pair[1], 'send');
-  pipeSocket(pair[1], tcp.socket, TARGET, ctx);
+  const pendingWork: Promise<unknown>[] = [];
+  const dial = options.dial ?? (async () => ({ ok: true, socket: tcp.socket }) as const);
+  pipeSocket(pair[1], dial, TARGET, { waitUntil: work => pendingWork.push(work) });
 
   // Registered after `pipeSocket`, so its own listeners have already updated queue/close state.
   let receivedFrames = 0;
@@ -145,6 +153,7 @@ const pipe = (overrideSend?: () => void) => {
     sendSpy,
     waitForFrames,
     waitForAck,
+    settled: () => Promise.all(pendingWork),
   };
 };
 
@@ -245,7 +254,7 @@ describe('pipeSocket', () => {
 
     it('sends none into a closed socket, and still drains to the FIN', async () => {
       const send = vi.fn();
-      const { client, takeChunk, serverClosed, writeSideEnded } = pipe(send);
+      const { client, takeChunk, serverClosed, writeSideEnded } = pipe({ overrideSend: send });
       client.send(new Uint8Array(1));
       client.send(new Uint8Array(1));
       client.close(1000);
@@ -258,15 +267,62 @@ describe('pipeSocket', () => {
 
     it('survives a send that throws, without taking it for a TCP failure', async () => {
       const sendAttempted = Promise.withResolvers<void>();
-      const { client, takeChunk } = pipe(() => {
-        sendAttempted.resolve();
-        throw new TypeError('send() after close');
+      const { client, takeChunk } = pipe({
+        overrideSend: () => {
+          sendAttempted.resolve();
+          throw new TypeError('send() after close');
+        },
       });
       client.send(new Uint8Array(1));
       expect(await takeChunk()).toEqual(new Uint8Array(1));
       await sendAttempted.promise;
       client.send(new Uint8Array(2));
       expect(await takeChunk()).toEqual(new Uint8Array(2));
+    });
+  });
+
+  describe('dialing phase', () => {
+    it('queues binary frames sent before TCP opens and flushes them once connected', async () => {
+      const dial = Promise.withResolvers<RelayDialResult>();
+      const tcp = fakeSocket();
+      const { client, waitForFrames, waitForAck } = pipe({ dial: () => dial.promise });
+      client.send(new Uint8Array([22, 3, 1]));
+      await waitForFrames(1);
+
+      dial.resolve({ ok: true, socket: tcp.socket });
+      expect(await tcp.takeChunk()).toEqual(new Uint8Array([22, 3, 1]));
+      expect(await waitForAck(3)).toBe(3);
+    });
+
+    it('closes with the typed 4xxx code and drops queued frames when the dial fails', async () => {
+      const dial = Promise.withResolvers<RelayDialResult>();
+      const { client, closeCode, waitForFrames, settled } = pipe({ dial: () => dial.promise });
+      client.send(new Uint8Array([22, 3, 1]));
+      await waitForFrames(1);
+
+      dial.resolve({ ok: false, reason: 'connect-timed-out' });
+      expect(await closeCode).toBe(RELAY_CLOSE_CODES['connect-timed-out']);
+      await settled();
+    });
+
+    it('aborts the dial and closes a late socket without draining when the browser leaves mid-dial', async () => {
+      const dial = Promise.withResolvers<RelayDialResult>();
+      const tcp = fakeSocket();
+      let dialSignal: AbortSignal | undefined;
+      const { client, serverClosed, settled } = pipe({
+        dial: signal => {
+          dialSignal = signal;
+          return dial.promise;
+        },
+      });
+      client.send(new Uint8Array([22, 3, 1]));
+      client.close(1000);
+      await serverClosed;
+      expect(dialSignal?.aborted).toBe(true);
+
+      dial.resolve({ ok: true, socket: tcp.socket });
+      await settled();
+      expect(tcp.isClosed()).toBe(true);
     });
   });
 });

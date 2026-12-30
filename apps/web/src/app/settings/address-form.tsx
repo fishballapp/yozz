@@ -1,7 +1,7 @@
 import { type AddressRecord, isInbound } from '@yozz.app/mail/addresses/record';
 import type { MailConnectionFailure } from '@yozz.app/mail/connection';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
-import type { MailDiagnostic } from '@yozz.app/mail/diagnostics';
+import { isReportableMailFailure, type MailDiagnostic } from '@yozz.app/mail/diagnostics';
 import type { ComponentProps, ReactNode } from 'react';
 import { ReportProblemLink } from '../../feedback/ReportProblemLink';
 import { webMailDiagnostic } from '../../relay/mail-problem';
@@ -80,7 +80,7 @@ export const probeAddressServers = async (
         failure,
         error: {
           message: describeMailFailure(failure, endpoint.host),
-          isReportable: failure.kind !== 'auth',
+          isReportable: isReportableMailFailure(failure),
           ...(diagnostic !== undefined && { diagnostic }),
         },
       };
