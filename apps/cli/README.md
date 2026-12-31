@@ -127,7 +127,7 @@ no `htmlUrl`.
 ## Draft and send
 
 ```sh
-yozz draft [--reply <messageId> | --reply-all <messageId> | --forward <messageId> | --edit <draftId>]
+yozz draft [--reply <messageId> | --reply-all <messageId> | --forward <messageId> | --in-reply-to <messageId> | --edit <draftId>]
            [--from <address>] [--to <a,b>] [--cc <a,b>] [--bcc <a,b>] [--subject <s>]
            [--text <markdown | @file | ->] [--attach <file>]…
 yozz send <draftId>
@@ -138,7 +138,7 @@ yozz discard <draftId>
   `send`. `draft` saves the draft in your vault, where mail.yozz.app shows it on every device, and prints
   it whole: exactly what `send` sends. Every change makes a new version, `<key>@<version>`, and
   `send` sends only the version it names; a draft changed since (in mail.yozz.app, say) is a `Conflict`
-  naming the newest. `yozz read <draftId>` shows a draft whole, its Cc, Bcc and files included.
+  naming the newest. `yozz read <draftId>` shows a draft whole, its `subject`, `inReplyTo`, Cc, Bcc and files included.
   A draft holding a send that is in flight or unsettled can't be edited until mail.yozz.app settles it.
 - `--reply`, `--reply-all` and `--forward` start from a message as mail.yozz.app's buttons do: the
   recipients, the address it came to as From, the quote, the reply headers, a forward's attachments.
@@ -146,6 +146,9 @@ yozz discard <draftId>
   beside it, as mail.yozz.app's composer does. `--edit` changes only the fields you give. Started from a
   message, the output also carries `syncedAt`, and `failed` when a mailbox's server failed, as `read`
   does, since the seed then came from that mailbox's cache.
+- `--in-reply-to <messageId>` starts a fresh, quote-free draft setting `In-Reply-To` and
+  `References` to a single bare `<id@domain>` (no `mid/` prefix). It requires `--from`, is mutually
+  exclusive with `--reply`, `--reply-all`, `--forward` and `--edit`, and does not sync or query IMAP.
 - Files you `--attach` (25 MiB in all) are encrypted here and uploaded, so mail.yozz.app and your other
   machines show and send the draft with them, and they count against your 1 GB of file storage.
 - `send` never sends a draft twice. Repeating it answers `"replayed": true`, or finishes a send that

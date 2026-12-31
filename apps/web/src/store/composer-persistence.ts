@@ -204,13 +204,21 @@ const createDraftPersistence = ({
 
   // What a write says.
 
-  /** A reply nobody filed yet goes under the mailbox its conversation is in. */
+  /**
+   * Preserves an existing vault draft's `ownerAccount` (including absent, e.g. CLI `--in-reply-to`
+   * drafts), and infers one only for a reply that has not been saved yet.
+   */
+  const ownerAccountOf = ({ ownerAccount, draftKey, inReplyTo, identityId }: ComposeDraft) => {
+    if (ownerAccount !== undefined) return ownerAccount;
+    if (draftKey !== undefined) {
+      const existing = draftsRef.current.find(candidate => candidate.draftKey === draftKey);
+      if (existing !== undefined) return existing.record.ownerAccount;
+    }
+    return ownerMailboxFor(inputsRef.current.getThreads(), inReplyTo, identityId);
+  };
+
   const draftContentOf = (draft: ComposeDraft): DraftContent =>
-    contentOf(
-      draft,
-      draft.ownerAccount ??
-        ownerMailboxFor(inputsRef.current.getThreads(), draft.inReplyTo, draft.identityId),
-    );
+    contentOf(draft, ownerAccountOf(draft));
 
   const isInVault = ({ draftId }: ComposeDraft, content: DraftContent) => {
     const openHandle = openHandleRef.current;

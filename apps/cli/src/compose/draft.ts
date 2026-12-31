@@ -35,6 +35,21 @@ import {
   splitQuote,
 } from './drafts.ts';
 
+// RFC 5322 §3.6.4 msg-id: `<dot-atom-text@(dot-atom-text|no-fold-literal)>`.
+// `no-fold-literal` excludes `<`, `>`, `@`, `[`, `\` and `]` from printable ASCII (0x21..0x7e).
+const ATEXT = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]";
+const DOT_ATOM_TEXT = `${ATEXT}+(?:\\.${ATEXT}+)*`;
+const NO_FOLD_LITERAL = '\\[[\\x21-\\x3b\\x3d\\x3f\\x41-\\x5a\\x5e-\\x7e]+\\]';
+const MESSAGE_ID_PATTERN = new RegExp(
+  `^<${DOT_ATOM_TEXT}@(?:${DOT_ATOM_TEXT}|${NO_FOLD_LITERAL})>$`,
+  'u',
+);
+// RFC 5322 §2.1.1 998-octet line limit minus `'In-Reply-To: '.length` (13); `formatHeaders` does not fold it.
+const MAX_MESSAGE_ID_LENGTH = 985;
+
+const isValidMessageId = (value: string): boolean =>
+  value.length <= MAX_MESSAGE_ID_LENGTH && MESSAGE_ID_PATTERN.test(value);
+
 /** The types a picked file is sent as, by extension; anything else goes as octet-stream, as in the composer. */
 const MIME_TYPES: Readonly<Record<string, string>> = {
   '.pdf': 'application/pdf',
@@ -215,6 +230,7 @@ const editedDraft = Effect.fnUntraced(function* (
 /** A reply, reply-all or forward seeded as the web app's buttons seed it, or a new message. */
 const startedDraft = Effect.fnUntraced(function* (
   request: SeedRequest | null,
+  externalInReplyTo: string | undefined,
   { from, to, cc, bcc, subject, text, added }: GivenFields,
 ) {
   const mail = yield* Mailbox;
@@ -258,6 +274,8 @@ const startedDraft = Effect.fnUntraced(function* (
     ? threads.find(({ messages }) => messages.some(({ id }) => id === request.messageId))?.id
     : undefined;
   const ownerAccount = ownerMailboxFor(threads, seed.inReplyTo, identity.address);
+  const inReplyTo = externalInReplyTo ?? seed.inReplyTo;
+  const references = externalInReplyTo !== undefined ? [externalInReplyTo] : seed.references;
   const content: Omit<DraftRecord, 'contentVersion'> = {
     from: identity.address,
     to: Option.getOrUndefined(to) ?? seed.to ?? '',
@@ -266,8 +284,8 @@ const startedDraft = Effect.fnUntraced(function* (
     subject: Option.getOrUndefined(subject) ?? seed.subject ?? '',
     // You write above the quote.
     body: `${Option.getOrElse(text, () => '')}${seed.body ?? ''}`,
-    ...(seed.inReplyTo !== undefined && { inReplyTo: seed.inReplyTo }),
-    ...(seed.references !== undefined && { references: [...seed.references] }),
+    ...(inReplyTo !== undefined && { inReplyTo }),
+    ...(references !== undefined && { references: [...references] }),
     ...(threadId !== undefined && { threadId }),
     // Fixed at creation: the sending address may have no mailbox of its own.
     ...(ownerAccount !== undefined && { ownerAccount }),
@@ -291,6 +309,7 @@ type DraftArgs = Readonly<{
   reply: Option.Option<string>;
   replyAll: Option.Option<string>;
   forward: Option.Option<string>;
+  inReplyTo: Option.Option<string>;
   edit: Option.Option<string>;
   from: Option.Option<string>;
   to: Option.Option<string>;
@@ -302,7 +321,7 @@ type DraftArgs = Readonly<{
 }>;
 
 export const runDraft = Effect.fn('compose.draft')(
-  function* ({ reply, replyAll, forward, edit, attach, ...fields }: DraftArgs) {
+  function* ({ reply, replyAll, forward, inReplyTo, edit, attach, ...fields }: DraftArgs) {
     const seedRequests = (
       [
         ['reply', reply],
@@ -312,44 +331,54 @@ export const runDraft = Effect.fn('compose.draft')(
     ).flatMap(([kind, messageId]): SeedRequest[] =>
       Option.isSome(messageId) ? [{ kind, messageId: messageId.value }] : [],
     );
-    if (seedRequests.length + (Option.isSome(edit) ? 1 : 0) > 1) {
-      return yield* usage('Give one of --reply, --reply-all, --forward and --edit');
+    const modeCount =
+      seedRequests.length + (Option.isSome(edit) ? 1 : 0) + (Option.isSome(inReplyTo) ? 1 : 0);
+    if (modeCount > 1) {
+      return yield* usage('Give one of --reply, --reply-all, --forward, --in-reply-to and --edit');
     }
-    const vault = yield* Vault;
-    const { webUrl } = yield* Settings;
-    const now = yield* Clock.currentTimeMillis;
-    const given: GivenFields = {
-      ...fields,
-      text: yield* Effect.transposeOption(Option.map(fields.text, readText)),
-      added: (yield* Effect.forEach(attach, readAttachment)).flatMap(staged),
-    };
-
-    const { identity, key, content, toUpload, readFrom } = Option.isSome(edit)
-      ? yield* editedDraft(edit.value, given)
-      : yield* startedDraft(seedRequests[0] ?? null, given);
-    // Refused here rather than at send: what draft prints is what send can send.
-    yield* claimFor({ identity, key, record: content, now });
-    // Before the record that names them, so no record names a file R2 does not hold.
-    yield* Effect.forEach(
-      toUpload,
-      file => vault.use((_records, files) => files.put(file.id, file.content)),
-      { discard: true },
-    );
-    const saved = yield* vault.use(records =>
-      Option.isSome(edit)
-        ? replaceDraft(records, edit.value, content, now)
-        : createDraft(records, content, now),
-    );
-    if (!saved.ok) {
-      return yield* refusedSave(
-        Option.getOrElse(edit, () => 'the new draft'),
-        saved,
+    const externalInReplyTo = Option.getOrUndefined(inReplyTo);
+    if (externalInReplyTo !== undefined && !isValidMessageId(externalInReplyTo)) {
+      return yield* usage(
+        `${JSON.stringify(externalInReplyTo)} is not a valid Message-ID: expected a single bare <id@domain> with no mid/ prefix`,
       );
     }
-    const { draftKey, record } = saved.handle;
-    yield* printJson({ ...draftJson({ webUrl, key: draftKey, record }), ...readFrom });
+    // Validate before reading files or building MailboxLayer (which opens the vault and lists addresses).
+    yield* Effect.gen(function* () {
+      const vault = yield* Vault;
+      const { webUrl } = yield* Settings;
+      const now = yield* Clock.currentTimeMillis;
+      const given: GivenFields = {
+        ...fields,
+        text: yield* Effect.transposeOption(Option.map(fields.text, readText)),
+        added: (yield* Effect.forEach(attach, readAttachment)).flatMap(staged),
+      };
+
+      const { identity, key, content, toUpload, readFrom } = Option.isSome(edit)
+        ? yield* editedDraft(edit.value, given)
+        : yield* startedDraft(seedRequests[0] ?? null, externalInReplyTo, given);
+      // Refused here rather than at send: what draft prints is what send can send.
+      yield* claimFor({ identity, key, record: content, now });
+      // Before the record that names them, so no record names a file R2 does not hold.
+      yield* Effect.forEach(
+        toUpload,
+        file => vault.use((_records, files) => files.put(file.id, file.content)),
+        { discard: true },
+      );
+      const saved = yield* vault.use(records =>
+        Option.isSome(edit)
+          ? replaceDraft(records, edit.value, content, now)
+          : createDraft(records, content, now),
+      );
+      if (!saved.ok) {
+        return yield* refusedSave(
+          Option.getOrElse(edit, () => 'the new draft'),
+          saved,
+        );
+      }
+      const { draftKey, record } = saved.handle;
+      yield* printJson({ ...draftJson({ webUrl, key: draftKey, record }), ...readFrom });
+    }).pipe(Effect.provide(MailboxLayer));
   },
-  Effect.provide(MailboxLayer),
   reportFailure,
   reportsAs('draft'),
 );

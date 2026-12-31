@@ -12,7 +12,7 @@ import type { SaveOutcome } from '@yozz.app/mail/compose/draft-vault';
 import { claimOf } from '@yozz.app/mail/compose/send';
 import { describeMailFailure } from '@yozz.app/mail/describe-failure';
 import { mimeTypeOf } from '@yozz.app/mail/threads/attachments';
-import { draftMessageIdOf } from '@yozz.app/mail/threads/thread';
+import { draftMessageIdOf, messageIdOf } from '@yozz.app/mail/threads/thread';
 import * as Effect from 'effect/Effect';
 import {
   Conflict,
@@ -147,7 +147,7 @@ export const draftJson = ({
         untrusted: { name: field(name, LINE_CHARS) },
       })),
       ...(record.threadId !== undefined && { threadId: record.threadId }),
-      ...(record.inReplyTo !== undefined && { inReplyTo: `mid/${record.inReplyTo}` }),
+      ...(record.inReplyTo !== undefined && { inReplyTo: messageIdOf(record.inReplyTo) }),
       untrusted: {
         subject: field(record.subject, LINE_CHARS),
         ...(quote !== '' && { quote: untrusted(clip(quote, BODY_CHARS)) }),

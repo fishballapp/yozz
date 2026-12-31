@@ -2,7 +2,7 @@
 import type { ImapMessageSummary } from '@yozz.app/imap';
 import type { InboundAddress } from '@yozz.app/mail/addresses/record';
 import { contentOf, type DraftContent } from '@yozz.app/mail/compose/draft';
-import { SEND_LEASE_RECORD_TYPE } from '@yozz.app/mail/compose/draft-record';
+import { parseDraftRecord, SEND_LEASE_RECORD_TYPE } from '@yozz.app/mail/compose/draft-record';
 import {
   claimSend,
   completeSend,
@@ -18,7 +18,7 @@ import type { MailConnectionFailure, Result } from '@yozz.app/mail/connection';
 import { fakeFileStore } from '@yozz.app/mail/testing/fake-file-store';
 import { fakeRecordStore } from '@yozz.app/mail/testing/fake-record-store';
 import { threadsFromMailboxes } from '@yozz.app/mail/threads/summaries';
-import { isOnServer } from '@yozz.app/mail/threads/thread';
+import { isOnServer, type ThreadState } from '@yozz.app/mail/threads/thread';
 import { VaultApiError } from '@yozz.app/mail/vault/api';
 import type { FileStore } from '@yozz.app/mail/vault/file-store';
 import type { RecordStore } from '@yozz.app/mail/vault/record-store';
@@ -1967,5 +1967,121 @@ describe('the From of a draft', () => {
         body: 'Not yet addressed',
       });
     });
+  });
+});
+
+describe('a vault draft with an external inReplyTo', () => {
+  it('opens, edits, and sends while keeping In-Reply-To and References without a local thread or ownerAccount', async () => {
+    const externalId = '<receipt-123@feedback.fishball.app>';
+    const vault = vaultOver(fakeRecordStore().store);
+    const created = await createDraft(
+      vault.store,
+      content({
+        inReplyTo: externalId,
+        references: [externalId],
+        subject: 'Re: Receipt',
+        body: 'Initial note.',
+      }),
+      0,
+    );
+    if (!created.ok) throw new Error('no draft to open');
+    const mounted = await mount(vault.store);
+
+    await act(async () => {
+      mounted.hook().composer.seedDraft(`draft:${created.handle.draftKey}`, {});
+    });
+    expect(mounted.hook().composer.draft).toMatchObject({
+      inReplyTo: externalId,
+      references: [externalId],
+      body: 'Initial note.',
+    });
+    expect(mounted.hook().composer.draft?.ownerAccount).toBeUndefined();
+
+    await act(async () => {
+      mounted.hook().composer.updateDraft({ body: 'Edited note.' });
+    });
+    const claimed = await act(() => mounted.hook().composer.send());
+    if (!claimed.ok) throw new Error('the send was refused');
+    const report = await act(() => claimed.value.settled);
+    expect(report).toEqual({ state: 'sent' });
+
+    const raw = new TextDecoder().decode(network.submitted[0]);
+    const headerLines = raw.split('\r\n\r\n', 1)[0]?.split('\r\n');
+    expect(headerLines).toContain(`In-Reply-To: ${externalId}`);
+    expect(headerLines).toContain(`References: ${externalId}`);
+    expect(raw).toContain('Edited note.');
+    expect(raw).not.toContain('Initial note.');
+  });
+
+  it('does not backfill ownerAccount or bump version when reopening a draft whose parent is local', async () => {
+    const parentMessageId = '<m1@stripe.com>';
+    const parentThread: ThreadState = {
+      id: `mid/${parentMessageId}`,
+      mailboxes: [MAILBOX.address],
+      subject: 'Invoice #1',
+      messages: [
+        {
+          id: `mid/${parentMessageId}`,
+          messageId: parentMessageId,
+          fromName: 'Stripe',
+          fromAddress: 'billing@stripe.com',
+          toAddress: MAILBOX.address,
+          at: PINNED_NOW,
+          body: ['Invoice attached.'],
+          locations: [],
+        },
+      ],
+      isUnread: false,
+      isReplied: false,
+      isStarred: false,
+      folders: ['inbox'],
+      foldersByMailbox: { [MAILBOX.address]: ['inbox'] },
+    };
+    const vault = vaultOver(fakeRecordStore().store);
+    const created = await createDraft(
+      vault.store,
+      content({
+        inReplyTo: parentMessageId,
+        references: [parentMessageId],
+        subject: 'Re: Invoice #1',
+        body: 'Initial note.',
+      }),
+      0,
+    );
+    if (!created.ok) throw new Error('no draft to open');
+    const mounted = await mount(vault.store);
+    await mounted.rerender({ getThreads: () => [parentThread] });
+
+    // Open and close untouched: must stay at @1 with no ownerAccount backfill.
+    await act(async () => {
+      mounted.hook().composer.seedDraft(`draft:${created.handle.draftKey}`, {});
+    });
+    await act(async () => {
+      mounted.hook().composer.seedDraft(undefined, {});
+      await flushMicrotasks();
+    });
+    const [untouched] = await listDrafts(vault.store);
+    expect(untouched?.draftId).toBe(`${created.handle.draftKey}@1`);
+    expect(untouched?.record.ownerAccount).toBeUndefined();
+
+    // Reopen, edit body, and send: still no ownerAccount, headers preserved on SMTP bytes.
+    await act(async () => {
+      mounted.hook().composer.seedDraft(`draft:${created.handle.draftKey}`, {});
+    });
+    await act(async () => {
+      mounted.hook().composer.updateDraft({ body: 'Edited note.' });
+    });
+    const claimed = await act(() => mounted.hook().composer.send());
+    if (!claimed.ok) throw new Error('the send was refused');
+    const report = await act(() => claimed.value.settled);
+    expect(report).toEqual({ state: 'sent' });
+
+    const stored = await vault.store.get('draft', created.handle.draftKey);
+    const parsed = stored === null ? null : parseDraftRecord(stored.plaintext);
+    expect(parsed?.ownerAccount).toBeUndefined();
+    const raw = new TextDecoder().decode(network.submitted[0]);
+    const headerLines = raw.split('\r\n\r\n', 1)[0]?.split('\r\n');
+    expect(headerLines).toContain(`In-Reply-To: ${parentMessageId}`);
+    expect(headerLines).toContain(`References: ${parentMessageId}`);
   });
 });

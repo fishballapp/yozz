@@ -540,5 +540,32 @@ layer(NodeServices.layer)(it => {
           ]);
         }),
     );
+
+    it.effect('draft --in-reply-to sends no IMAP commands, even with no prior sync', () =>
+      Effect.gen(function* () {
+        const { server, run } = yield* makeComposeWorld();
+        server.deliver('INBOX', mail(1));
+
+        const { result, counts } = yield* tally(
+          server,
+          run([
+            'draft',
+            '--from',
+            ADDRESS,
+            '--to',
+            'kate@example.com',
+            '--subject',
+            'Re: Receipt',
+            '--in-reply-to',
+            '<receipt-123@feedback.fishball.app>',
+            '--text',
+            'Got it.',
+          ]),
+        );
+
+        assert.isTrue(Exit.isSuccess(result.exit), result.stderr);
+        expect(counts).toEqual({});
+      }),
+    );
   });
 });

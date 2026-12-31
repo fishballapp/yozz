@@ -179,6 +179,14 @@ describe('createForwardEmailClient', () => {
     ).rejects.toThrow(TypeError);
     await expect(
       client.send({
+        to: 'user@example.com',
+        messageId: 'receipt@example.app',
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
         to: 'user@foo.test',
         headers: { Bcc: 'evil@example.app' },
         subject: 'hi',
@@ -222,6 +230,86 @@ describe('createForwardEmailClient', () => {
         text: 'body',
       }),
     ).rejects.toThrow(TypeError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards optional messageId, omits it when unset, and rejects malformed values before hitting the network', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const validMessageId = '<receipt-0123456789abcdef@example.app>';
+    await client.send({
+      to: 'user@example.app',
+      messageId: validMessageId,
+      subject: 'hi',
+      text: 'body',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
+      messageId: validMessageId,
+    });
+
+    fetchMock.mockClear();
+    const maxLengthMessageId = `<${'a'.repeat(986 - '<@example.app>'.length)}@example.app>`;
+    expect(maxLengthMessageId).toHaveLength(986);
+    await client.send({
+      to: 'user@example.app',
+      messageId: maxLengthMessageId,
+      subject: 'hi',
+      text: 'body',
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).toMatchObject({
+      messageId: maxLengthMessageId,
+    });
+
+    fetchMock.mockClear();
+    await client.send({ to: 'user@example.app', subject: 'hi', text: 'body' });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1].body)).not.toHaveProperty('messageId');
+
+    fetchMock.mockClear();
+    const tooLongMessageId = `<${'a'.repeat(987 - '<@example.app>'.length)}@example.app>`;
+    expect(tooLongMessageId).toHaveLength(987);
+    const malformedMessageIds = [
+      '',
+      'receipt@example.app',
+      '<receipt@example.app',
+      'receipt@example.app>',
+      '<>',
+      '<a@b.example><c@d.example>',
+      tooLongMessageId,
+      ' <a@b.example>',
+      '<a@b.example> ',
+      '<a b@b.example>',
+      '<a@b .example>',
+      '<a@b.example>\r\nBcc: evil@example.app',
+      '<a\r@b.example>',
+      '<a\n@b.example>',
+      '<a\x00@b.example>',
+      '<a@b.example\x7f>',
+      '<<a@b.example>>',
+      '<a<b@c.example>',
+      '<a@b>c.example>',
+      '<a@b@c.example>',
+      '<@b.example>',
+      '<a@>',
+      '<.a@b.example>',
+      '<a.@b.example>',
+      '<a..b@c.example>',
+      '<a@.b.example>',
+      '<a@b.example.>',
+      '<a@b..example>',
+      '<café@b.example>',
+      '<a@b.exámple>',
+    ];
+    for (const invalidMessageId of malformedMessageIds) {
+      await expect(
+        client.send({
+          to: 'user@example.app',
+          messageId: invalidMessageId,
+          subject: 'hi',
+          text: 'body',
+        }),
+      ).rejects.toThrow(TypeError);
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -277,6 +365,22 @@ describe('createForwardEmailClient', () => {
       client.send({
         to: 'user@example.app',
         headers: { Bcc: 'evil@example.app' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.app',
+        headers: { 'Message-ID': '<a@b.example>' },
+        subject: 'hi',
+        text: 'body',
+      }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      client.send({
+        to: 'user@example.app',
+        headers: { 'message-id': '<a@b.example>' },
         subject: 'hi',
         text: 'body',
       }),

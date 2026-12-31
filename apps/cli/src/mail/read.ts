@@ -35,6 +35,7 @@ import {
   isServerCopy,
   type Location,
   type Message,
+  messageIdOf,
   offeredUnsubscribe,
   selectRawCopy,
   senderCheckOf,
@@ -361,11 +362,13 @@ const readConversations = Effect.fnUntraced(function* ({
   const readDraft = Effect.fnUntraced(function* (message: Message, draft: DraftRecord) {
     return {
       ...messageHeadOf(message),
+      ...(draft.inReplyTo !== undefined && { inReplyTo: messageIdOf(draft.inReplyTo) }),
       attachments: yield* Effect.forEach(draft.attachments ?? [], (attachment, index) =>
         attachmentRow(attachment, index, null),
       ),
       untrusted: {
         ...addressedOf(message),
+        subject: field(draft.subject, LINE_CHARS),
         cc: field(addressList(draft.cc).join(', '), LIST_CHARS),
         bcc: field(addressList(draft.bcc).join(', '), LIST_CHARS),
         text: textOf(message.body),

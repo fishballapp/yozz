@@ -9,6 +9,10 @@ export const draftCommand = Command.make(
     reply: optionalString('reply', 'Reply to this message id: recipients, quote and headers set'),
     replyAll: optionalString('reply-all', 'Reply to everyone on this message id'),
     forward: optionalString('forward', 'Forward this message id, with its attachments'),
+    inReplyTo: optionalString(
+      'in-reply-to',
+      'Set In-Reply-To and References on a new draft (raw <id@domain>, no mid/ prefix; mutually exclusive with --reply, --reply-all, --forward, --edit)',
+    ),
     edit: optionalString('edit', 'Change this draftId; only the fields given change'),
     from: optionalString('from', 'One of your addresses (see `yozz whoami`)'),
     to: optionalString('to', 'Recipients, comma-separated'),
@@ -31,7 +35,7 @@ export const draftCommand = Command.make(
 ).pipe(
   Command.withShortDescription('Write or change a draft; prints exactly what send will send'),
   Command.withDescription(
-    'Create, reply/forward, or --edit a vault draft and print the exact payload `yozz send <draftId>` will send.\n\nOutput: { "notice", "draft": { "id", "draftId", "url", "from", "to", "cc", "bcc", "text", "attachments", "untrusted": { "subject", "quote"? } }, "syncedAt"? }',
+    'Create, reply/forward, or --edit a vault draft and print the exact payload `yozz send <draftId>` will send.\n\nUse --in-reply-to <messageId> on a fresh draft (requires --from; mutually exclusive with --reply, --reply-all, --forward, and --edit) to set In-Reply-To and References to a raw <id@domain> with no mid/ prefix and no quote or IMAP lookup.\n\nOutput: { "notice", "draft": { "id", "draftId", "url", "from", "to", "cc", "bcc", "text", "attachments", "threadId"?, "inReplyTo"?, "untrusted": { "subject", "quote"? } }, "syncedAt"? }',
   ),
   Command.withExamples([
     {
@@ -42,6 +46,11 @@ export const draftCommand = Command.make(
       command:
         "yozz draft --from jason@fishball.ltd --to kate@example.com --subject 'Notes' --text - < notes.md",
       description: 'New message from stdin',
+    },
+    {
+      command:
+        "yozz draft --from jason@fishball.ltd --to kate@example.com --subject 'Re: Receipt' --in-reply-to '<receipt-123@feedback.fishball.app>' --text 'Got it, thanks.'",
+      description: 'New draft replying to an external Message-ID',
     },
   ]),
 );

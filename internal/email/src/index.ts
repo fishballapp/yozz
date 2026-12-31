@@ -6,6 +6,8 @@ export type SendEmailInput = {
   to: string | readonly string[];
   // Optional Reply-To address (must not contain CR or LF characters).
   replyTo?: string;
+  // Optional single RFC 5322 dot-atom <local@domain> msg-id (up to 986 ASCII chars) for Message-ID.
+  messageId?: string;
   // Optional extra MIME headers (RFC 5322 token names, non-empty single-line values).
   headers?: Readonly<Record<string, string>>;
   subject: string;
@@ -28,6 +30,10 @@ export type ForwardEmailClientOptions = {
 
 const HEADER_LINE_BREAK_PATTERN = /[\r\n]/;
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// RFC 5322 §2.1.1 998-octet unfolded line limit minus "Message-ID: " (12 octets).
+const MAX_MESSAGE_ID_LENGTH = 986;
+const MESSAGE_ID_PATTERN =
+  /^<[!#$%&'*+\-/=?^_`{|}~0-9A-Za-z]+(?:\.[!#$%&'*+\-/=?^_`{|}~0-9A-Za-z]+)*@[!#$%&'*+\-/=?^_`{|}~0-9A-Za-z]+(?:\.[!#$%&'*+\-/=?^_`{|}~0-9A-Za-z]+)*>$/;
 const hasControlCharacter = (value: string): boolean => {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -41,6 +47,7 @@ const RESERVED_HEADER_NAMES = new Set([
   'content-transfer-encoding',
   'content-type',
   'from',
+  'message-id',
   'mime-version',
   'reply-to',
   'resent-bcc',
@@ -204,7 +211,7 @@ export const createForwardEmailClient = ({
   alias,
   password,
 }: ForwardEmailClientOptions): EmailClient => ({
-  send: async ({ from = alias, to, replyTo, headers, subject, text, html, signal }) => {
+  send: async ({ from = alias, to, replyTo, messageId, headers, subject, text, html, signal }) => {
     if (text.trim().length === 0) {
       throw new TypeError('send requires a non-empty plain-text body');
     }
@@ -213,6 +220,14 @@ export const createForwardEmailClient = ({
       (replyTo.length === 0 || HEADER_LINE_BREAK_PATTERN.test(replyTo))
     ) {
       throw new TypeError('replyTo must be a non-empty single-line address');
+    }
+    if (
+      messageId !== undefined &&
+      (messageId.length > MAX_MESSAGE_ID_LENGTH || !MESSAGE_ID_PATTERN.test(messageId))
+    ) {
+      throw new TypeError(
+        `messageId must be a single RFC 5322 dot-atom <local@domain> of at most ${MAX_MESSAGE_ID_LENGTH} characters`,
+      );
     }
     if (headers !== undefined) {
       assertValidHeaders(headers);
@@ -242,6 +257,7 @@ export const createForwardEmailClient = ({
         from,
         to: outboundTo,
         ...(replyTo !== undefined && { replyTo }),
+        ...(messageId !== undefined && { messageId }),
         ...(hasCustomHeaders && { headers }),
         subject,
         text,

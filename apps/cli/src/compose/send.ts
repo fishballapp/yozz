@@ -88,8 +88,10 @@ export const runSend = Effect.fn('compose.send')(
       /** Why the copy is still pending, and its feedback link when that is worth a report. */
       pending?: Readonly<{ sentCopyError: string; reportUrl?: string }>;
     }>) => {
-      // Any message id in a conversation names it: a reply's is the message it answers.
-      const threadId = record.threadId ?? messageIdOf(record.inReplyTo ?? messageId);
+      // `record.threadId` names the conversation when the draft was created against one; otherwise
+      // the sent message's own id names its conversation once stored, whether standalone or joined
+      // to a local thread with matching base subject.
+      const threadId = record.threadId ?? messageIdOf(messageId);
       return printJson({
         sent: true,
         replayed: isReplayed,

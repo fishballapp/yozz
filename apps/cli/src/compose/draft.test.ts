@@ -526,5 +526,292 @@ layer(NodeServices.layer)(it => {
         );
       }),
     );
+
+    describe('--in-reply-to', () => {
+      const EXTERNAL_ID = '<receipt-123@feedback.fishball.app>';
+
+      it.effect(
+        'creates a quote-free draft with In-Reply-To and References, shows it on read, and preserves both on edit',
+        () =>
+          Effect.gen(function* () {
+            const { run, drafts } = yield* makeComposeWorld();
+
+            const created = yield* run([
+              'draft',
+              '--from',
+              ADDRESS,
+              '--to',
+              'kate@example.com',
+              '--subject',
+              'Re: Receipt',
+              '--in-reply-to',
+              EXTERNAL_ID,
+              '--text',
+              'Got it, thanks.',
+            ]);
+
+            assert.isTrue(Exit.isSuccess(created.exit), created.stderr);
+            const out = JSON.parse(created.stdout);
+            expect(out).not.toHaveProperty('syncedAt');
+            expect(out).not.toHaveProperty('failed');
+            const { draft } = out;
+            const key = draft.id.slice('draft/'.length);
+            expect(draft).toMatchObject({
+              draftId: `${key}@1`,
+              from: ADDRESS,
+              to: ['kate@example.com'],
+              text: 'Got it, thanks.',
+              inReplyTo: `mid/${EXTERNAL_ID}`,
+              untrusted: { subject: 'Re: Receipt' },
+            });
+            expect(draft).not.toHaveProperty('threadId');
+            expect(draft.untrusted).not.toHaveProperty('quote');
+
+            const record = (yield* drafts)[key];
+            expect(record).toMatchObject({
+              from: ADDRESS,
+              to: 'kate@example.com',
+              subject: 'Re: Receipt',
+              body: 'Got it, thanks.',
+              inReplyTo: EXTERNAL_ID,
+              references: [EXTERNAL_ID],
+              contentVersion: 1,
+            });
+            expect(record?.threadId).toBeUndefined();
+            expect(record?.ownerAccount).toBeUndefined();
+
+            const read = yield* run(['read', draft.draftId]);
+            assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+            const [message] = JSON.parse(read.stdout).threads[0].messages;
+            expect(message).toMatchObject({
+              isDraft: true,
+              draftId: draft.draftId,
+              inReplyTo: `mid/${EXTERNAL_ID}`,
+              untrusted: { text: 'Got it, thanks.' },
+            });
+
+            const edited = yield* run([
+              'draft',
+              '--edit',
+              draft.draftId,
+              '--subject',
+              'Re: Receipt (updated)',
+              '--text',
+              'Updated note.',
+            ]);
+            assert.isTrue(Exit.isSuccess(edited.exit), edited.stderr);
+            const second = JSON.parse(edited.stdout).draft;
+            expect(second).toMatchObject({
+              draftId: `${key}@2`,
+              inReplyTo: `mid/${EXTERNAL_ID}`,
+              text: 'Updated note.',
+              untrusted: { subject: 'Re: Receipt (updated)' },
+            });
+            expect(second).not.toHaveProperty('threadId');
+            expect(second.untrusted).not.toHaveProperty('quote');
+            expect((yield* drafts)[key]).toMatchObject({
+              inReplyTo: EXTERNAL_ID,
+              references: [EXTERNAL_ID],
+              subject: 'Re: Receipt (updated)',
+              body: 'Updated note.',
+              contentVersion: 2,
+            });
+            expect((yield* drafts)[key]?.threadId).toBeUndefined();
+            expect((yield* drafts)[key]?.ownerAccount).toBeUndefined();
+          }),
+      );
+
+      it.effect(
+        'accepts RFC 5322 atext, domain literals, IPv6 literals and a 985-char Message-ID',
+        () =>
+          Effect.gen(function* () {
+            const { run, drafts } = yield* makeComposeWorld();
+            const validValues = [
+              '<a/1+tag_foo.bar=baz@sub.domain.co.uk>',
+              '<uuid-1234@[127.0.0.1]>',
+              '<uuid-1234@[IPv6:2001:db8::1]>',
+              `<${'a'.repeat(971)}@example.com>`,
+            ];
+            expect(validValues[3]?.length).toBe(985);
+
+            for (const id of validValues) {
+              const created = yield* run([
+                'draft',
+                '--from',
+                ADDRESS,
+                '--to',
+                'kate@example.com',
+                '--subject',
+                'Re: Check',
+                '--in-reply-to',
+                id,
+                '--text',
+                'Ok.',
+              ]);
+              assert.isTrue(Exit.isSuccess(created.exit), `${id}: ${created.stderr}`);
+              const { draft } = JSON.parse(created.stdout);
+              expect(draft.inReplyTo).toBe(`mid/${id}`);
+              const key = draft.id.slice('draft/'.length);
+              expect((yield* drafts)[key]).toMatchObject({
+                inReplyTo: id,
+                references: [id],
+              });
+            }
+          }),
+      );
+
+      it.effect('is mutually exclusive with --reply, --reply-all, --forward and --edit', () =>
+        Effect.gen(function* () {
+          const { server, run, drafts } = yield* makeComposeWorld();
+          server.deliver('INBOX', mail(1));
+          const { draft } = JSON.parse(
+            (yield* run(['draft', '--from', ADDRESS, '--to', 'kate@example.com'])).stdout,
+          );
+          const beforeKeys = Object.keys(yield* drafts);
+
+          for (const [flag, value] of [
+            ['--reply', 'mid/<m1@stripe.com>'],
+            ['--reply-all', 'mid/<m1@stripe.com>'],
+            ['--forward', 'mid/<m1@stripe.com>'],
+            ['--edit', draft.draftId],
+          ] as const) {
+            const refused = yield* run([
+              'draft',
+              '--from',
+              ADDRESS,
+              '--in-reply-to',
+              EXTERNAL_ID,
+              flag,
+              value,
+            ]);
+            assert.isTrue(Exit.isFailure(refused.exit), flag);
+            expect(failureOf(refused.stderr), flag).toMatchObject({
+              code: 'UsageError',
+              message: expect.stringContaining('--in-reply-to'),
+            });
+          }
+          expect(Object.keys(yield* drafts)).toEqual(beforeKeys);
+        }),
+      );
+
+      it.effect(
+        'rejects malformed values before reading inputs or touching the vault, and requires --from',
+        () =>
+          Effect.gen(function* () {
+            const { run, drafts, world } = yield* makeComposeWorld();
+            const callsBefore = world.calls.length;
+            const invalidValues = [
+              '',
+              'receipt-123@feedback.fishball.app',
+              '<receipt-123feedback.fishball.app>',
+              '<@feedback.fishball.app>',
+              '<receipt-123@>',
+              '<a@b@c>',
+              '<a b@c>',
+              ' <a@b>',
+              '<a@b> ',
+              '<a@b>\r\nBcc: evil@example.com',
+              '<a\r@b>',
+              '<a\n@b>',
+              '<a\t@b>',
+              '<a\u0000@b>',
+              '<a\u007f@b>',
+              '<a@b> <c@d>',
+              '<a@b><c@d>',
+              '<<a@b>>',
+              '<café@example.com>',
+              '<a@bücher.example>',
+              '<a..b@domain>',
+              '<.a@domain>',
+              '<a.@domain>',
+              '<a@.domain>',
+              '<a@domain.>',
+              '<a(comment)@b>',
+              '<a@b,cc>',
+              '<a@b;cc>',
+              '<a@[]>',
+              '<a@[bad>',
+              '<a@[b\\c]>',
+              `<${'a'.repeat(972)}@example.com>`,
+              `mid/${EXTERNAL_ID}`,
+            ];
+            expect(invalidValues.at(-2)?.length).toBe(986);
+
+            for (const bad of invalidValues) {
+              const refused = yield* run([
+                'draft',
+                '--from',
+                ADDRESS,
+                '--in-reply-to',
+                bad,
+                '--text',
+                '@/does/not/exist.md',
+                '--attach',
+                '/does/not/exist.pdf',
+              ]);
+              assert.isTrue(Exit.isFailure(refused.exit), JSON.stringify(bad));
+              expect(failureOf(refused.stderr), JSON.stringify(bad)).toMatchObject({
+                code: 'UsageError',
+                message: expect.stringContaining('<id@domain>'),
+              });
+            }
+            expect(world.calls).toHaveLength(callsBefore);
+            expect(Object.keys(yield* drafts)).toEqual([]);
+
+            const noFrom = yield* run([
+              'draft',
+              '--to',
+              'kate@example.com',
+              '--in-reply-to',
+              EXTERNAL_ID,
+            ]);
+            assert.isTrue(Exit.isFailure(noFrom.exit));
+            expect(failureOf(noFrom.stderr)).toMatchObject({
+              code: 'UsageError',
+              message: expect.stringContaining('--from'),
+            });
+            expect(Object.keys(yield* drafts)).toEqual([]);
+          }),
+      );
+
+      it.effect(
+        'associates cleanly on read when a message with that Message-ID already exists locally',
+        () =>
+          Effect.gen(function* () {
+            const { server, run } = yield* makeComposeWorld();
+            server.deliver('INBOX', mail(1));
+            yield* run(['list']);
+
+            const created = yield* run([
+              'draft',
+              '--from',
+              ADDRESS,
+              '--to',
+              'billing@stripe.com',
+              '--subject',
+              'Separate follow-up',
+              '--in-reply-to',
+              '<m1@stripe.com>',
+              '--text',
+              'Following up.',
+            ]);
+            assert.isTrue(Exit.isSuccess(created.exit), created.stderr);
+            const { draft } = JSON.parse(created.stdout);
+            expect(draft.inReplyTo).toBe('mid/<m1@stripe.com>');
+            expect(draft).not.toHaveProperty('threadId');
+
+            const read = yield* run(['read', draft.draftId]);
+            assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+            const [thread] = JSON.parse(read.stdout).threads;
+            expect(thread).toMatchObject({ id: 'mid/<m1@stripe.com>', messageCount: 2 });
+            expect(thread.messages[1]).toMatchObject({
+              isDraft: true,
+              draftId: draft.draftId,
+              inReplyTo: 'mid/<m1@stripe.com>',
+              untrusted: expect.objectContaining({ subject: 'Separate follow-up' }),
+            });
+          }),
+      );
+    });
   });
 });

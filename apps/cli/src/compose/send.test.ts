@@ -536,5 +536,195 @@ layer(NodeServices.layer)(it => {
         expect(yield* fs.readFileString(message.attachments[0].path)).toBe('%PDF-1.7 receipt');
       }),
     );
+
+    describe('--in-reply-to', () => {
+      const EXTERNAL_ID = '<receipt-123@feedback.fishball.app>';
+
+      it.effect(
+        'emits In-Reply-To and References after edit, names its own threadId, and lists/reads cleanly',
+        () =>
+          Effect.gen(function* () {
+            const { server, smtp, run } = yield* makeComposeWorld();
+            const created = JSON.parse(
+              (yield* run([
+                'draft',
+                '--from',
+                ADDRESS,
+                '--to',
+                'kate@example.com',
+                '--subject',
+                'Re: Receipt',
+                '--in-reply-to',
+                EXTERNAL_ID,
+                '--text',
+                'First text.',
+              ])).stdout,
+            ).draft;
+            const edited = JSON.parse(
+              (yield* run(['draft', '--edit', created.draftId, '--text', 'Final text.'])).stdout,
+            ).draft;
+
+            const sentRun = yield* run(['send', edited.draftId]);
+
+            assert.isTrue(Exit.isSuccess(sentRun.exit), sentRun.stderr);
+            const sent = JSON.parse(sentRun.stdout);
+            expect(sent).toMatchObject({ sent: true, replayed: false, sentCopy: 'stored' });
+            expect(sent.threadId).toBe(sent.messageId);
+            expect(sent.url).toBe(
+              `https://yozz.test/m/sent/t/${encodeURIComponent(sent.messageId)}`,
+            );
+            const [delivered] = smtp.delivered;
+            const headerLines = (delivered?.data ?? '').split('\r\n\r\n', 1)[0]?.split('\r\n');
+            expect(headerLines).toContain(`In-Reply-To: ${EXTERNAL_ID}`);
+            expect(headerLines).toContain(`References: ${EXTERNAL_ID}`);
+            expect(delivered?.data).toContain('Final text.');
+            expect(delivered?.data).not.toContain('First text.');
+            expect(delivered?.data).not.toContain('wrote:');
+
+            const sentBox = server.folders.get('Sent')?.messages ?? [];
+            expect(sentBox).toHaveLength(1);
+            expect(new TextDecoder().decode(sentBox[0]?.raw)).toBe(`${delivered?.data}\r\n`);
+
+            const listed = yield* run(['list', '--query', 'in:sent']);
+            expect(idsOf(listed.stdout), listed.stderr).toEqual([sent.threadId]);
+            const read = yield* run(['read', sent.threadId]);
+            assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+            expect(JSON.parse(read.stdout).threads[0].messages[0]).toMatchObject({
+              id: sent.messageId,
+              untrusted: expect.objectContaining({ text: 'Final text.' }),
+            });
+
+            const replayedRun = yield* run(['send', edited.draftId]);
+            assert.isTrue(Exit.isSuccess(replayedRun.exit), replayedRun.stderr);
+            expect(JSON.parse(replayedRun.stdout)).toEqual({ ...sent, replayed: true });
+            expect(smtp.delivered).toHaveLength(1);
+          }),
+      );
+
+      it.effect('keeps inReplyTo and references on a send-only vault Sent copy', () =>
+        Effect.gen(function* () {
+          const { sendOnlySmtp, run, world, addSendOnly } = yield* makeComposeWorld();
+          yield* addSendOnly();
+          const { draft } = JSON.parse(
+            (yield* run([
+              'draft',
+              '--from',
+              SEND_ONLY,
+              '--to',
+              'kate@example.com',
+              '--subject',
+              'Re: Receipt',
+              '--in-reply-to',
+              EXTERNAL_ID,
+              '--text',
+              'Noted.',
+            ])).stdout,
+          );
+
+          const sentRun = yield* run(['send', draft.draftId]);
+          assert.isTrue(Exit.isSuccess(sentRun.exit), sentRun.stderr);
+          const sent = JSON.parse(sentRun.stdout);
+          expect(sent.threadId).toBe(sent.messageId);
+          expect(sendOnlySmtp.delivered).toHaveLength(1);
+          const [record] = yield* world.readRecords('sent');
+          expect(JSON.parse(record?.plaintext ?? '{}')).toMatchObject({
+            inReplyTo: EXTERNAL_ID,
+            references: [EXTERNAL_ID],
+          });
+
+          const listed = yield* run(['list', '--query', 'in:sent']);
+          expect(idsOf(listed.stdout), listed.stderr).toEqual([sent.threadId]);
+          const read = yield* run(['read', sent.threadId]);
+          assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+          expect(JSON.parse(read.stdout).threads[0].messages[0].id).toBe(sent.messageId);
+        }),
+      );
+
+      it.effect(
+        'threads into a local conversation with matching base subject when Sent syncs',
+        () =>
+          Effect.gen(function* () {
+            const { server, smtp, run } = yield* makeComposeWorld();
+            server.deliver('INBOX', mail(1));
+            const { draft } = JSON.parse(
+              (yield* run([
+                'draft',
+                '--from',
+                ADDRESS,
+                '--to',
+                'billing@stripe.com',
+                '--subject',
+                'Re: Invoice #1',
+                '--in-reply-to',
+                '<m1@stripe.com>',
+                '--text',
+                'Paid today.',
+              ])).stdout,
+            );
+
+            const sentRun = yield* run(['send', draft.draftId]);
+            assert.isTrue(Exit.isSuccess(sentRun.exit), sentRun.stderr);
+            const sent = JSON.parse(sentRun.stdout);
+            expect(sent.threadId).toBe(sent.messageId);
+            const headerLines = (smtp.delivered[0]?.data ?? '')
+              .split('\r\n\r\n', 1)[0]
+              ?.split('\r\n');
+            expect(headerLines).toContain('In-Reply-To: <m1@stripe.com>');
+            expect(headerLines).toContain('References: <m1@stripe.com>');
+
+            const listed = yield* run(['list', '--query', 'in:sent']);
+            assert.isTrue(Exit.isSuccess(listed.exit), listed.stderr);
+            expect(JSON.parse(listed.stdout).threads[0]).toMatchObject({
+              id: 'mid/<m1@stripe.com>',
+              messageCount: 2,
+            });
+            const read = yield* run(['read', sent.threadId]);
+            assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+            expect(
+              JSON.parse(read.stdout).threads[0].messages.map(({ id }: { id: string }) => id),
+            ).toEqual(['mid/<m1@stripe.com>', sent.messageId]);
+          }),
+      );
+
+      it.effect(
+        'keeps its own conversation on read when a local parent exists with a different subject',
+        () =>
+          Effect.gen(function* () {
+            const { server, smtp, run } = yield* makeComposeWorld();
+            server.deliver('INBOX', mail(1));
+            const { draft } = JSON.parse(
+              (yield* run([
+                'draft',
+                '--from',
+                ADDRESS,
+                '--to',
+                'billing@stripe.com',
+                '--subject',
+                'Separate follow-up',
+                '--in-reply-to',
+                '<m1@stripe.com>',
+                '--text',
+                'New topic.',
+              ])).stdout,
+            );
+
+            const sentRun = yield* run(['send', draft.draftId]);
+            assert.isTrue(Exit.isSuccess(sentRun.exit), sentRun.stderr);
+            const sent = JSON.parse(sentRun.stdout);
+            expect(sent.threadId).toBe(sent.messageId);
+            const headerLines = (smtp.delivered[0]?.data ?? '')
+              .split('\r\n\r\n', 1)[0]
+              ?.split('\r\n');
+            expect(headerLines).toContain('In-Reply-To: <m1@stripe.com>');
+            expect(headerLines).toContain('References: <m1@stripe.com>');
+
+            const read = yield* run(['read', sent.threadId]);
+            assert.isTrue(Exit.isSuccess(read.exit), read.stderr);
+            const [thread] = JSON.parse(read.stdout).threads;
+            expect(thread).toMatchObject({ id: sent.messageId, messageCount: 1 });
+            expect(thread.messages.map(({ id }: { id: string }) => id)).toEqual([sent.messageId]);
+          }),
+      );
+    });
   });
 });
