@@ -30,9 +30,17 @@ const readHead = ({ file, root }: BuiltPage, site: string) => {
   const attributes = (selector: string, attribute: string): string[] =>
     (head?.querySelectorAll(selector) ?? []).map(element => element.getAttribute(attribute) ?? '');
   const url = new URL(toServedPath(file), site).href;
+  const htmlLang = root.querySelector('html')?.getAttribute('lang')?.trim().toLowerCase() ?? '';
+  const hreflangAlternates = (head?.querySelectorAll('link[rel="alternate"][hreflang]') ?? []).map(
+    element => ({
+      hreflang: element.getAttribute('hreflang')?.trim() ?? '',
+      href: element.getAttribute('href')?.trim() ?? '',
+    }),
+  );
   return {
     file,
     url,
+    htmlLang,
     // The 404 page answers 404 at every URL it is served for, so it is never indexed.
     isIndexable:
       file !== '404.html' &&
@@ -41,6 +49,7 @@ const readHead = ({ file, root }: BuiltPage, site: string) => {
     descriptions: attributes('meta[name="description"]', 'content'),
     canonicals: attributes('link[rel="canonical"]', 'href').map(normalizeUrl),
     ogUrls: attributes('meta[property="og:url"]', 'content').map(normalizeUrl),
+    hreflangAlternates,
   };
 };
 
@@ -48,6 +57,32 @@ const findDuplicates = <T>(items: readonly T[], keyOf: (item: T) => string | und
   [...Map.groupBy(items, keyOf)].filter(
     ([key, group]) => key !== undefined && key !== '' && group.length > 1,
   );
+
+const languageScopedKey = (htmlLang: string, text: string | undefined): string | undefined =>
+  text === undefined || text === '' ? undefined : `${htmlLang}\0${text}`;
+
+/**
+ * Whether an `hreflang` code (e.g. `zh-Hant`, `en`) is a valid BCP 47 tag compatible with a
+ * page's `<html lang>` (e.g. `zh-Hant-TW`, `zh-HK`, `en-GB`): same primary language, compatible
+ * maximized script, and any region declared on `hreflang` present on `<html lang>`.
+ */
+export const isHreflangCompatibleWithHtmlLang = (hreflang: string, htmlLang: string): boolean => {
+  const trimmedHreflang = hreflang.trim();
+  const trimmedHtmlLang = htmlLang.trim();
+  if (trimmedHreflang === '' || trimmedHtmlLang === '') return false;
+  try {
+    const hrefLocale = new Intl.Locale(trimmedHreflang);
+    const htmlLocale = new Intl.Locale(trimmedHtmlLang);
+    const hrefMax = hrefLocale.maximize();
+    const htmlMax = htmlLocale.maximize();
+    if (hrefMax.language !== htmlMax.language) return false;
+    if (hrefMax.script !== htmlMax.script) return false;
+    if (hrefLocale.region !== undefined && hrefLocale.region !== htmlLocale.region) return false;
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** Every way the built pages' heads and the sitemap disagree with the URLs that will serve them. */
 export const findHeadProblems = ({
@@ -103,14 +138,128 @@ export const findHeadProblems = ({
     ...sitemapUrls
       .filter(url => !servedUrls.has(url))
       .map(url => `the sitemap lists ${url}, which no built page is served at`),
-    ...findDuplicates(indexable, head => head.titles[0]).map(
-      ([title, group]) => `${group.map(head => head.file).join(', ')} share the title "${title}"`,
+    ...findDuplicates(indexable, head => languageScopedKey(head.htmlLang, head.titles[0])).map(
+      ([, group]) =>
+        `${group.map(head => head.file).join(', ')} share the title "${group[0]?.titles[0] ?? ''}"`,
     ),
-    ...findDuplicates(indexable, head => head.descriptions[0]).map(
-      ([description, group]) =>
-        `${group.map(head => head.file).join(', ')} share the description "${description}"`,
+    ...findDuplicates(indexable, head =>
+      languageScopedKey(head.htmlLang, head.descriptions[0]),
+    ).map(
+      ([, group]) =>
+        `${group.map(head => head.file).join(', ')} share the description "${group[0]?.descriptions[0] ?? ''}"`,
     ),
   ];
+};
+
+const isAbsoluteHttpUrl = (value: string): URL | null => {
+  const parsed = URL.parse(value);
+  if (parsed === null || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+    return null;
+  }
+  return parsed;
+};
+
+/**
+ * Every way `<link rel="alternate" hreflang>` annotations break multilingual SEO: alternates on or
+ * pointing to non-indexable pages, non-absolute URLs, duplicate codes, missing self-link or
+ * `x-default`, language mismatch with `<html lang>`, or missing return links.
+ */
+export const findHreflangProblems = ({
+  site,
+  pages,
+}: {
+  site: string;
+  pages: readonly BuiltPage[];
+}): string[] => {
+  const origin = new URL(site).origin;
+  const heads = pages.map(page => readHead(page, site));
+  const headsByUrl = new Map(heads.map(head => [head.url, head]));
+  const languageTargetsByPageUrl = new Map<string, ReadonlySet<string>>(
+    heads.map(head => [
+      head.url,
+      new Set(
+        head.hreflangAlternates.flatMap(({ hreflang, href }) => {
+          if (hreflang.toLowerCase() === 'x-default') return [];
+          const parsed = isAbsoluteHttpUrl(href);
+          return parsed !== null && parsed.origin === origin ? [parsed.href] : [];
+        }),
+      ),
+    ]),
+  );
+
+  return heads.flatMap(head => {
+    if (head.hreflangAlternates.length === 0) return [];
+    if (!head.isIndexable) {
+      return [`${head.file} is not indexable and must not declare hreflang alternates`];
+    }
+
+    const problems: string[] = [];
+    const seenCodes = new Set<string>();
+    let hasXDefault = false;
+    let hasSelfLink = false;
+
+    for (const { hreflang, href } of head.hreflangAlternates) {
+      const code = hreflang.toLowerCase();
+      if (code === '') {
+        problems.push(`${head.file} has an hreflang alternate with an empty hreflang`);
+        continue;
+      }
+      if (seenCodes.has(code)) {
+        problems.push(`${head.file} declares duplicate hreflang="${hreflang}"`);
+      }
+      seenCodes.add(code);
+
+      if (code === 'x-default') hasXDefault = true;
+
+      const parsedUrl = isAbsoluteHttpUrl(href);
+      if (parsedUrl === null) {
+        problems.push(
+          `${head.file} has hreflang="${hreflang}" with non-absolute URL ${quoted([href])}`,
+        );
+        continue;
+      }
+
+      if (code !== 'x-default' && parsedUrl.href === head.url) hasSelfLink = true;
+      if (parsedUrl.origin !== origin) continue;
+
+      const target = headsByUrl.get(parsedUrl.href);
+      if (target === undefined) {
+        problems.push(
+          `${head.file} has hreflang="${hreflang}" pointing to ${href}, which is not served by this build`,
+        );
+        continue;
+      }
+      if (!target.isIndexable) {
+        problems.push(
+          `${head.file} has hreflang="${hreflang}" pointing to ${href}, which is not indexable`,
+        );
+        continue;
+      }
+      if (code !== 'x-default' && !isHreflangCompatibleWithHtmlLang(code, target.htmlLang)) {
+        problems.push(
+          `${head.file} has hreflang="${hreflang}" pointing to ${href}, whose <html lang="${target.htmlLang || '(missing)'}"> does not match`,
+        );
+      }
+      if (code !== 'x-default') {
+        const targetReturnUrls = languageTargetsByPageUrl.get(target.url);
+        if (targetReturnUrls === undefined || !targetReturnUrls.has(head.url)) {
+          problems.push(
+            `${head.file} has hreflang="${hreflang}" pointing to ${href}, which does not link back to ${head.url}`,
+          );
+        }
+      }
+    }
+
+    if (!hasSelfLink) {
+      problems.push(
+        `${head.file} declares hreflang alternates without a self-referencing link to ${head.url}`,
+      );
+    }
+    if (!hasXDefault) {
+      problems.push(`${head.file} declares hreflang alternates without an x-default link`);
+    }
+    return problems;
+  });
 };
 
 // What Workers Static Assets reads as its own configuration and never serves.
@@ -290,12 +439,50 @@ export const findRedirectProblems = (builtSite: BuiltSite): string[] => {
   ];
 };
 
-const IGNORED_HREF = /^(#|mailto:|tel:|javascript:|data:)/i;
+const NON_NAVIGABLE_HREF = /^(mailto:|tel:|javascript:|data:)/i;
 const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
 
+const collectFragmentTargets = (root: HTMLElement): ReadonlySet<string> =>
+  new Set([
+    ...root
+      .querySelectorAll('[id]')
+      .map(element => element.getAttribute('id') ?? '')
+      .filter(id => id !== ''),
+    ...root
+      .querySelectorAll('a[name]')
+      .map(element => element.getAttribute('name') ?? '')
+      .filter(name => name !== ''),
+  ]);
+
+/** Resolves a valid same-origin path through a 200 rewrite to the served asset path it lands on. */
+const resolveServedTargetPath = (encodedPath: string, builtSite: BuiltSite): string => {
+  const decoded = decodePath(encodedPath);
+  const rule = builtSite.redirects.find(
+    ({ matcher }) => matcher.test(encodedPath) || matcher.test(decoded),
+  );
+  if (
+    rule?.status === 200 &&
+    isRelativePath(rule.destination) &&
+    !PLACEHOLDER.test(rule.destination)
+  ) {
+    const rewrittenUrl = URL.parse(rule.destination, builtSite.site);
+    if (rewrittenUrl !== null) return decodePath(rewrittenUrl.pathname);
+  }
+  return decoded;
+};
+
+/** Strips any browser text-fragment directive (`:~:text=...`) and decodes the element id. */
+const extractFragmentId = (hash: string): string => {
+  const withoutHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  const elementPart = withoutHash.split(':~:')[0] ?? '';
+  return decodePath(elementPart);
+};
+
 /**
- * Every same-origin `<a href>` and `og:image` on the built pages that would not answer 200: a
- * missing page, a wrong trailing slash, a raw `.html` path, or a path `_redirects` redirects.
+ * Every same-origin `<a href>` (including `#fragment` targets) and `og:image` on the built pages
+ * that would not answer 200: a missing page, a missing `#id`, a wrong trailing slash, a raw
+ * `.html` path, or a path `_redirects` redirects. Anchors marked `data-link-check="ignore"`
+ * (such as interactive tutorial props) are skipped explicitly.
  */
 export const findLinkProblems = (
   builtSite: BuiltSite & { pages: readonly BuiltPage[] },
@@ -308,13 +495,37 @@ export const findLinkProblems = (
       .filter(file => !file.endsWith('.html') && !CONFIG_FILES.has(file))
       .map(file => `/${file}`),
   );
+  const fragmentTargetsByFile = new Map(
+    pages.map(({ file, root }) => [file, collectFragmentTargets(root)]),
+  );
+  const fragmentTargetsByServedPath = new Map(
+    pages.map(({ file }) => [
+      toServedPath(file),
+      fragmentTargetsByFile.get(file) ?? new Set<string>(),
+    ]),
+  );
+
   return pages.flatMap(({ file, root }) => {
     const pageUrl = new URL(toServedPath(file), site);
     const baseHref = root.querySelector('base[href]')?.getAttribute('href');
-    const baseUrl = (baseHref === undefined ? null : URL.parse(baseHref, pageUrl)) ?? pageUrl;
+    const resolvedBaseUrl = baseHref === undefined ? null : URL.parse(baseHref, pageUrl);
+    const baseUrl = resolvedBaseUrl ?? pageUrl;
+    const hasDifferentBaseDocument =
+      resolvedBaseUrl !== null &&
+      (resolvedBaseUrl.origin !== pageUrl.origin || resolvedBaseUrl.pathname !== pageUrl.pathname);
+
     const linkProblems = root.querySelectorAll('a[href]').flatMap(anchor => {
+      if (anchor.getAttribute('data-link-check') === 'ignore') return [];
       const href = anchor.getAttribute('href')?.trim() ?? '';
-      if (href === '' || IGNORED_HREF.test(href)) return [];
+      if (href === '' || href === '#' || NON_NAVIGABLE_HREF.test(href)) return [];
+      if (href.startsWith('#') && !hasDifferentBaseDocument) {
+        const fragment = extractFragmentId(href);
+        if (fragment === '' || fragment.toLowerCase() === 'top') return [];
+        const ownTargets = fragmentTargetsByFile.get(file);
+        return ownTargets !== undefined && !ownTargets.has(fragment)
+          ? [`${file} links to ${href}, whose fragment #${fragment} is not an id on this page`]
+          : [];
+      }
       // The 404 page is shown at any URL: a query stays on it, a relative path lands anywhere.
       if (file === '404.html' && !href.startsWith('/') && !HAS_SCHEME.test(href)) {
         return href.startsWith('?')
@@ -325,7 +536,20 @@ export const findLinkProblems = (
       if (url === null) return [`${file} links to ${href}, which is not a URL`];
       if (url.origin !== origin) return [];
       const miss = findMiss(url.pathname, builtSite, servedPaths);
-      return miss === undefined ? [] : [`${file} links to ${href}, which ${miss}`];
+      if (miss !== undefined) return [`${file} links to ${href}, which ${miss}`];
+      if (url.hash.length > 1) {
+        const fragment = extractFragmentId(url.hash);
+        if (fragment !== '' && fragment.toLowerCase() !== 'top') {
+          const targetPath = resolveServedTargetPath(url.pathname, builtSite);
+          const targetIds = fragmentTargetsByServedPath.get(targetPath);
+          if (targetIds !== undefined && !targetIds.has(fragment)) {
+            return [
+              `${file} links to ${href}, whose fragment #${fragment} is not an id on ${targetPath}`,
+            ];
+          }
+        }
+      }
+      return [];
     });
     const ogImageProblems = (
       root.querySelector('head')?.querySelectorAll('meta[property="og:image"]') ?? []
@@ -437,6 +661,7 @@ export const marketing = ({
         };
         const problems = [
           ...findHeadProblems({ site, pages, sitemapUrls: await readSitemapUrls(dir) }),
+          ...findHreflangProblems({ site, pages }),
           ...findRedirectProblems(builtSite),
           ...findLinkProblems({ ...builtSite, pages }),
         ];

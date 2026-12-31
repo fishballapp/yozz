@@ -4,16 +4,16 @@ import { z } from 'astro/zod';
 const isoDay = z.union([z.date().transform(date => date.toISOString().slice(0, 10)), z.iso.date()]);
 
 /**
- * The frontmatter every blog article has (`src/content.config.ts`). A site spreads it into its own
- * collection schema beside any site-specific fields (`guideFields`, `footerLabel`, etc.).
+ * The frontmatter every guide or blog article shares (`src/content.config.ts`). A site spreads it
+ * into its own collection schema beside any site-specific fields (`guideFields`, `footerLabel`, …).
  */
-export const blogFields = {
+export const articleFields = {
   /** The `<title>`, verbatim, with the site's name on the end. */
   title: z.string(),
   description: z.string(),
   /** The question or claim the article answers, as its one `<h1>`. */
   heading: z.string(),
-  /** One line for the blog index, the feed and "Read next". */
+  /** One line for the index, the feed and "Read next". */
   summary: z.string(),
   /**
    * The search the article is written to answer, as people type it. Never rendered: the blog
@@ -24,7 +24,12 @@ export const blogFields = {
   publishedOn: isoDay,
   /** The day of its last substantive edit, emitted as `dateModified`. Never bump it for a typo. */
   updatedOn: isoDay.optional(),
+  /** The day third-party plans, limits or facts in this article were last verified live. */
+  checkedOn: isoDay.optional(),
 };
+
+/** Alias of `articleFields` kept for existing `/blog` collections. */
+export const blogFields = articleFields;
 
 /** Optional guide-style fields for blogs that mix updates and search-answering guides. */
 export const guideFields = {

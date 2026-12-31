@@ -2,7 +2,10 @@
 // The page with no analytics: head, metadata and body. Layout.astro is this plus PostHog and the
 // consent banner. A site with no analytics uses this one, because Astro bundles the scripts of every
 // component a page imports, rendered or not.
+import type { AlternateLink } from './alternates';
 import { type IconLink, PUBLIC_ICONS } from './icons';
+
+export type { AlternateLink };
 
 export type Props = {
   title: string;
@@ -13,6 +16,9 @@ export type Props = {
   // Other names the site goes by, emitted as `WebSite.alternateName` on the home page.
   alternateName?: string | readonly string[];
   ogLocale?: string;
+  // Other-language versions of this page (emits `<link rel="alternate" hreflang>` and distinct
+  // `og:locale:alternate` tags on indexable pages).
+  alternates?: readonly AlternateLink[];
   // The share image. `path` is from the site root (e.g. '/og.png'); `width` and `height` are the
   // file's real pixels, declared so the first share renders before the scraper has fetched it.
   // When omitted, no og:image is rendered and the Twitter card is `summary`.
@@ -46,6 +52,7 @@ const {
   ogSiteName,
   alternateName,
   ogLocale,
+  alternates = [],
   ogImage,
   themeColor,
   appStoreId,
@@ -68,6 +75,20 @@ const pageUrl = new URL(
 ).href;
 const homeUrl = new URL('/', Astro.site).href;
 const ogImageUrl = ogImage !== undefined ? new URL(ogImage.path, Astro.site).href : undefined;
+const resolvedAlternates = isIndexable
+  ? alternates.map(({ hreflang, href, ogLocale: alternateOgLocale }) => ({
+      hreflang,
+      href: new URL(href, Astro.site).href,
+      ogLocale: alternateOgLocale,
+    }))
+  : [];
+const ogLocaleAlternates = [
+  ...new Set(
+    resolvedAlternates.flatMap(({ ogLocale: alternateOgLocale }) =>
+      alternateOgLocale !== undefined && alternateOgLocale !== ogLocale ? [alternateOgLocale] : [],
+    ),
+  ),
+];
 
 const jsonLdBlocks = [
   ...(pageUrl === homeUrl
@@ -95,6 +116,9 @@ const jsonLdBlocks = [
     <meta name="description" content={description} />
     {!isIndexable && <meta name="robots" content="noindex" />}
     <link rel="canonical" href={pageUrl} />
+    {resolvedAlternates.map(({ hreflang, href }) => (
+      <link rel="alternate" hreflang={hreflang} href={href} />
+    ))}
     {typeof themeColor === 'string' ? (
       <meta name="theme-color" content={themeColor} />
     ) : (
@@ -116,6 +140,9 @@ const jsonLdBlocks = [
     <meta property="og:title" content={ogTitle ?? title} />
     <meta property="og:description" content={ogDescription ?? description} />
     {ogLocale !== undefined && <meta property="og:locale" content={ogLocale} />}
+    {ogLocaleAlternates.map(alternateOgLocale => (
+      <meta property="og:locale:alternate" content={alternateOgLocale} />
+    ))}
     {ogImage !== undefined && (
       <>
         <meta property="og:image" content={ogImageUrl} />

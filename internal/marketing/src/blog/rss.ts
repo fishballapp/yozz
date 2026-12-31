@@ -38,6 +38,8 @@ export type RssFeedOptions = {
   title: string;
   description: string;
   siteUrl: string | URL;
+  /** BCP 47 language code for RSS `<language>`. Defaults to `'en-GB'`. */
+  language?: string;
   /** Where the feed itself is served, for its `atom:link rel="self"`. Defaults to `/blog/rss.xml`. */
   feedPath?: string;
   /** The page the feed is the feed of. Defaults to `/blog`. */
@@ -50,6 +52,7 @@ export const renderRss = ({
   title,
   description,
   siteUrl,
+  language = 'en-GB',
   feedPath = `${BLOG_PATH}/rss.xml`,
   homePath = BLOG_PATH,
   items,
@@ -73,7 +76,7 @@ export const renderRss = ({
     `    <title>${escapeXml(title)}</title>`,
     `    <link>${url(homePath)}</link>`,
     `    <description>${escapeXml(description)}</description>`,
-    '    <language>en-GB</language>',
+    `    <language>${escapeXml(language)}</language>`,
     `    <atom:link href="${url(feedPath)}" rel="self" type="application/rss+xml" />`,
     ...entries,
     '  </channel>',

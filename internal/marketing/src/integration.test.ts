@@ -2,16 +2,21 @@ import { parse } from 'node-html-parser';
 import { describe, expect, it } from 'vitest';
 import {
   type BuiltSite,
+  findHeadProblems,
+  findHreflangProblems,
   findLinkProblems,
   findRedirectProblems,
+  isHreflangCompatibleWithHtmlLang,
   parseRedirects,
 } from './integration.ts';
 
 const SITE = 'https://example.com';
 
-const page = (file: string, body: string, head = '') => ({
+const page = (file: string, body: string, head = '', lang?: string) => ({
   file,
-  root: parse(`<html><head>${head}</head><body>${body}</body></html>`),
+  root: parse(
+    `<html${lang === undefined ? '' : ` lang="${lang}"`}><head>${head}</head><body>${body}</body></html>`,
+  ),
 });
 
 const links = (...hrefs: string[]) => hrefs.map(href => `<a href="${href}">x</a>`).join('');
@@ -177,6 +182,156 @@ describe('findLinkProblems', () => {
       'index.html links to /proto, which rewrites (_redirects: "/proto //other.example.com/x 200") to a non-relative target',
       'index.html links to /blog/caf%C3%A9, which redirects (_redirects: "/blog/caf%C3%A9 /about 301"); point at its destination directly',
       'index.html links to /promo, which redirects (_redirects: "/promo?ref=nav /about 301"); point at its destination directly',
+    ]);
+  });
+
+  it('validates same-page, cross-page, text-fragment, base-href, opt-out and rewritten #fragment links', () => {
+    const redirects = parseRedirects('/team-page /about 200');
+    const pages = [
+      page(
+        'index.html',
+        `<h2 id="intro">Intro</h2>${links(
+          '#',
+          '#top',
+          '#TOP',
+          '#intro',
+          '#intro:~:text=Intro',
+          '#:~:text=anything',
+          '#missing-local',
+          '/about#team',
+          '/about#team:~:text=Team',
+          '/about#missing-remote',
+          '/team-page#team',
+          '/team-page#missing-rewrite',
+          '/about#section%20one',
+        )}<a href="#demo-prop" data-link-check="ignore">Demo</a>`,
+      ),
+      page('about.html', '<h2 id="team">Team</h2><h2 id="section one">One</h2>'),
+      page('blog.html', links('#team', '#nope'), '<base href="/about">'),
+    ];
+    expect(
+      findLinkProblems({
+        ...builtSite({ files: [...builtSite().files, 'blog.html'], redirects }),
+        pages,
+      }),
+    ).toEqual([
+      'index.html links to #missing-local, whose fragment #missing-local is not an id on this page',
+      'index.html links to /about#missing-remote, whose fragment #missing-remote is not an id on /about',
+      'index.html links to /team-page#missing-rewrite, whose fragment #missing-rewrite is not an id on /about',
+      'blog.html links to #nope, whose fragment #nope is not an id on /about',
+    ]);
+  });
+});
+
+describe('findHeadProblems per-language uniqueness', () => {
+  const indexableHead = (url: string, title: string, description: string) =>
+    `<title>${title}</title><meta name="description" content="${description}"><link rel="canonical" href="${url}"><meta property="og:url" content="${url}">`;
+
+  it('allows identical titles across different languages while rejecting duplicates in the same language', () => {
+    const pages = [
+      page(
+        'openrouter.html',
+        '',
+        indexableHead(`${SITE}/openrouter`, 'OpenRouter', 'Pay as you go'),
+        'en',
+      ),
+      page(
+        'zh-tw/openrouter.html',
+        '',
+        indexableHead(`${SITE}/zh-tw/openrouter`, 'OpenRouter', 'Pay as you go'),
+        'zh-Hant-TW',
+      ),
+      page('other.html', '', indexableHead(`${SITE}/other`, 'OpenRouter', 'Other desc'), 'en'),
+    ];
+    const sitemapUrls = [`${SITE}/openrouter`, `${SITE}/zh-tw/openrouter`, `${SITE}/other`];
+    expect(findHeadProblems({ site: SITE, pages, sitemapUrls })).toEqual([
+      'openrouter.html, other.html share the title "OpenRouter"',
+    ]);
+  });
+});
+
+describe('findHreflangProblems', () => {
+  const alt = (hreflang: string, href: string) =>
+    `<link rel="alternate" hreflang="${hreflang}" href="${href}">`;
+
+  it('matches valid BCP-47 hreflang codes against compatible <html lang> tags and rejects malformed tags', () => {
+    expect(isHreflangCompatibleWithHtmlLang('en', 'en')).toBe(true);
+    expect(isHreflangCompatibleWithHtmlLang('en', 'en-GB')).toBe(true);
+    expect(isHreflangCompatibleWithHtmlLang('zh-Hant', 'zh-Hant-TW')).toBe(true);
+    expect(isHreflangCompatibleWithHtmlLang('zh-Hant', 'zh-HK')).toBe(true);
+    expect(isHreflangCompatibleWithHtmlLang('zh-Hant-TW', 'zh-Hant-TW')).toBe(true);
+    expect(isHreflangCompatibleWithHtmlLang('zh-Hans', 'zh-Hant-TW')).toBe(false);
+    expect(isHreflangCompatibleWithHtmlLang('en-GB', 'en-US')).toBe(false);
+    expect(isHreflangCompatibleWithHtmlLang('en', 'zh-Hant-TW')).toBe(false);
+    expect(isHreflangCompatibleWithHtmlLang('zh-TW-Hant', 'zh-Hant-TW')).toBe(false);
+    expect(isHreflangCompatibleWithHtmlLang('en--GB', 'en-GB')).toBe(false);
+  });
+
+  it('requires a language-specific return link rather than treating x-default as reciprocity', () => {
+    const pages = [
+      page(
+        'index.html',
+        '',
+        [alt('en', `${SITE}/`), alt('zh-Hant', `${SITE}/zh-tw`), alt('x-default', `${SITE}/`)].join(
+          '',
+        ),
+        'en',
+      ),
+      page(
+        'zh-tw.html',
+        '',
+        [alt('zh-Hant', `${SITE}/zh-tw`), alt('x-default', `${SITE}/`)].join(''),
+        'zh-Hant-TW',
+      ),
+    ];
+    expect(findHreflangProblems({ site: SITE, pages })).toEqual([
+      'index.html has hreflang="zh-Hant" pointing to https://example.com/zh-tw, which does not link back to https://example.com/',
+    ]);
+  });
+
+  it('passes reciprocal multilingual pairs and pages with no hreflang alternates', () => {
+    const pairHead = [
+      alt('en', `${SITE}/guides/byo-sub`),
+      alt('zh-Hant', `${SITE}/zh-tw/guides/byo-sub`),
+      alt('x-default', `${SITE}/guides/byo-sub`),
+    ].join('');
+    const pages = [
+      page('guides/byo-sub.html', '', pairHead, 'en'),
+      page('zh-tw/guides/byo-sub.html', '', pairHead, 'zh-Hant-TW'),
+      page('guides/en-only.html', '', '', 'en'),
+    ];
+    expect(findHreflangProblems({ site: SITE, pages })).toEqual([]);
+  });
+
+  it('rejects broken, non-reciprocal, mismatched, duplicate, non-indexable, and incomplete hreflang sets', () => {
+    const pages = [
+      page(
+        'index.html',
+        '',
+        [
+          alt('en', `${SITE}/`),
+          alt('zh-Hant', `${SITE}/zh-tw`),
+          alt('zh-Hant', `${SITE}/missing`),
+          alt('fr', '/fr'),
+          alt('x-default', `${SITE}/secret`),
+        ].join(''),
+        'en',
+      ),
+      // Wrong language (`en` instead of `zh-Hant-TW`), missing return link to `/`, and missing `x-default`.
+      page('zh-tw.html', '', alt('zh-Hant', `${SITE}/zh-tw`), 'en'),
+      page('secret.html', '', '<meta name="robots" content="noindex">', 'en'),
+      page('404.html', '', alt('en', `${SITE}/`), 'en'),
+    ];
+    expect(findHreflangProblems({ site: SITE, pages })).toEqual([
+      'index.html has hreflang="zh-Hant" pointing to https://example.com/zh-tw, whose <html lang="en"> does not match',
+      'index.html has hreflang="zh-Hant" pointing to https://example.com/zh-tw, which does not link back to https://example.com/',
+      'index.html declares duplicate hreflang="zh-Hant"',
+      'index.html has hreflang="zh-Hant" pointing to https://example.com/missing, which is not served by this build',
+      'index.html has hreflang="fr" with non-absolute URL "/fr"',
+      'index.html has hreflang="x-default" pointing to https://example.com/secret, which is not indexable',
+      'zh-tw.html has hreflang="zh-Hant" pointing to https://example.com/zh-tw, whose <html lang="en"> does not match',
+      'zh-tw.html declares hreflang alternates without an x-default link',
+      '404.html is not indexable and must not declare hreflang alternates',
     ]);
   });
 });
